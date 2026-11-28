@@ -95,6 +95,7 @@ cc_library(
     includes = ["engrave_mcp"],
     deps = [
         ":host_defines",
+        "@engrave//:public_headers",
         "@gtl",
     ],
 )
@@ -183,6 +184,7 @@ cc_library(
     deps = [
         ":host_headers",
         "@amc",
+        "@engrave//:engrave_fs",
         "@unordered_dense",
     ],
 )

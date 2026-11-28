@@ -5,8 +5,6 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
-#include <filesystem>
-#include <fstream>
 #include <limits>
 #include <optional>
 #include <stdexcept>
@@ -17,13 +15,13 @@
 #include <utility>
 #include <vector>
 
+#include <engrave/fs.h>
 #include <gtest/gtest.h>
 
 #include "api_json_internal.h"
 #include "export_timing.h"
 #include "phrase.h"
 
-namespace fs = std::filesystem;
 using music::api::HostApi;
 using music::api::Json;
 
@@ -34,11 +32,17 @@ void require(bool condition, const std::string &message) {
     if (!condition) throw std::runtime_error(message);
 }
 
-std::string read(const fs::path &p) {
-    std::ifstream f(p, std::ios::binary);
-    require(bool(f), "cannot read " + p.string());
-    return {std::istreambuf_iterator<char>(f), {}};
+template <class T>
+T require_fs(engrave::fs::Result<T> r, const std::string &context) {
+    if (!r) throw std::runtime_error(context + ": " + r.error().message);
+    return std::move(*r);
 }
+
+inline void require_fs(engrave::fs::Result<void> r, const std::string &context) {
+    if (!r) throw std::runtime_error(context + ": " + r.error().message);
+}
+
+std::string read(std::string_view p) { return require_fs(engrave::fs::read_file_string(p), "cannot read " + std::string(p)); }
 
 std::string b64(const std::string &s) {
     constexpr char chars[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -65,10 +69,7 @@ Json address(const std::string &measure, const char *num, const char *den) {
             {"voice", 1},        {"tick", fraction(num, den)}, {"segment_kind", "ChordRest"}};
 }
 
-std::string path_text(const fs::path &p) {
-    auto s = p.generic_u8string();
-    return {reinterpret_cast<const char *>(s.data()), s.size()};
-}
+std::string path_text(std::string_view p) { return engrave::fs::to_generic(p); }
 
 Json call(HostApi &host, const std::string &tool, const Json &arg) {
     Json out;
@@ -242,7 +243,7 @@ Json short_score(HostApi &api, int bars) {
 
 TEST(HostApi, RuntimeOperationExamplesDecodeAndAddAnArticulation) {
     ASSERT_FALSE(g_args.empty());
-    const auto host = HostApi::create({.resources = fs::u8path(g_args.front())});
+    const auto host = HostApi::create({.resources = g_args.front()});
     ASSERT_TRUE(host) << host.error().message;
     auto &api = **host;
     const auto unknown = api.runtime_info({{"scope", "type"}, {"type", "AbsentType"}});
@@ -290,7 +291,7 @@ TEST(HostApi, RuntimeOperationExamplesDecodeAndAddAnArticulation) {
 
 TEST(HostApi, InstrumentFilterAndDrumMetadata) {
     ASSERT_FALSE(g_args.empty());
-    const auto host = HostApi::create({.resources = fs::u8path(g_args.front())});
+    const auto host = HostApi::create({.resources = g_args.front()});
     ASSERT_TRUE(host) << host.error().message;
     auto &api = **host;
     const auto lookup = [&](std::string_view query) {
@@ -316,7 +317,7 @@ TEST(HostApi, InstrumentFilterAndDrumMetadata) {
 
 TEST(HostApi, ScoreEditRollsBackMidBatchByDefaultAndWhenExplicit) {
     ASSERT_FALSE(g_args.empty());
-    const auto host = HostApi::create({.resources = fs::u8path(g_args.front())});
+    const auto host = HostApi::create({.resources = g_args.front()});
     ASSERT_TRUE(host) << host.error().message;
     auto &api = **host;
     const auto created = ok(api, "score_create", music::make_object<Json>());
@@ -344,7 +345,7 @@ TEST(HostApi, ScoreEditRollsBackMidBatchByDefaultAndWhenExplicit) {
 
 TEST(HostApi, PresetCancellationStopsSnapshotCaptureAndLeavesTheScoreEditable) {
     ASSERT_FALSE(g_args.empty());
-    const auto host = HostApi::create({.resources = fs::u8path(g_args.front())});
+    const auto host = HostApi::create({.resources = g_args.front()});
     ASSERT_TRUE(host) << host.error().message;
     auto &api = **host;
     const auto created = ok(api, "score_create", music::make_object<Json>());
@@ -389,7 +390,7 @@ TEST(HostApi, PresetCancellationStopsSnapshotCaptureAndLeavesTheScoreEditable) {
 
 TEST(HostApi, OnlyUncompressedScoreFilesMayExceedTheByteInputLimit) {
     ASSERT_FALSE(g_args.empty());
-    const auto host = HostApi::create({.resources = fs::u8path(g_args.front())});
+    const auto host = HostApi::create({.resources = g_args.front()});
     ASSERT_TRUE(host) << host.error().message;
     auto &api = **host;
     const auto limits = ok(api, "runtime_info", music::make_object<Json>()).at("limits");
@@ -413,24 +414,20 @@ TEST(HostApi, OnlyUncompressedScoreFilesMayExceedTheByteInputLimit) {
     const auto archive = exported(engrave::Format::MSCZ);
 
     struct Scratch {
-        fs::path root;
+        std::string root;
 
-        ~Scratch() {
-            std::error_code ec;
-            fs::remove_all(root, ec);
-        }
-    } scratch{fs::temp_directory_path() /
-              ("host-api-input-limit-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()))};
+        ~Scratch() { (void) engrave::fs::remove_all(root); }
+    } scratch{engrave::fs::join(require_fs(engrave::fs::temp_directory_path(), "temp_directory_path"),
+                                "host-api-input-limit-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()))};
 
-    fs::create_directories(scratch.root);
-    const auto write = [](const fs::path &p, const std::string &bytes) {
-        std::ofstream f(p, std::ios::binary);
-        require(bool(f.write(bytes.data(), static_cast<std::streamsize>(bytes.size()))), "cannot write " + p.string());
+    require_fs(engrave::fs::create_directories(scratch.root), "cannot create scratch dir");
+    const auto write = [](std::string_view p, const std::string &bytes) {
+        require_fs(engrave::fs::write_file_string(p, bytes), "cannot write " + std::string(p));
     };
 
     // Trailing whitespace after the root element keeps the score readable while passing the byte limit.
     xml.resize((8u * 1024 * 1024) + 1, ' ');
-    const auto large = scratch.root / "large.MSCX";
+    const auto large = engrave::fs::join(scratch.root, "large.MSCX");
     write(large, xml);
     const auto opened = ok(api, "score_open", {{"path", path_text(large)}});
     EXPECT_EQ(opened.at("outline").at("measure_count"), created.at("outline").at("measure_count"));
@@ -440,18 +437,18 @@ TEST(HostApi, OnlyUncompressedScoreFilesMayExceedTheByteInputLimit) {
     ASSERT_EQ(inline_data.at("ok"), false);
     EXPECT_EQ(inline_data.at("error").at("code"), "ResourceLimit");
 
-    const auto compressed = scratch.root / "large.mscz";
+    const auto compressed = engrave::fs::join(scratch.root, "large.mscz");
     write(compressed, archive);
-    fs::resize_file(compressed, (8u * 1024 * 1024) + 1);
+    require_fs(engrave::fs::resize_file(compressed, (8u * 1024 * 1024) + 1), "resize compressed");
     error(api, "score_open", {{"path", path_text(compressed)}}, "ResourceLimit");
 
-    fs::resize_file(large, (64u * 1024 * 1024) + 1);
+    require_fs(engrave::fs::resize_file(large, (64u * 1024 * 1024) + 1), "resize large");
     error(api, "score_open", {{"path", path_text(large)}}, "ResourceLimit");
 }
 
 TEST(HostApi, ScoreEditResolvesOneBasedPositions) {
     ASSERT_FALSE(g_args.empty());
-    const auto host = HostApi::create({.resources = fs::u8path(g_args.front())});
+    const auto host = HostApi::create({.resources = g_args.front()});
     ASSERT_TRUE(host) << host.error().message;
     auto &api = **host;
     const auto created = ok(api, "score_create", {{"template_id", "Piano"}});
@@ -612,7 +609,7 @@ TEST(EditCodec, OneBasedOrdinalsDecodeToZeroBasedSelectors) {
 
 TEST(HostApi, ScoreEditOrdinalsFollowStructuralStepsInTheBatch) {
     ASSERT_FALSE(g_args.empty());
-    const auto host = HostApi::create({.resources = fs::u8path(g_args.front())});
+    const auto host = HostApi::create({.resources = g_args.front()});
     ASSERT_TRUE(host) << host.error().message;
     auto &api = **host;
     const auto doc = short_score(api, 3);
@@ -648,7 +645,7 @@ TEST(HostApi, ScoreEditOrdinalsFollowStructuralStepsInTheBatch) {
 
 TEST(HostApi, ScoreEditOffsetsAndOrdinalsResolveAgainstTheLiveScore) {
     ASSERT_FALSE(g_args.empty());
-    const auto host = HostApi::create({.resources = fs::u8path(g_args.front())});
+    const auto host = HostApi::create({.resources = g_args.front()});
     ASSERT_TRUE(host) << host.error().message;
     auto &api = **host;
     const auto first_bar = [&](const Json &doc) { return ok(api, "score_outline", {{"document", doc}}).at("outline").at("measures"); };
@@ -689,7 +686,7 @@ TEST(HostApi, ScoreEditOffsetsAndOrdinalsResolveAgainstTheLiveScore) {
 
 TEST(HostApi, ScoreEditStaffOrdinalsFollowAddedPartsAndStaves) {
     ASSERT_FALSE(g_args.empty());
-    const auto host = HostApi::create({.resources = fs::u8path(g_args.front())});
+    const auto host = HostApi::create({.resources = g_args.front()});
     ASSERT_TRUE(host) << host.error().message;
     auto &api = **host;
     const auto created = ok(api, "score_create", music::make_object<Json>());
@@ -728,7 +725,7 @@ TEST(HostApi, ScoreEditStaffOrdinalsFollowAddedPartsAndStaves) {
 
 TEST(HostApi, ScoreEditExcerptScopesOrdinalsStylesAndOperands) {
     ASSERT_FALSE(g_args.empty());
-    const auto host = HostApi::create({.resources = fs::u8path(g_args.front())});
+    const auto host = HostApi::create({.resources = g_args.front()});
     ASSERT_TRUE(host) << host.error().message;
     auto &api = **host;
     const auto created = ok(api, "score_create", music::make_object<Json>());
@@ -808,7 +805,7 @@ TEST(HostApi, ScoreEditExcerptScopesOrdinalsStylesAndOperands) {
 
 TEST(HostApi, ScoreEditBoundaryOperandsAndOneBasedDiagnostics) {
     ASSERT_FALSE(g_args.empty());
-    const auto host = HostApi::create({.resources = fs::u8path(g_args.front())});
+    const auto host = HostApi::create({.resources = g_args.front()});
     ASSERT_TRUE(host) << host.error().message;
     auto &api = **host;
     const auto doc = short_score(api, 2);
@@ -863,7 +860,7 @@ TEST(HostApi, ScoreEditBoundaryOperandsAndOneBasedDiagnostics) {
 
 TEST(HostApi, ScoreEditPositionalAnchorsReachTheirOnsets) {
     ASSERT_FALSE(g_args.empty());
-    const auto host = HostApi::create({.resources = fs::u8path(g_args.front())});
+    const auto host = HostApi::create({.resources = g_args.front()});
     ASSERT_TRUE(host) << host.error().message;
     auto &api = **host;
     const auto doc = short_score(api, 2);
@@ -918,7 +915,7 @@ TEST(HostApi, ScoreEditPositionalAnchorsReachTheirOnsets) {
 
 TEST(HostApi, ScoreEditSegmentAddressesMixWithCompactEndpoints) {
     ASSERT_FALSE(g_args.empty());
-    const auto host = HostApi::create({.resources = fs::u8path(g_args.front())});
+    const auto host = HostApi::create({.resources = g_args.front()});
     ASSERT_TRUE(host) << host.error().message;
     auto &api = **host;
     const auto doc = short_score(api, 2);
@@ -968,7 +965,7 @@ TEST(HostApi, ScoreEditSegmentAddressesMixWithCompactEndpoints) {
 
 TEST(HostApi, ScoreEditRefusesAReversedPositionalSlur) {
     ASSERT_FALSE(g_args.empty());
-    const auto host = HostApi::create({.resources = fs::u8path(g_args.front())});
+    const auto host = HostApi::create({.resources = g_args.front()});
     ASSERT_TRUE(host) << host.error().message;
     auto &api = **host;
     const auto reversed = Json{{"op", "add_spanner"}, {"type", "Slur"}, {"start", pos(1, "1/4")}, {"end", pos(1)}};
@@ -992,7 +989,7 @@ TEST(HostApi, ScoreEditRefusesAReversedPositionalSlur) {
 
 TEST(HostApi, EditOperandsRefuseLayoutAddressesThatQueriesAccept) {
     ASSERT_FALSE(g_args.empty());
-    const auto host = HostApi::create({.resources = fs::u8path(g_args.front())});
+    const auto host = HostApi::create({.resources = g_args.front()});
     ASSERT_TRUE(host) << host.error().message;
     auto &api = **host;
     const auto doc = short_score(api, 1);
@@ -1023,7 +1020,7 @@ TEST(HostApi, EditOperandsRefuseLayoutAddressesThatQueriesAccept) {
 
 TEST(HostApi, QueryReportsNullCoordinatesForElementsOffTheStaves) {
     ASSERT_FALSE(g_args.empty());
-    const auto host = HostApi::create({.resources = fs::u8path(g_args.front())});
+    const auto host = HostApi::create({.resources = g_args.front()});
     ASSERT_TRUE(host) << host.error().message;
     auto &api = **host;
     const auto doc = short_score(api, 1);
@@ -1050,7 +1047,7 @@ TEST(HostApi, QueryReportsNullCoordinatesForElementsOffTheStaves) {
 
 TEST(HostApi, NarrowReadSkipsLaterBarsAndClampsOnlyTheDefaultCount) {
     ASSERT_FALSE(g_args.empty());
-    const auto host = HostApi::create({.resources = fs::u8path(g_args.front())});
+    const auto host = HostApi::create({.resources = g_args.front()});
     ASSERT_TRUE(host) << host.error().message;
     auto &api = **host;
     const auto doc = short_score(api, 1);
@@ -1226,7 +1223,7 @@ TEST(Phrase, AllGraceDefaultsAndDurationSuffixes) {
 TEST(Phrase, AtomicWritesPreserveNotation) {
     ASSERT_FALSE(g_args.empty());
     engrave::EngineOptions options;
-    options.resources = fs::absolute(fs::u8path(g_args.front()));
+    options.resources = require_fs(engrave::fs::absolute(g_args.front()), "absolute resources");
     auto engine = engrave::Engine::create(options);
     ASSERT_TRUE(engine) << engine.error().message;
     const std::string clarinet = R"(<museScore version="4.70"><Score><Division>480</Division>
@@ -1338,7 +1335,7 @@ TEST(MusicWindow, NestedGroupsGapsAndNotation) {
 
 TEST(Phrase, HostTripleAccidentalsAndBarDiagnostics) {
     ASSERT_FALSE(g_args.empty());
-    auto made = HostApi::create({.resources = fs::u8path(g_args.front())});
+    auto made = HostApi::create({.resources = g_args.front()});
     ASSERT_TRUE(made) << made.error().message;
     auto &host = **made;
     const auto document = ok(host, "score_create", music::make_object<Json>()).at("document");
@@ -1393,7 +1390,7 @@ TEST(Phrase, HostTripleAccidentalsAndBarDiagnostics) {
 
 TEST(MusicWindow, HairpinSubtypesInToolReadback) {
     ASSERT_FALSE(g_args.empty());
-    auto made = HostApi::create({.resources = fs::u8path(g_args.front())});
+    auto made = HostApi::create({.resources = g_args.front()});
     ASSERT_TRUE(made) << made.error().message;
     auto &host = **made;
     const auto document = ok(host, "score_create", music::make_object<Json>()).at("document");
@@ -1426,7 +1423,7 @@ TEST(MusicWindow, HairpinSubtypesInToolReadback) {
 
 TEST(MusicWindow, ExpressiveReadbackAcrossMarkingFamilies) {
     ASSERT_FALSE(g_args.empty());
-    const auto host = HostApi::create({.resources = fs::u8path(g_args.front())});
+    const auto host = HostApi::create({.resources = g_args.front()});
     ASSERT_TRUE(host) << host.error().message;
     auto &api = **host;
     const auto doc = ok(api, "score_open", {{"data", b64(std::string(expressive_score))}, {"format", "mscx"}}).at("document");
@@ -1789,7 +1786,7 @@ TEST(MusicWindow, SummaryEscapesAuthoredTextAndKeepsItsCap) {
 
 TEST(MusicWindow, InstrumentDynamicReachesTheOtherPianoStaff) {
     ASSERT_FALSE(g_args.empty());
-    const auto host = HostApi::create({.resources = fs::u8path(g_args.front())});
+    const auto host = HostApi::create({.resources = g_args.front()});
     ASSERT_TRUE(host) << host.error().message;
     auto &api = **host;
     constexpr std::string_view grand = R"(<museScore version="5.00"><Score><Division>480</Division>
@@ -1887,7 +1884,7 @@ TEST(MusicWindow, SummaryRepairsInvalidUtf8BeforeItsCap) {
 
 TEST(HostApi, PositionalMarkingsEditAndReopenThroughReturnedIds) {
     ASSERT_FALSE(g_args.empty());
-    const auto host = HostApi::create({.resources = fs::u8path(g_args.front())});
+    const auto host = HostApi::create({.resources = g_args.front()});
     ASSERT_TRUE(host) << host.error().message;
     auto &api = **host;
     const auto doc = short_score(api, 2);
@@ -1974,23 +1971,20 @@ TEST(HostApi, PositionalMarkingsEditAndReopenThroughReturnedIds) {
 
 TEST(HostApi, EndToEndToolContract) {
     ASSERT_EQ(g_args.size(), 4u) << "usage: host_api_test ASSETS SOUNDFONT REPLACEMENT_SOUNDFONT DATA_ROOT";
-    const auto assets = fs::absolute(fs::u8path(g_args[0]));
-    const auto original_sf = fs::absolute(fs::u8path(g_args[1]));
-    const auto replacement_sf = fs::absolute(fs::u8path(g_args[2]));
-    const auto root = fs::absolute(fs::u8path(g_args[3])) / "inputs/golden";
-    const auto input = root / "linked_parts.mscx";
-    const auto scratch =
-        fs::temp_directory_path() / ("host-api-test-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-    require(fs::create_directory(scratch), "cannot create test directory");
-    const auto font_input = scratch / "font.otf", add_font_input = scratch / "another.ttf", sf_input = scratch / "initial.sf3",
-               invalid_sf = scratch / "invalid.sf2";
-    fs::copy_file(assets / "fonts/petaluma/PetalumaScript.otf", font_input);
-    fs::copy_file(assets / "fonts/FreeSerif.ttf", add_font_input);
-    fs::copy_file(original_sf, sf_input);
-    {
-        std::ofstream f(invalid_sf, std::ios::binary);
-        f << "not a soundfont";
-    }
+    const auto assets = require_fs(engrave::fs::absolute(g_args[0]), "assets");
+    const auto original_sf = require_fs(engrave::fs::absolute(g_args[1]), "original_sf");
+    const auto replacement_sf = require_fs(engrave::fs::absolute(g_args[2]), "replacement_sf");
+    const auto root = engrave::fs::join(require_fs(engrave::fs::absolute(g_args[3]), "data_root"), "inputs/golden");
+    const auto input = engrave::fs::join(root, "linked_parts.mscx");
+    const auto scratch = engrave::fs::join(require_fs(engrave::fs::temp_directory_path(), "temp_directory_path"),
+                                           "host-api-test-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    require(require_fs(engrave::fs::create_directory(scratch), "cannot create test directory"), "cannot create test directory");
+    const auto font_input = engrave::fs::join(scratch, "font.otf"), add_font_input = engrave::fs::join(scratch, "another.ttf"),
+               sf_input = engrave::fs::join(scratch, "initial.sf3"), invalid_sf = engrave::fs::join(scratch, "invalid.sf2");
+    require_fs(engrave::fs::copy_file(engrave::fs::join(assets, "fonts/petaluma/PetalumaScript.otf"), font_input), "copy font");
+    require_fs(engrave::fs::copy_file(engrave::fs::join(assets, "fonts/FreeSerif.ttf"), add_font_input), "copy add_font");
+    require_fs(engrave::fs::copy_file(original_sf, sf_input), "copy sf");
+    require_fs(engrave::fs::write_file_string(invalid_sf, "not a soundfont"), "write invalid_sf");
     engrave::EngineOptions options;
     options.resources = assets;
     options.fonts = {font_input};
@@ -2008,14 +2002,8 @@ TEST(HostApi, EndToEndToolContract) {
     EXPECT_EQ(initial->soundfonts[0].source, sf_input);
     require(initial_font != font_input && initial_sf != sf_input, "startup assets were not copied");
     const auto font_bytes = read(initial_font), sf_bytes = read(initial_sf);
-    {
-        std::ofstream f(font_input, std::ios::binary | std::ios::trunc);
-        f << "changed";
-    }
-    {
-        std::ofstream f(sf_input, std::ios::binary | std::ios::trunc);
-        f << "changed";
-    }
+    require_fs(engrave::fs::write_file_string(font_input, "changed"), "overwrite font_input");
+    require_fs(engrave::fs::write_file_string(sf_input, "changed"), "overwrite sf_input");
     require(read(initial_font) == font_bytes && read(initial_sf) == sf_bytes, "startup asset changed with caller input");
 
     auto info = ok(*host, "runtime_info", {{"scope", "templates"}});
@@ -2086,7 +2074,7 @@ TEST(HostApi, EndToEndToolContract) {
 
     // This fixture has consecutive quarter-note segments, which are the
     // existing positions the public EnterNotes address API requires.
-    auto editable = ok(*host, "score_open", {{"path", path_text(root / "chordline_path.mscx")}});
+    auto editable = ok(*host, "score_open", {{"path", path_text(engrave::fs::join(root, "chordline_path.mscx"))}});
     doc = editable.at("document").get<std::string>();
     measure = ok(*host, "score_outline", {{"document", doc}}).at("outline").at("measures")[0].at("id").get<std::string>();
 
@@ -2180,7 +2168,8 @@ TEST(HostApi, EndToEndToolContract) {
     }
     // Exercise every variant through Document::edit, including invalid
     // combinations that the engine must reject with an operation index.
-    auto all_ops_doc = ok(*host, "score_open", {{"path", path_text(root / "chordline_path.mscx")}}).at("document").get<std::string>();
+    auto all_ops_doc =
+        ok(*host, "score_open", {{"path", path_text(engrave::fs::join(root, "chordline_path.mscx"))}}).at("document").get<std::string>();
     for (const auto &operation : samples.get_array()) {
         auto out = call(*host, "score_edit", {{"document", all_ops_doc}, {"ops", music::json_array<Json>({operation})}});
         if (!out.at("ok").get<bool>()) {
@@ -2499,11 +2488,8 @@ TEST(HostApi, EndToEndToolContract) {
     require(pos != std::string::npos, "fixture version missing");
     old.replace(pos, 14, "version=\"4.50\"");
     error(*host, "score_open", {{"data", b64(old)}, {"format", "mscx"}}, "Unsupported");
-    const auto old_path = scratch / "old.mscx";
-    {
-        std::ofstream f(old_path, std::ios::binary);
-        f << old;
-    }
+    const auto old_path = engrave::fs::join(scratch, "old.mscx");
+    require_fs(engrave::fs::write_file_string(old_path, old), "write old_path");
     error(*host, "score_open", {{"path", path_text(old_path)}}, "Unsupported");
     ok(*host, "score_close", {{"document", linked_doc}});
     error(*host, "score_outline", {{"document", linked_doc}}, "NotFound");
@@ -2512,11 +2498,8 @@ TEST(HostApi, EndToEndToolContract) {
     ok(*host, "score_close", {{"document", by_template_path.at("document")}});
 
     // Reject a genuinely corrupt score without damaging another open document.
-    const auto corrupt_path = scratch / "corrupt.mscx";
-    {
-        std::ofstream f(corrupt_path, std::ios::binary);
-        f << "not a MuseScore score";
-    }
+    const auto corrupt_path = engrave::fs::join(scratch, "corrupt.mscx");
+    require_fs(engrave::fs::write_file_string(corrupt_path, "not a MuseScore score"), "write corrupt_path");
     error(*host, "score_open", {{"path", path_text(corrupt_path)}}, "InvalidInput");
     ok(*host, "score_outline", {{"document", doc}});
 
@@ -2542,7 +2525,7 @@ TEST(HostApi, EndToEndToolContract) {
                         {"value", 9.0}};
     ok(*host, "score_edit", {{"document", recovery_doc}, {"ops", music::json_array<Json>({style})}});
     ok(*host, "score_close", {{"document", recovery_doc}});
-    fs::remove(corrupt_path);
+    require_fs(engrave::fs::remove(corrupt_path), "remove corrupt_path");
 
     const auto revision_before_assets = ok(*host, "score_outline", {{"document", doc}}).at("revision");
     error(*host, "runtime_configure",
@@ -2558,10 +2541,7 @@ TEST(HostApi, EndToEndToolContract) {
     require(bool(font_capture), "font capture failed");
     const auto new_font = font_capture->fonts[1];
     const auto new_font_bytes = read(new_font);
-    {
-        std::ofstream f(add_font_input, std::ios::binary | std::ios::trunc);
-        f << "changed";
-    }
+    require_fs(engrave::fs::write_file_string(add_font_input, "changed"), "overwrite add_font_input");
     require(read(new_font) == new_font_bytes && initial->fonts.size() == 1, "font snapshot changed");
     error(*host, "runtime_configure", {{"add_font", path_text(add_font_input)}}, "InvalidInput");
     require(host->runtime_options()->fonts.size() == 2, "failed font change altered the selection");
@@ -2579,14 +2559,20 @@ TEST(HostApi, EndToEndToolContract) {
 
     const auto export_doc = ok(*host, "score_create", music::make_object<Json>()).at("document").get<std::string>();
     ASSERT_TRUE(host->write_phrase({{"document", export_doc}, {"lanes", music::json_array<Json>({phrase_lane})}}).at("ok").get<bool>());
-    std::vector<fs::path> selectors{replacement_sf, replacement_sf.parent_path() / "." / replacement_sf.filename(), selected_path,
-                                    replacement_sf.filename(), replacement_sf.stem()};
-    std::error_code rel_ec;
-    if (const auto rel = fs::relative(replacement_sf, fs::current_path(), rel_ec); !rel_ec && !rel.empty()) {
-        selectors.push_back(rel);
+    std::vector<std::string> selectors{
+        replacement_sf,
+        engrave::fs::join(engrave::fs::parent_path(replacement_sf), ".", engrave::fs::filename(replacement_sf)),
+        selected_path,
+        std::string(engrave::fs::filename(replacement_sf)),
+        std::string(engrave::fs::stem(replacement_sf)),
+    };
+    if (const auto cwd = engrave::fs::current_path()) {
+        if (const auto rel = engrave::fs::relative(replacement_sf, *cwd); rel && !rel->empty()) {
+            selectors.push_back(*rel);
+        }
     }
     for (const auto &selector : selectors) {
-        auto target = scratch / "soundfont-selection.wav";
+        auto target = engrave::fs::join(scratch, "soundfont-selection.wav");
         auto request = music::api::decode_export(
             {{"document", export_doc},
              {"format", "wav"},
@@ -2602,13 +2588,13 @@ TEST(HostApi, EndToEndToolContract) {
         });
         ASSERT_TRUE(rendered) << path_text(selector) << ": " << rendered.error().message;
         EXPECT_TRUE(read(target).starts_with("RIFF"));
-        fs::remove(target);
+        require_fs(engrave::fs::remove(target), "remove target");
     }
 
     // Publication gate rejection must preserve exact Cancelled vs DeadlineExceeded
     // status even when request_cancel has not yet flipped to true.
     {
-        const auto cancel_target = scratch / "gate-cancel.pdf";
+        const auto cancel_target = engrave::fs::join(scratch, "gate-cancel.pdf");
         auto cancel_req = music::api::decode_export({{"document", export_doc}, {"format", "pdf"}, {"path", path_text(cancel_target)}});
         ASSERT_TRUE(cancel_req) << cancel_req.error().message;
         const auto res = host->with_document(export_doc, {}, [&](engrave::Document &document) -> music::api::Result<void> {
@@ -2621,9 +2607,9 @@ TEST(HostApi, EndToEndToolContract) {
             return {};
         });
         ASSERT_TRUE(res) << res.error().code << ": " << res.error().message;
-        EXPECT_FALSE(fs::exists(cancel_target));
+        EXPECT_FALSE(engrave::fs::exists(cancel_target));
 
-        const auto deadline_target = scratch / "gate-deadline.pdf";
+        const auto deadline_target = engrave::fs::join(scratch, "gate-deadline.pdf");
         auto deadline_req = music::api::decode_export({{"document", export_doc}, {"format", "pdf"}, {"path", path_text(deadline_target)}});
         ASSERT_TRUE(deadline_req) << deadline_req.error().message;
         const auto dl_res = host->with_document(export_doc, {}, [&](engrave::Document &document) -> music::api::Result<void> {
@@ -2636,10 +2622,10 @@ TEST(HostApi, EndToEndToolContract) {
             return {};
         });
         ASSERT_TRUE(dl_res) << dl_res.error().code << ": " << dl_res.error().message;
-        EXPECT_FALSE(fs::exists(deadline_target));
+        EXPECT_FALSE(engrave::fs::exists(deadline_target));
     }
     {
-        const auto midi_target = scratch / "bounded-export.mid";
+        const auto midi_target = engrave::fs::join(scratch, "bounded-export.mid");
         auto midi_req = music::api::decode_export({{"document", export_doc}, {"format", "midi"}, {"path", path_text(midi_target)}});
         ASSERT_TRUE(midi_req) << midi_req.error().message;
         const auto midi_res = host->with_document(export_doc, {}, [&](engrave::Document &document) -> music::api::Result<void> {
@@ -2651,9 +2637,9 @@ TEST(HostApi, EndToEndToolContract) {
         });
         ASSERT_TRUE(midi_res) << midi_res.error().code << ": " << midi_res.error().message;
         EXPECT_TRUE(read(midi_target).starts_with("MThd"));
-        fs::remove(midi_target);
+        require_fs(engrave::fs::remove(midi_target), "remove midi_target");
 
-        const auto midi_cancel_target = scratch / "cancelled-export.mid";
+        const auto midi_cancel_target = engrave::fs::join(scratch, "cancelled-export.mid");
         auto midi_cancel_req =
             music::api::decode_export({{"document", export_doc}, {"format", "midi"}, {"path", path_text(midi_cancel_target)}});
         ASSERT_TRUE(midi_cancel_req) << midi_cancel_req.error().message;
@@ -2666,9 +2652,9 @@ TEST(HostApi, EndToEndToolContract) {
             return {};
         });
         ASSERT_TRUE(cancel_res) << cancel_res.error().code << ": " << cancel_res.error().message;
-        EXPECT_FALSE(fs::exists(midi_cancel_target));
+        EXPECT_FALSE(engrave::fs::exists(midi_cancel_target));
 
-        const auto midi_limit_target = scratch / "over-limit-export.mid";
+        const auto midi_limit_target = engrave::fs::join(scratch, "over-limit-export.mid");
         auto midi_limit_req =
             music::api::decode_export({{"document", export_doc}, {"format", "midi"}, {"path", path_text(midi_limit_target)}});
         ASSERT_TRUE(midi_limit_req) << midi_limit_req.error().message;
@@ -2683,23 +2669,24 @@ TEST(HostApi, EndToEndToolContract) {
             return {};
         });
         ASSERT_TRUE(limit_res) << limit_res.error().code << ": " << limit_res.error().message;
-        EXPECT_FALSE(fs::exists(midi_limit_target));
+        EXPECT_FALSE(engrave::fs::exists(midi_limit_target));
     }
     ok(*host, "score_close", {{"document", export_doc}});
     ok(*host, "runtime_configure", {{"soundfonts", music::make_array<Json>()}});
-    require(!fs::exists(initial_sf) && !fs::exists(selected_path), "replaced assets survived selection removal");
+    require(!engrave::fs::exists(initial_sf) && !engrave::fs::exists(selected_path), "replaced assets survived selection removal");
     auto still_open = ok(*host, "score_outline", {{"document", doc}});
     require(still_open.at("revision") == revision_before_assets, "runtime assets changed document revision");
     // Keep a document open: HostApi's destructor must close it before Engine.
     host.reset();
-    require(!fs::exists(initial_font) && !fs::exists(initial_sf) && !fs::exists(new_font) && !fs::exists(selected_path),
+    require(!engrave::fs::exists(initial_font) && !engrave::fs::exists(initial_sf) && !engrave::fs::exists(new_font) &&
+                !engrave::fs::exists(selected_path),
             "host did not release assets");
-    fs::remove(font_input);
-    fs::remove(add_font_input);
-    fs::remove(sf_input);
-    fs::remove(invalid_sf);
-    fs::remove(old_path);
-    fs::remove(scratch);
+    require_fs(engrave::fs::remove(font_input), "remove font_input");
+    require_fs(engrave::fs::remove(add_font_input), "remove add_font_input");
+    require_fs(engrave::fs::remove(sf_input), "remove sf_input");
+    require_fs(engrave::fs::remove(invalid_sf), "remove invalid_sf");
+    require_fs(engrave::fs::remove(old_path), "remove old_path");
+    require_fs(engrave::fs::remove(scratch), "remove scratch");
     std::fputs("host_api_test passed\n", stdout);
     std::fflush(stdout);
 }

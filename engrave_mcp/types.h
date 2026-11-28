@@ -35,12 +35,6 @@ template <class S>
 inline constexpr bool is_fn_ref_v<FnRef<S>> = true;
 
 template <class T>
-inline constexpr bool is_std_function_v = false;
-
-template <class S>
-inline constexpr bool is_std_function_v<std::function<S>> = true;
-
-template <class T>
 inline constexpr bool is_ref_wrapper_v = false;
 
 template <class T>
@@ -48,7 +42,7 @@ inline constexpr bool is_ref_wrapper_v<std::reference_wrapper<T>> = true;
 
 template <class F>
 concept NullableCallable = std::is_pointer_v<std::remove_cvref_t<F>> || std::is_member_pointer_v<std::remove_cvref_t<F>> ||
-                           is_std_function_v<std::remove_cvref_t<F>> || requires { typename std::remove_cvref_t<F>::is_nullable_callable; };
+                           requires { typename std::remove_cvref_t<F>::is_nullable_callable; };
 
 template <class R, class F, class... Args>
 consteval bool valid_callable_return() {
@@ -82,6 +76,7 @@ constexpr R invoke_r_or_void(auto &&fn, Args &&...args) {
 
 template <class R, bool IsConst, bool IsNoexcept, class... Args>
 struct FnRefBase {
+    using is_nullable_callable = void;
     using InvokeFn = R (*)(FnRefStorage, Args &&...) noexcept(IsNoexcept);
 
     FnRefStorage storage_{};
@@ -131,7 +126,7 @@ struct FnRefBase {
             using FnPtr = Raw *;
             storage_.fn = reinterpret_cast<void (*)()>(&fn);
             invoke_ = [](FnRefStorage s, Args &&...args) noexcept(IsNoexcept) -> R {
-                return invoke_r_or_void<R>(reinterpret_cast<FnPtr>(s.fn), std::forward<Args>(args)...);
+                return music::detail::invoke_r_or_void<R>(reinterpret_cast<FnPtr>(s.fn), std::forward<Args>(args)...);
             };
         } else if constexpr (std::is_pointer_v<Decayed> && std::is_function_v<std::remove_pointer_t<Decayed>>) {
             if (!fn) {
@@ -141,7 +136,7 @@ struct FnRefBase {
             }
             storage_.fn = reinterpret_cast<void (*)()>(fn);
             invoke_ = [](FnRefStorage s, Args &&...args) noexcept(IsNoexcept) -> R {
-                return invoke_r_or_void<R>(reinterpret_cast<Decayed>(s.fn), std::forward<Args>(args)...);
+                return music::detail::invoke_r_or_void<R>(reinterpret_cast<Decayed>(s.fn), std::forward<Args>(args)...);
             };
         } else {
             if constexpr (NullableCallable<F>) {
@@ -154,7 +149,7 @@ struct FnRefBase {
             using Target = std::conditional_t<IsConst, const std::remove_const_t<Raw>, Raw>;
             storage_.obj = const_cast<void *>(static_cast<const void *>(std::addressof(fn)));
             invoke_ = [](FnRefStorage s, Args &&...args) noexcept(IsNoexcept) -> R {
-                return invoke_r_or_void<R>(*static_cast<Target *>(s.obj), std::forward<Args>(args)...);
+                return music::detail::invoke_r_or_void<R>(*static_cast<Target *>(s.obj), std::forward<Args>(args)...);
             };
         }
     }
@@ -167,7 +162,7 @@ struct FnRefBase {
 } // namespace detail
 
 // Non-owning, trivially copyable callable view for synchronous callbacks whose
-// target (and, when viewing a UniqueFn/std::function, its engaged state) outlives
+// target (and, when viewing a UniqueFn, its engaged state) outlives
 // the call (C++26 std::function_ref semantics).
 template <class Sig>
 struct FnRef;

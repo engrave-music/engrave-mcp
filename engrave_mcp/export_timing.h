@@ -3,7 +3,9 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
-#include <filesystem>
+#include <string>
+
+#include <engrave/fs.h>
 
 #include "json.h"
 
@@ -16,10 +18,10 @@ struct ExportTiming {
     using Clock = std::chrono::steady_clock;
     Json phases = make_object<Json>();
     std::string mode;
-    std::filesystem::path destination;
+    std::string destination;
     Clock::time_point last = Clock::now();
 
-    ExportTiming(std::string m, std::filesystem::path p) : mode(std::move(m)), destination(std::move(p)) {}
+    ExportTiming(std::string m, std::string p) : mode(std::move(m)), destination(std::move(p)) {}
 
     void add(const char *name, Clock::time_point start) {
         auto now = Clock::now();
@@ -30,7 +32,7 @@ struct ExportTiming {
     void finish() {
         add("response", last);
         if (std::getenv("ENGRAVE_MCP_PROFILE_EXPORT")) {
-            auto line = dump_json(Json{{"mode", mode}, {"destination", destination.generic_string()}, {"phases_ms", phases}});
+            auto line = dump_json(Json{{"mode", mode}, {"destination", engrave::fs::to_generic(destination)}, {"phases_ms", phases}});
             std::fprintf(stderr, "EXPORT_TIMING %s\n", line.c_str());
         }
     }

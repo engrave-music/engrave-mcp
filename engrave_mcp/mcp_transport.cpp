@@ -14,7 +14,6 @@
 #include <cstring>
 #include <deque>
 #include <exception>
-#include <filesystem>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -32,6 +31,7 @@
 #error "Asio thread support (ASIO_HAS_THREADS) must be enabled; ensure _MT is defined on Windows MSVC"
 #endif
 #include <dyn/dyn.h>
+#include <engrave/fs.h>
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -729,12 +729,12 @@ private:
     bool write_report_bytes(const std::string &message) {
         if (test_hooks_enabled()) {
             if (const auto *barrier = std::getenv("ENGRAVE_MCP_TEST_WRITE_BARRIER")) {
-                const std::filesystem::path arm = std::string(barrier) + ".arm";
-                if (std::filesystem::exists(arm)) {
-                    std::filesystem::remove(arm);
+                const std::string arm = std::string(barrier) + ".arm";
+                if (engrave::fs::exists(arm)) {
+                    (void) engrave::fs::remove(arm);
                     std::fprintf(stderr, "WRITE_REGISTERED\n");
                     std::fflush(stderr);
-                    while (!std::filesystem::exists(barrier)) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    while (!engrave::fs::exists(barrier)) std::this_thread::sleep_for(std::chrono::milliseconds(1));
                 }
             }
         }
@@ -891,7 +891,7 @@ private:
             if (const auto *barrier = std::getenv("ENGRAVE_MCP_TEST_CLOSING_BARRIER")) {
                 std::fprintf(stderr, "CLOSING_REGISTERED\n");
                 std::fflush(stderr);
-                while (!std::filesystem::exists(barrier)) {
+                while (!engrave::fs::exists(barrier)) {
                     std::this_thread::sleep_for(std::chrono::milliseconds(1));
                 }
             }
@@ -1525,7 +1525,7 @@ private:
                             if (barrier.empty()) {
                                 std::this_thread::sleep_for(settle);
                             } else {
-                                while (!std::filesystem::exists(std::filesystem::u8path(barrier))) {
+                                while (!engrave::fs::exists(barrier)) {
                                     std::this_thread::sleep_for(std::chrono::milliseconds(1));
                                 }
                             }

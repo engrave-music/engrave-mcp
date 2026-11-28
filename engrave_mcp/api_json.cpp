@@ -10,6 +10,8 @@
 #include <type_traits>
 #include <utility>
 
+#include <engrave/fs.h>
+
 #include "api_json_internal.h"
 
 namespace music::api {
@@ -299,16 +301,14 @@ Result<engrave::Value> value(const Json &j, engrave::ValueKind type, const std::
     return std::unexpected(invalid_error(path + ": incompatible value; expected " + kind(type)));
 }
 
-Result<std::filesystem::path> path(const Json &j) {
+Result<std::string> path(const Json &j) {
     const auto &s = j.get<std::string>();
     if (s.find('\0') != std::string::npos) return std::unexpected(invalid_error("path contains a NUL byte"));
-    return std::filesystem::u8path(s);
+    if (!engrave::fs::is_valid_utf8(s)) return std::unexpected(invalid_error("path is not valid UTF-8"));
+    return s;
 }
 
-std::string path_text(const std::filesystem::path &p) {
-    auto s = p.generic_u8string();
-    return {reinterpret_cast<const char *>(s.data()), s.size()};
-}
+std::string path_text(std::string_view p) { return engrave::fs::to_generic(p); }
 
 } // namespace detail
 

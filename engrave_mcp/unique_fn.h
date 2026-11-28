@@ -131,7 +131,7 @@ private:
     template <class T>
     static constexpr Ops target_ops{
         [](InvokeByte *buf, Args &&...args) noexcept(IsNoexcept) -> R {
-            return invoke_r_or_void<R>(*target<T>(buf), std::forward<Args>(args)...);
+            return music::detail::invoke_r_or_void<R>(*target<T>(buf), std::forward<Args>(args)...);
         },
         fits_inline<T> ? nullptr : &destroy_heap<T>,
     };

@@ -2,7 +2,6 @@
 
 #include <cstdio>
 #include <exception>
-#include <filesystem>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -10,6 +9,8 @@
 #include <string_view>
 #include <system_error>
 #include <utility>
+
+#include <engrave/fs.h>
 
 #ifdef _WIN32
 #include <fcntl.h>
@@ -91,25 +92,31 @@ int run_server(int argc, char **argv) {
     }
 #endif
     try {
-        std::filesystem::path exe_dir;
+        std::string exe_dir;
         if (cli->resources.empty()) {
-            exe_dir = current_executable_path().parent_path();
+            exe_dir = std::string(engrave::fs::parent_path(current_executable_path()));
         } else if (cli->soundfont.empty()) {
             try {
-                exe_dir = current_executable_path().parent_path();
+                exe_dir = std::string(engrave::fs::parent_path(current_executable_path()));
             } catch (const std::runtime_error &) {
                 // Explicit resources allow startup without sibling SoundFont discovery.
             }
         }
         engrave::EngineOptions options;
-        options.resources =
-            cli->resources.empty() ? exe_dir / "assets" : std::filesystem::absolute(std::filesystem::u8path(cli->resources));
+        if (cli->resources.empty()) {
+            options.resources = engrave::fs::join(exe_dir, "assets");
+        } else {
+            auto abs = engrave::fs::absolute(cli->resources);
+            if (!abs) throw std::system_error(abs.error().code, abs.error().message);
+            options.resources = std::move(*abs);
+        }
         if (!cli->soundfont.empty()) {
-            options.soundfonts.push_back(std::filesystem::absolute(std::filesystem::u8path(cli->soundfont)));
+            auto abs = engrave::fs::absolute(cli->soundfont);
+            if (!abs) throw std::system_error(abs.error().code, abs.error().message);
+            options.soundfonts.push_back(std::move(*abs));
         } else if (!exe_dir.empty()) {
-            const auto default_soundfont = exe_dir / "soundfonts" / "FluidR3Mono_GM.sf3";
-            std::error_code ec;
-            if (std::filesystem::is_regular_file(default_soundfont, ec)) {
+            const auto default_soundfont = engrave::fs::join(exe_dir, "soundfonts", "FluidR3Mono_GM.sf3");
+            if (engrave::fs::is_regular_file(default_soundfont)) {
                 options.soundfonts.push_back(default_soundfont);
             }
         }

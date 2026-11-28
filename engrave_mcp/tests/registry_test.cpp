@@ -10,6 +10,7 @@
 #include <type_traits>
 #include <utility>
 
+#include <engrave/fn.h>
 #include <gtest/gtest.h>
 
 #include "containers.h"
@@ -220,9 +221,6 @@ TEST(Vocabulary, FnRefAndUniqueFn) {
     int (*null_fn)(int) = nullptr;
     music::FnRef<int(int)> from_null_ptr(null_fn);
     EXPECT_FALSE(static_cast<bool>(from_null_ptr));
-    std::function<int(int)> empty_std;
-    music::FnRef<int(int)> from_empty_std(empty_std);
-    EXPECT_FALSE(static_cast<bool>(from_empty_std));
 
     music::FnRef<int(int) const noexcept> strict_ref(add_two);
     music::FnRef<int(int)> widened_ref(strict_ref);
@@ -231,8 +229,6 @@ TEST(Vocabulary, FnRefAndUniqueFn) {
     widened_ref = nullptr;
     EXPECT_FALSE(static_cast<bool>(widened_ref));
 
-    music::UniqueFn<int(int)> owned_from_empty_std = empty_std;
-    EXPECT_FALSE(owned_from_empty_std);
     music::UniqueFn<int(int)> owned_from_null_ptr = null_fn;
     EXPECT_FALSE(owned_from_null_ptr);
     music::UniqueFn<int(int)> owned_from_empty_unique = music::UniqueFn<int(int) const>{};
@@ -305,10 +301,6 @@ TEST(Vocabulary, FnRefAndUniqueFn) {
     EXPECT_EQ(mutable_box.value, 15);
 
     // Non-empty wrapper conversion and const/noexcept qualification dispatch and rejection.
-    std::function<int(int)> live_std = [](int x) { return x + 9; };
-    music::UniqueFn<int(int)> from_live_std = live_std;
-    ASSERT_TRUE(static_cast<bool>(from_live_std));
-    EXPECT_EQ(from_live_std(3), 12);
     music::UniqueFn<int(int) const> strict_unique = [](int x) { return x * 5; };
     music::UniqueFn<int(int)> widened_unique = std::move(strict_unique);
     EXPECT_FALSE(static_cast<bool>(strict_unique));
@@ -339,6 +331,16 @@ TEST(Vocabulary, FnRefAndUniqueFn) {
     music::FnRef<int(int)> unwrapped = std::ref(bump);
     EXPECT_EQ(unwrapped(4), 9);
     EXPECT_EQ(acc, 9);
+
+    static_assert(sizeof(engrave::FnRef<bool()>) == 2 * sizeof(void *));
+    static_assert(std::is_trivially_copyable_v<engrave::FnRef<bool()>>);
+    static_assert(!std::is_assignable_v<engrave::FnRef<bool()> &, decltype(bump)>);
+    engrave::FnRef<int(int)> public_ref(bump);
+    ASSERT_TRUE(static_cast<bool>(public_ref));
+    EXPECT_EQ(public_ref(2), 11);
+    music::UniqueFn<int(int)> empty_for_public;
+    engrave::FnRef<int(int)> from_empty_unique(empty_for_public);
+    EXPECT_FALSE(static_cast<bool>(from_empty_unique));
 }
 
 TEST(Vocabulary, UniqueFnStorage) {

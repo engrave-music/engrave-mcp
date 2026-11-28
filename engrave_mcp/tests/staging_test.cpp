@@ -1,13 +1,13 @@
 // Direct regression for the private staging and publication ACL contract.
 #include <cstddef>
-#include <filesystem>
-#include <fstream>
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <vector>
 
+#include <engrave/fs.h>
 #include <gtest/gtest.h>
 
 #ifdef _WIN32
@@ -28,14 +28,19 @@
 
 namespace {
 
-namespace fs = std::filesystem;
-
 #ifdef _WIN32
-music::HashSet<std::wstring> dacl_sids(const fs::path &path, bool *protected_dacl = nullptr) {
+std::wstring to_wide_or_throw(std::string_view path) {
+    auto wide = engrave::fs::to_wide(path);
+    if (!wide) throw std::system_error(wide.error().code, wide.error().message);
+    return std::move(*wide);
+}
+
+music::HashSet<std::wstring> dacl_sids(std::string_view path, bool *protected_dacl = nullptr) {
+    const std::wstring wpath = to_wide_or_throw(path);
     PACL dacl = nullptr;
     PSECURITY_DESCRIPTOR descriptor = nullptr;
     const auto result =
-        GetNamedSecurityInfoW(path.c_str(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, &dacl, nullptr, &descriptor);
+        GetNamedSecurityInfoW(wpath.c_str(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, &dacl, nullptr, &descriptor);
     if (result != ERROR_SUCCESS) throw std::system_error(static_cast<int>(result), std::system_category(), "GetNamedSecurityInfoW failed");
 
     struct FreeDescriptor {
@@ -71,11 +76,12 @@ music::HashSet<std::wstring> dacl_sids(const fs::path &path, bool *protected_dac
     return sids;
 }
 
-std::wstring dacl_sddl(const fs::path &path) {
+std::wstring dacl_sddl(std::string_view path) {
+    const std::wstring wpath = to_wide_or_throw(path);
     PACL dacl = nullptr;
     PSECURITY_DESCRIPTOR descriptor = nullptr;
     const auto result =
-        GetNamedSecurityInfoW(path.c_str(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, &dacl, nullptr, &descriptor);
+        GetNamedSecurityInfoW(wpath.c_str(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, &dacl, nullptr, &descriptor);
     if (result != ERROR_SUCCESS) throw std::system_error(static_cast<int>(result), std::system_category(), "GetNamedSecurityInfoW failed");
 
     struct FreeDescriptor {
@@ -99,7 +105,7 @@ std::wstring dacl_sddl(const fs::path &path) {
     return sddl;
 }
 
-void check_private_acl(const fs::path &stage, bool require_protected = true) {
+void check_private_acl(std::string_view stage, bool require_protected = true) {
     bool protected_dacl = false;
     const auto sids = dacl_sids(stage, &protected_dacl);
     EXPECT_FALSE(sids.empty()) << "staging directory has no access ACE";
@@ -109,7 +115,8 @@ void check_private_acl(const fs::path &stage, bool require_protected = true) {
     EXPECT_FALSE(sids.contains(L"S-1-5-32-545")) << "staging grants BUILTIN\\Users";
 }
 
-void grant_users_full(const fs::path &path, bool protect = false) {
+void grant_users_full(std::string_view path, bool protect = false) {
+    std::wstring wpath = to_wide_or_throw(path);
     PSID users = nullptr;
     ASSERT_NE(ConvertStringSidToSidW(L"S-1-5-32-545", &users), FALSE);
 
@@ -128,44 +135,48 @@ void grant_users_full(const fs::path &path, bool protect = false) {
     ASSERT_NE(AddAccessAllowedAce(acl, ACL_REVISION, GENERIC_ALL, users), FALSE);
     const SECURITY_INFORMATION information =
         DACL_SECURITY_INFORMATION | (protect ? PROTECTED_DACL_SECURITY_INFORMATION : UNPROTECTED_DACL_SECURITY_INFORMATION);
-    const auto result =
-        SetNamedSecurityInfoW(const_cast<LPWSTR>(path.c_str()), SE_FILE_OBJECT, information, nullptr, nullptr, acl, nullptr);
+    const auto result = SetNamedSecurityInfoW(wpath.data(), SE_FILE_OBJECT, information, nullptr, nullptr, acl, nullptr);
     ASSERT_EQ(result, ERROR_SUCCESS);
 }
 
-void check_publication_acl(const fs::path &parent) {
-    const auto directory = parent / "publication";
-    fs::create_directories(directory);
-    const auto reference = directory / "reference.pdf";
-    { std::ofstream(reference, std::ios::binary) << "reference"; }
-    const auto existing = directory / "existing.pdf";
-    { std::ofstream(existing, std::ios::binary) << "old"; }
+void check_publication_acl(std::string_view parent) {
+    const auto directory = engrave::fs::join(parent, "publication");
+    ASSERT_TRUE(engrave::fs::create_directories(directory));
+    const auto reference = engrave::fs::join(directory, "reference.pdf");
+    ASSERT_TRUE(engrave::fs::write_file_string(reference, "reference"));
+    const auto existing = engrave::fs::join(directory, "existing.pdf");
+    ASSERT_TRUE(engrave::fs::write_file_string(existing, "old"));
     grant_users_full(existing);
     ASSERT_TRUE(dacl_sids(existing).contains(L"S-1-5-32-545"));
     const auto ordinary_before = dacl_sddl(existing);
 
     const auto stage = music::create_private_directory(directory);
-    { std::ofstream(stage / "new", std::ios::binary) << "new"; }
-    music::publish_output(stage / "new", directory / "new.pdf");
-    EXPECT_EQ(dacl_sddl(directory / "new.pdf"), dacl_sddl(reference));
+    const auto staged_new = engrave::fs::join(stage, "new");
+    ASSERT_TRUE(engrave::fs::write_file_string(staged_new, "new"));
+    const auto new_pdf = engrave::fs::join(directory, "new.pdf");
+    music::publish_output(staged_new, new_pdf);
+    EXPECT_EQ(dacl_sddl(new_pdf), dacl_sddl(reference));
 
-    { std::ofstream(stage / "replacement", std::ios::binary) << "replacement"; }
-    music::publish_output(stage / "replacement", existing);
+    const auto staged_replacement = engrave::fs::join(stage, "replacement");
+    ASSERT_TRUE(engrave::fs::write_file_string(staged_replacement, "replacement"));
+    music::publish_output(staged_replacement, existing);
     EXPECT_EQ(dacl_sddl(existing), ordinary_before);
 
-    const auto protected_existing = directory / "protected.pdf";
-    { std::ofstream(protected_existing, std::ios::binary) << "old protected"; }
+    const auto protected_existing = engrave::fs::join(directory, "protected.pdf");
+    ASSERT_TRUE(engrave::fs::write_file_string(protected_existing, "old protected"));
     grant_users_full(protected_existing, true);
     const auto protected_before = dacl_sddl(protected_existing);
-    { std::ofstream(stage / "protected", std::ios::binary) << "new protected"; }
-    music::publish_output(stage / "protected", protected_existing);
+    const auto staged_protected = engrave::fs::join(stage, "protected");
+    ASSERT_TRUE(engrave::fs::write_file_string(staged_protected, "new protected"));
+    music::publish_output(staged_protected, protected_existing);
     EXPECT_EQ(dacl_sddl(protected_existing), protected_before);
 }
 #else
-void check_private_acl(const fs::path &stage, bool = true) {
-    const auto permissions = fs::status(stage).permissions();
-    EXPECT_EQ(permissions & fs::perms::owner_all, fs::perms::owner_all);
-    EXPECT_EQ(permissions & (fs::perms::group_all | fs::perms::others_all), fs::perms::none);
+void check_private_acl(std::string_view stage, bool = true) {
+    const auto st = engrave::fs::status(stage);
+    ASSERT_TRUE(st);
+    EXPECT_EQ(st->perms & 0700u, 0700u);
+    EXPECT_EQ(st->perms & 0077u, 0u);
 }
 #endif
 
@@ -178,10 +189,10 @@ TEST(Staging, Utf8PrefixNeverSplitsCodePoint) {
 
 #ifdef _WIN32
 TEST(Staging, WindowsPathGrammar) {
-    EXPECT_TRUE(music::validate_output_path_syntax(fs::path(L"\\\\con.example.com\\share\\out.pdf")));
-    EXPECT_TRUE(music::validate_output_path_syntax(fs::path(L"\\\\server\\share")));
-    for (const wchar_t *text : {L"\\\\.\\device\\out.pdf", L"\\\\", L"\\\\server"}) {
-        const auto result = music::validate_output_path_syntax(fs::path(text));
+    EXPECT_TRUE(music::validate_output_path_syntax("\\\\con.example.com\\share\\out.pdf"));
+    EXPECT_TRUE(music::validate_output_path_syntax("\\\\server\\share"));
+    for (const char *text : {"\\\\.\\device\\out.pdf", "\\\\", "\\\\server"}) {
+        const auto result = music::validate_output_path_syntax(text);
         ASSERT_FALSE(result);
         EXPECT_EQ(result.error(), "invalid Windows destination filename syntax");
     }
@@ -190,16 +201,15 @@ TEST(Staging, WindowsPathGrammar) {
 
 TEST(Staging, PrivateDirectoryAndPublicationAcl) {
     std::random_device random;
-    const auto parent = fs::temp_directory_path() / ("engrave-staging-test-" + std::to_string(random()) + "-" + std::to_string(random()));
-    fs::create_directories(parent);
+    const auto temp = engrave::fs::temp_directory_path();
+    ASSERT_TRUE(temp);
+    const auto parent = engrave::fs::join(*temp, "engrave-staging-test-" + std::to_string(random()) + "-" + std::to_string(random()));
+    ASSERT_TRUE(engrave::fs::create_directories(parent));
 
     struct Cleanup {
-        fs::path path;
+        std::string path;
 
-        ~Cleanup() {
-            std::error_code ec;
-            fs::remove_all(path, ec);
-        }
+        ~Cleanup() { (void) engrave::fs::remove_all(path); }
     } cleanup{parent};
 
 #ifndef _WIN32
@@ -210,13 +220,11 @@ TEST(Staging, PrivateDirectoryAndPublicationAcl) {
     ::umask(previous_umask);
 #endif
     check_private_acl(stage);
-    {
-        std::ofstream probe(stage / "probe", std::ios::binary);
-        probe << "probe";
-    }
-    ASSERT_TRUE(fs::exists(stage / "probe"));
+    const auto probe = engrave::fs::join(stage, "probe");
+    ASSERT_TRUE(engrave::fs::write_file_string(probe, "probe"));
+    ASSERT_TRUE(engrave::fs::exists(probe));
 #ifdef _WIN32
-    check_private_acl(stage / "probe", false);
+    check_private_acl(probe, false);
     check_publication_acl(parent);
 #endif
 }

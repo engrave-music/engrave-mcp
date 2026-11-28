@@ -7,8 +7,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
-#include <filesystem>
-#include <functional>
 #include <future>
 #include <mutex>
 #include <new>
@@ -25,6 +23,7 @@
 #include <asio/post.hpp>
 #include <asio/this_coro.hpp>
 #include <asio/use_awaitable.hpp>
+#include <engrave/fs.h>
 
 #include "api_output.h"
 #include "export_timing.h"
@@ -32,6 +31,7 @@
 #include "publication_gate.h"
 #include "registry.h"
 #include "test_hooks.h"
+#include "unique_fn.h"
 
 namespace music {
 
@@ -106,10 +106,8 @@ bool consume_test_trigger(const char *env_name) {
     if (!test_hooks_enabled()) return false;
     const auto *value = std::getenv(env_name);
     if (!value || !*value) return false;
-    std::error_code ec;
-    const auto path = std::filesystem::u8path(value);
-    if (!std::filesystem::exists(path, ec)) return false;
-    std::filesystem::remove(path, ec);
+    if (!engrave::fs::exists(value)) return false;
+    (void) engrave::fs::remove(value);
     return true;
 }
 
@@ -190,8 +188,8 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
         std::shared_ptr<ExportTiming> timing;
         std::shared_ptr<RequestExecution> execution;
         std::shared_ptr<RequestExecution> state; // execution, or a private state without one
-        std::function<void(std::exception_ptr, Json, bool)> complete;
-        std::function<void()> release_lane;
+        UniqueFn<void(std::exception_ptr, Json, bool)> complete;
+        UniqueFn<void()> release_lane;
         // Session thread only: prevents double release when complete() falls back after a release_lane() post failure.
         bool lane_released = false;
         std::optional<PreparedAudioExport> prepared;
@@ -814,9 +812,8 @@ asio::awaitable<Json> AsyncSession::call(std::string name, Json arguments, std::
                 self->test_owner_busy.store(true);
                 const ClearBusy clear_busy{self->test_owner_busy};
                 if (!barrier.empty()) {
-                    const auto barrier_path = std::filesystem::u8path(barrier);
                     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
-                    while (!std::filesystem::exists(barrier_path)) {
+                    while (!engrave::fs::exists(barrier)) {
                         if (self->stopping.load(std::memory_order_acquire)) {
                             throw asio::system_error(asio::error::operation_aborted);
                         }

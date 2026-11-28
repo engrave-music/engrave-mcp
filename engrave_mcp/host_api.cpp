@@ -2,11 +2,10 @@
 
 #include <algorithm>
 #include <array>
-#include <filesystem>
-#include <fstream>
-#include <functional>
 #include <random>
 #include <thread>
+
+#include <engrave/fs.h>
 
 #include "api_json_internal.h"
 #include "containers.h"
@@ -16,7 +15,6 @@
 namespace music::api {
 
 namespace {
-namespace fs = std::filesystem;
 using detail::invalid_error;
 
 std::string ascii_lower(std::string text) {
@@ -33,10 +31,13 @@ std::unexpected<HostError> document_error(const engrave::Error &error, const std
 }
 
 // The engine calls this on the owner thread while it captures a snapshot, so it may only read the flag.
-std::function<bool()> cancel_poll(const std::atomic<bool> *cancelled) {
-    if (!cancelled) return {};
-    return [cancelled] { return cancelled->load(std::memory_order_acquire); };
-}
+struct CancelPoll {
+    const std::atomic<bool> *flag = nullptr;
+
+    bool operator()() const noexcept { return flag->load(std::memory_order_acquire); }
+
+    engrave::FnRef<bool()> fn() const noexcept { return flag ? engrave::FnRef<bool()>(*this) : engrave::FnRef<bool()>{}; }
+};
 
 std::string nonce() {
     std::random_device rd;
@@ -50,59 +51,64 @@ std::string nonce() {
 }
 
 struct AssetFile {
-    fs::path source, directory, file;
+    std::string source, directory, file;
 
     ~AssetFile() {
-        std::error_code ec;
-        fs::permissions(file, fs::perms::owner_write, fs::perm_options::add, ec);
-        fs::remove(file, ec);
-        fs::remove(directory, ec); // Only the private file and its directory, never a recursive deletion.
+        if (!file.empty()) {
+            (void) engrave::fs::set_read_only(file, false);
+            (void) engrave::fs::remove(file);
+        }
+        if (!directory.empty()) {
+            (void) engrave::fs::remove(directory); // Only the private file and its directory, never a recursive deletion.
+        }
     }
 };
 
-Result<std::shared_ptr<const AssetFile>> copy_asset(const fs::path &source) {
-    std::error_code ec;
-    if (!fs::is_regular_file(source, ec)) {
+Result<std::shared_ptr<const AssetFile>> copy_asset(std::string_view source) {
+    if (!engrave::fs::is_regular_file(source)) {
         return std::unexpected(HostError{"NotFound", "runtime asset is not a file: " + detail::path_text(source)});
     }
     auto result = std::make_shared<AssetFile>();
-    result->source = source;
-    const auto temp = fs::temp_directory_path(ec);
-    if (ec) return std::unexpected(HostError{"Io", "cannot locate runtime asset directory: " + ec.message()});
+    result->source.assign(source);
+    const auto temp = engrave::fs::temp_directory_path();
+    if (!temp) return std::unexpected(HostError{"Io", "cannot locate runtime asset directory: " + temp.error().message});
     for (i32 attempt = 0; attempt < 16; ++attempt) {
-        result->directory = temp / ("engrave-mcp-asset-" + nonce());
-        if (fs::create_directory(result->directory, ec)) break;
-        if (ec && ec != std::errc::file_exists) {
-            return std::unexpected(HostError{"Io", "cannot create runtime asset directory: " + ec.message()});
+        result->directory = engrave::fs::join(*temp, "engrave-mcp-asset-" + nonce());
+        const auto created = engrave::fs::create_directory(result->directory);
+        if (created && *created) break;
+        if (!created && created.error().code != std::errc::file_exists) {
+            return std::unexpected(HostError{"Io", "cannot create runtime asset directory: " + created.error().message});
         }
         result->directory.clear();
     }
     if (result->directory.empty()) return std::unexpected(HostError{"Io", "cannot allocate runtime asset directory"});
-    result->file = result->directory / source.filename();
-    if (!fs::copy_file(source, result->file, fs::copy_options::none, ec)) {
-        return std::unexpected(HostError{"Io", "cannot copy runtime asset: " + ec.message()});
+    result->file = engrave::fs::join(result->directory, engrave::fs::filename(source));
+    if (const auto copied = engrave::fs::copy_file(source, result->file, false); !copied) {
+        return std::unexpected(HostError{"Io", "cannot copy runtime asset: " + copied.error().message});
     }
-    fs::permissions(result->file, fs::perms::owner_write | fs::perms::group_write | fs::perms::others_write, fs::perm_options::remove, ec);
-    if (ec) return std::unexpected(HostError{"Io", "cannot protect runtime asset copy: " + ec.message()});
+    if (const auto protected_ok = engrave::fs::set_read_only(result->file, true); !protected_ok) {
+        return std::unexpected(HostError{"Io", "cannot protect runtime asset copy: " + protected_ok.error().message});
+    }
     return std::shared_ptr<const AssetFile>(std::move(result));
 }
 
-Result<bool> same_asset(const fs::path &a, const fs::path &b) {
-    std::error_code ec;
-    auto a_size = fs::file_size(a, ec);
-    if (ec) return std::unexpected(HostError{"Io", "cannot read retained font: " + ec.message()});
-    auto b_size = fs::file_size(b, ec);
-    if (ec) return std::unexpected(HostError{"Io", "cannot read retained font: " + ec.message()});
-    if (a_size != b_size) return false;
-    std::ifstream left(a, std::ios::binary), right(b, std::ios::binary);
+Result<bool> same_asset(std::string_view a, std::string_view b) {
+    auto a_size = engrave::fs::file_size(a);
+    if (!a_size) return std::unexpected(HostError{"Io", "cannot read retained font: " + a_size.error().message});
+    auto b_size = engrave::fs::file_size(b);
+    if (!b_size) return std::unexpected(HostError{"Io", "cannot read retained font: " + b_size.error().message});
+    if (*a_size != *b_size) return false;
+    auto left = engrave::fs::File::open(a, engrave::fs::OpenMode::READ);
+    auto right = engrave::fs::File::open(b, engrave::fs::OpenMode::READ);
     if (!left || !right) return std::unexpected(HostError{"Io", "cannot open retained font"});
-    std::array<char, 65536> x{}, y{};
-    while (left && right) {
-        left.read(x.data(), x.size());
-        right.read(y.data(), y.size());
-        if (left.gcount() != right.gcount() || !std::equal(x.begin(), x.begin() + left.gcount(), y.begin())) return false;
+    std::array<std::byte, 65536> x{}, y{};
+    for (;;) {
+        auto xn = left->read(x);
+        auto yn = right->read(y);
+        if (!xn || !yn) return std::unexpected(HostError{"Io", "cannot compare retained fonts"});
+        if (*xn != *yn || !std::equal(x.begin(), x.begin() + static_cast<std::ptrdiff_t>(*xn), y.begin())) return false;
+        if (*xn == 0) break;
     }
-    if (left.bad() || right.bad()) return std::unexpected(HostError{"Io", "cannot compare retained fonts"});
     return true;
 }
 
@@ -285,8 +291,16 @@ Result<std::unique_ptr<HostApi>> HostApi::create(const engrave::EngineOptions &o
         impl->assets = std::move(assets);
         impl->options = options;
         impl->limits = limits;
-        if (!options.resources.empty()) impl->options.resources = fs::absolute(options.resources);
-        if (!options.cache_dir.empty()) impl->options.cache_dir = fs::absolute(options.cache_dir);
+        if (!options.resources.empty()) {
+            auto abs = engrave::fs::absolute(options.resources);
+            if (!abs) return std::unexpected(HostError{"Io", abs.error().message});
+            impl->options.resources = std::move(*abs);
+        }
+        if (!options.cache_dir.empty()) {
+            auto abs = engrave::fs::absolute(options.cache_dir);
+            if (!abs) return std::unexpected(HostError{"Io", abs.error().message});
+            impl->options.cache_dir = std::move(*abs);
+        }
         auto engine = engrave::Engine::create(impl->asset_options());
         if (!engine) return std::unexpected(api_error(engine.error()));
         impl->engine = std::move(*engine);
@@ -484,7 +498,8 @@ Json HostApi::write_phrase(const Json &j, const std::atomic<bool> *cancelled) {
         if (!outline) return document_error(outline.error(), token);
         auto phrase = decode_phrase(j.at("lanes"), *outline, *score);
         if (!phrase) return std::unexpected(std::move(phrase.error()));
-        auto edited = (*doc)->write_phrase(*phrase, {*expected, engrave::EditMode::Atomic, cancel_poll(cancelled)});
+        const CancelPoll cancel{cancelled};
+        auto edited = (*doc)->write_phrase(*phrase, {*expected, engrave::EditMode::Atomic, cancel.fn()});
         if (!edited || edited->rejection) {
             auto error = api_error(edited ? edited->rejection->error : edited.error());
             error.document = token;
@@ -529,7 +544,8 @@ Json HostApi::edit(const Json &j, const std::atomic<bool> *cancelled) {
         const auto mode = json_value<bool>(j, "atomic", true) ? engrave::EditMode::Atomic : engrave::EditMode::Prefix;
         engrave::Result<engrave::EditResult> out = engrave::EditResult{};
         try {
-            out = (*doc)->edit(*batch_res, engrave::EditOptions{*expected, mode, cancel_poll(cancelled)});
+            const CancelPoll cancel{cancelled};
+            out = (*doc)->edit(*batch_res, engrave::EditOptions{*expected, mode, cancel.fn()});
         } catch (const std::exception &e) {
             return std::unexpected(HostError{"EngineFailure", e.what(), {}, token});
         } catch (...) {
@@ -573,8 +589,9 @@ Json HostApi::checkpoint(const Json &j, const std::atomic<bool> *cancelled) {
         const auto token = j.at("document").get<std::string>();
         auto doc = impl_->get(token, *expected);
         if (!doc) return std::unexpected(std::move(doc.error()));
+        const CancelPoll cancel{cancelled};
         return run_checkpoint_op(j, **doc, token,
-                                 [&](engrave::Document &d, std::string_view name) { return d.checkpoint(name, cancel_poll(cancelled)); });
+                                 [&](engrave::Document &d, std::string_view name) { return d.checkpoint(name, cancel.fn()); });
     });
 }
 
@@ -754,10 +771,10 @@ Json HostApi::configure(const Json &j) {
             }
         }
         const bool replace_soundfonts = j.contains("soundfonts");
-        std::vector<fs::path> previous_paths;
+        std::vector<std::string> previous_paths;
         if (replace_soundfonts) {
             next->soundfonts.clear();
-            std::vector<fs::path> paths;
+            std::vector<std::string> paths;
             for (const auto &item : j.at("soundfonts").get_array()) {
                 auto p = detail::path(item);
                 if (!p) return std::unexpected(std::move(p.error()));

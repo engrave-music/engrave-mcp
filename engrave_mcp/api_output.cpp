@@ -3,19 +3,18 @@
 #include <algorithm>
 #include <cassert>
 #include <cerrno>
+#include <charconv>
 #include <cstdio>
 #include <cstdlib>
-#include <fstream>
-#include <iomanip>
 #include <limits>
 #include <memory>
 #include <optional>
 #include <span>
-#include <sstream>
 #include <system_error>
 #include <thread>
 #include <utility>
 
+#include <engrave/fs.h>
 #include <engrave/testing/write470.h>
 #include <glaze/json/write.hpp>
 
@@ -190,22 +189,21 @@ Result<engrave::SoundFontSelection> resolve_soundfont(const engrave::SoundFontSe
         return engrave::SoundFontSelection{*index};
     }
     const auto &name = std::get<std::string>(selection);
-    const auto path = std::filesystem::u8path(name);
-    const auto normalized = path.lexically_normal();
-    std::error_code ec;
-    const auto absolute = std::filesystem::absolute(path, ec).lexically_normal();
+    const auto normalized = engrave::fs::lexically_normal(name);
+    const auto abs = engrave::fs::absolute(name);
     for (usize i = 0; i < runtime.soundfonts.size(); ++i) {
         const auto &font = runtime.soundfonts[i];
-        std::error_code source_ec;
-        const auto source_abs = std::filesystem::absolute(font.source, source_ec).lexically_normal();
-        if (path == font.source || normalized == font.source.lexically_normal() || (!ec && !source_ec && absolute == source_abs) ||
-            path == font.copy) {
+        const auto source_abs = engrave::fs::absolute(font.source);
+        if (engrave::fs::path_equal(name, font.source) || engrave::fs::path_equal(normalized, engrave::fs::lexically_normal(font.source)) ||
+            (abs && source_abs &&
+             engrave::fs::path_equal(engrave::fs::lexically_normal(*abs), engrave::fs::lexically_normal(*source_abs))) ||
+            engrave::fs::path_equal(name, font.copy)) {
             return engrave::SoundFontSelection{static_cast<i32>(i)};
         }
     }
     for (usize i = 0; i < runtime.soundfonts.size(); ++i) {
         const auto &file = runtime.soundfonts[i].copy;
-        if (path == file.filename() || path == file.stem()) {
+        if (name == engrave::fs::filename(file) || name == engrave::fs::stem(file)) {
             return engrave::SoundFontSelection{static_cast<i32>(i)};
         }
     }
@@ -271,13 +269,7 @@ Result<ExportRequest> decode_export(const Json &j) {
     }
     const auto &format = j.at("format").get<std::string>();
     result.destination.directory = format == "png" || format == "svg";
-    auto dest_path = [&]() -> Result<std::filesystem::path> {
-        try {
-            return detail::path(j.at("path"));
-        } catch (const std::exception &e) {
-            return std::unexpected(invalid_error(e.what()));
-        }
-    }();
+    auto dest_path = detail::path(j.at("path"));
     if (!dest_path) return destination_error(std::move(dest_path.error()));
     result.destination.path = std::move(*dest_path);
     result.destination.requested_path = j.at("path").get<std::string>();
@@ -375,19 +367,17 @@ Json encode(const Artifact &artifact) {
 }
 
 namespace {
-namespace fs = std::filesystem;
-
 // The PNG renderer deflates a multi-page call's pages in parallel; the batch
 // bounds how many encoded pages are held before write() checks the budget.
 constexpr i32 k_png_batch_pages = 16;
 
 struct Staged {
-    fs::path source;
+    std::string source;
     Artifact artifact;
 };
 
 struct StagingCleanup {
-    fs::path stage;
+    std::string stage;
     bool hooks = false;
 
     explicit StagingCleanup(bool hooks) : hooks(hooks) {}
@@ -397,22 +387,27 @@ struct StagingCleanup {
 
     ~StagingCleanup() {
         std::error_code ec;
+        std::string err_msg;
         if (hooks && !stage.empty()) {
             if (const auto *barrier = std::getenv("ENGRAVE_MCP_TEST_CLEANUP_BARRIER")) {
                 std::fprintf(stderr, "CLEANUP_BLOCKED\n");
                 std::fflush(stderr);
-                while (!fs::exists(barrier)) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                while (!engrave::fs::exists(barrier)) std::this_thread::sleep_for(std::chrono::milliseconds(1));
             }
         }
         if (hooks && !stage.empty() && std::getenv("ENGRAVE_MCP_TEST_FAIL_CLEANUP")) {
             ec = std::make_error_code(std::errc::permission_denied);
+            err_msg = ec.message();
         } else if (!stage.empty()) {
-            fs::remove_all(stage, ec);
+            if (auto removed = engrave::fs::remove_all(stage); !removed) {
+                ec = removed.error().code;
+                err_msg = removed.error().message;
+            }
         }
         if (ec) {
             publication_gate.cleanup_failures.fetch_add(1, std::memory_order_acq_rel);
             try {
-                terminal_diagnostic("staging cleanup failed: " + stage.string() + ": " + ec.message() + "\n");
+                terminal_diagnostic("staging cleanup failed: " + stage + ": " + err_msg + "\n");
             } catch (...) {}
         }
     }
@@ -428,7 +423,7 @@ struct ExportContext {
     ExportLimits limits;
     ExportTiming::Clock::time_point submitted;
     bool hooks;
-    fs::path destination;
+    std::string destination;
     StagingCleanup cleanup;
     std::vector<Staged> staged;
     std::vector<Artifact> artifacts;
@@ -478,17 +473,9 @@ struct ExportContext {
                                 "resolves to a path that is not valid UTF-8; use a destination with a UTF-8 resolved path"));
     }
 
-    Result<std::string> report_path_text(const fs::path &path) const {
-        try {
-            return detail::path_text(path);
-        } catch (const std::exception &) {
-            // Windows generic_u8string() throws for unpaired UTF-16
-            // surrogates before the JSON UTF-8 validator can run.
-            return std::unexpected(invalid_resolved_error());
-        }
-    }
+    Result<std::string> report_path_text(std::string_view path) const { return detail::path_text(path); }
 
-    Result<void> validate_report_path(const fs::path &path) const {
+    Result<void> validate_report_path(std::string_view path) const {
         auto text = report_path_text(path);
         if (!text) return std::unexpected(std::move(text.error()));
         if (!valid_utf8(*text)) return std::unexpected(invalid_resolved_error());
@@ -504,8 +491,18 @@ struct ExportContext {
         if (request.destination.directory) {
             const auto status = output_path_status(request.destination.path);
             if (!status) return invalid_destination(status.error(), cancelled);
-            if (fs::exists(*status) && !fs::is_directory(*status)) return invalid_destination("destination must be a directory", cancelled);
-            destination = fs::weakly_canonical(fs::absolute(request.destination.path));
+            if (status->exists() && !status->is_directory()) return invalid_destination("destination must be a directory", cancelled);
+            auto abs = engrave::fs::absolute(request.destination.path);
+            if (!abs) {
+                if (abs.error().code == std::errc::illegal_byte_sequence) return fail(invalid_resolved_error(), cancelled);
+                throw std::system_error(abs.error().code, abs.error().message);
+            }
+            auto resolved = engrave::fs::weakly_canonical(*abs);
+            if (!resolved) {
+                if (resolved.error().code == std::errc::illegal_byte_sequence) return fail(invalid_resolved_error(), cancelled);
+                throw std::system_error(resolved.error().code, resolved.error().message);
+            }
+            destination = std::move(*resolved);
         } else {
             auto path = normalize_output_path(request.destination.path);
             if (!path) return invalid_destination(path.error(), cancelled);
@@ -516,9 +513,9 @@ struct ExportContext {
         if (!request.destination.directory) {
             const auto status = output_path_status(destination);
             if (!status) return invalid_destination(status.error(), cancelled);
-            if (fs::is_directory(*status)) return invalid_destination("file destination is a directory", cancelled);
+            if (status->is_directory()) return invalid_destination("file destination is a directory", cancelled);
         }
-        const auto directory = request.destination.directory ? destination : destination.parent_path();
+        const auto directory = request.destination.directory ? destination : std::string(engrave::fs::parent_path(destination));
         if (auto ok = require_output_directory(directory); !ok) return invalid_destination(ok.error(), cancelled);
         if (hooks && std::getenv("ENGRAVE_MCP_TEST_FAIL_STAGING")) {
             throw std::system_error(EIO, std::generic_category(), "Injected staging directory failure");
@@ -535,20 +532,19 @@ struct ExportContext {
         if (bytes.size() > limits.output_bytes - total) {
             return std::unexpected(HostError{"ResourceLimit", "export exceeds output byte limit"});
         }
-        const auto target = request.destination.directory ? destination / name : destination;
+        const auto target = request.destination.directory ? engrave::fs::join(destination, name) : destination;
         auto dest_text = report_path_text(target);
         if (!dest_text) return std::unexpected(std::move(dest_text.error()));
         if (dest_text->size() > 4096) {
             return std::unexpected(
                 HostError{"ResourceLimit", destination_message(request.destination.requested_path, "artifact path exceeds limit")});
         }
-        auto path = cleanup.stage / name;
-        std::ofstream out(path, std::ios::binary | std::ios::trunc);
-        out.write(reinterpret_cast<const char *>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
-        out.close();
-        if (!out || fs::file_size(path) != bytes.size()) return std::unexpected(HostError{"Io", "cannot write staged output"});
+        auto path = engrave::fs::join(cleanup.stage, name);
+        const auto written = engrave::fs::write_file_bytes(path, bytes);
+        const auto sz = written ? engrave::fs::file_size(path) : engrave::fs::Result<std::uint64_t>{};
+        if (!written || !sz || *sz != bytes.size()) return std::unexpected(HostError{"Io", "cannot write staged output"});
         total += bytes.size();
-        staged.push_back({path, {mime, target, bytes.size()}});
+        staged.push_back({std::move(path), {mime, target, bytes.size()}});
         timing.add("encode_write", start);
         return {};
     }
@@ -556,7 +552,7 @@ struct ExportContext {
     // The engine's cancellation callback, including the path-keyed test holds.
     bool poll(FnRef<bool()> cancelled) {
         if (hooks) {
-            const auto test_path = request.destination.path.string();
+            const auto &test_path = request.destination.path;
             if (test_path.find(".test-470-") != std::string::npos && !conversion_entered) {
                 const bool converting = test_path.find("converting") != std::string::npos;
                 const auto progress = engrave::testing::write470_progress();
@@ -582,8 +578,7 @@ struct ExportContext {
                     std::fprintf(stderr, "OWNER_OBSERVED_WRITE_FAILURE\n");
                     std::fflush(stderr);
                 } else if (const auto *barrier = std::getenv("ENGRAVE_MCP_TEST_NONCOOPERATIVE_BARRIER"); barrier && *barrier) {
-                    const auto barrier_path = std::filesystem::u8path(barrier);
-                    while (!std::filesystem::exists(barrier_path)) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    while (!engrave::fs::exists(barrier)) std::this_thread::sleep_for(std::chrono::milliseconds(1));
                 } else if (const auto *delay = std::getenv("ENGRAVE_MCP_TEST_NONCOOPERATIVE_MS")) {
                     std::this_thread::sleep_for(std::chrono::milliseconds(std::stoul(delay)));
                 } else {
@@ -600,12 +595,10 @@ struct ExportContext {
             // "<destination>.release" exists or the export is cancelled.
             if (audio_running && !audio_held && test_path.find(".test-audio-hold") != std::string::npos) {
                 audio_held = true;
-                std::fprintf(stderr, "AUDIO_LANE_HOLD %s\n", detail::path_text(destination.filename()).c_str());
+                std::fprintf(stderr, "AUDIO_LANE_HOLD %s\n", detail::path_text(engrave::fs::filename(destination)).c_str());
                 std::fflush(stderr);
-                auto release = destination;
-                release += ".release";
-                std::error_code ec;
-                while (!fs::exists(release, ec) && !cancelled()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                const auto release = destination + ".release";
+                while (!engrave::fs::exists(release) && !cancelled()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
             }
         }
         return test_deadline || cancelled() || ExportTiming::Clock::now() - submitted >= limits.deadline;
@@ -649,7 +642,7 @@ struct ExportContext {
             if (const auto *barrier = std::getenv("ENGRAVE_MCP_TEST_ADMISSION_BARRIER")) {
                 std::fprintf(stderr, "PUBLICATION_READY\n");
                 std::fflush(stderr);
-                while (!fs::exists(barrier)) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                while (!engrave::fs::exists(barrier)) std::this_thread::sleep_for(std::chrono::milliseconds(1));
             }
         }
         if (begin_publication) {
@@ -764,7 +757,8 @@ Result<PreparedAudioExport> prepare_audio_export(engrave::Document &document, co
         options.max_bytes = state->limit;
         options.max_write_bytes = audio_write_budget(state->limit);
         // prepare_audio polls this during setup only and keeps no copy.
-        options.cancelled = [&] { return context.poll(cancelled); };
+        const auto poll = [&] { return context.poll(cancelled); };
+        options.cancelled = engrave::FnRef<bool()>(poll);
         auto prepared = document.prepare_audio(options);
         if (!prepared) return context.fail(api_error(prepared.error()), cancelled);
         state->source_revision = prepared->source_revision();
@@ -783,16 +777,15 @@ Result<Json> finish_audio_export(PreparedAudioExport prepared, FnRef<bool()> can
     return guarded<Json>(context, [&]() -> Result<Json> {
         if (auto ok = context.check(cancelled); !ok) return context.fail(std::move(ok.error()), cancelled);
         const auto start = ExportTiming::Clock::now();
-        const auto path = context.cleanup.stage / "output";
+        const auto path = engrave::fs::join(context.cleanup.stage, "output");
         context.audio_running = true;
         auto audio = state->audio->run(path, [&] { return context.poll(cancelled); });
         context.audio_running = false;
         // Frees the Engine's audio render before any publication or report.
         state->audio.reset();
         if (!audio) return context.fail(api_error(audio.error()), cancelled);
-        std::error_code ec;
-        const auto size = fs::file_size(path, ec);
-        if (ec || !audio->bytes || audio->bytes > state->limit || size != audio->bytes) {
+        const auto size = engrave::fs::file_size(path);
+        if (!size || !audio->bytes || audio->bytes > state->limit || *size != audio->bytes) {
             return context.fail(HostError{"EngineFailure", "invalid audio byte count"}, cancelled);
         }
         timing.add("engine_call", start);
@@ -823,9 +816,10 @@ Result<Json> live_export(engrave::Document &document, const ExportRequest &reque
         auto write = [&](const std::string &name, const std::string &mime, std::span<const std::byte> bytes) {
             return context.write(name, mime, bytes, cancelled, timing);
         };
+        const auto poll = [&] { return context.poll(cancelled); };
         engrave::CaptureOptions capture;
         capture.max_bytes = limits.output_bytes;
-        capture.cancelled = [&] { return context.poll(cancelled); };
+        capture.cancelled = engrave::FnRef<bool()>(poll);
         if (request.kind == ExportKind::SCORE) {
             auto start = ExportTiming::Clock::now();
             auto options = request.score_options;
@@ -888,9 +882,18 @@ Result<Json> live_export(engrave::Document &document, const ExportRequest &reque
                         return fail(HostError{"EngineFailure", "renderer returned invalid page count"});
                     }
                     for (usize i = 0; i < output->pages.size(); ++i) {
-                        std::ostringstream name;
-                        name << "page-" << std::setfill('0') << std::setw(4) << page + static_cast<i32>(i) + 1 << (png ? ".png" : ".svg");
-                        if (auto ok = write(name.str(), png ? "image/png" : "image/svg+xml", output->pages[i]); !ok) {
+                        char digits[16];
+                        const auto page_number = page + static_cast<i32>(i) + 1;
+                        const auto [end, ec] = std::to_chars(digits, digits + sizeof(digits), page_number);
+                        (void) ec;
+                        const auto len = static_cast<usize>(end - digits);
+                        std::string name;
+                        name.reserve(16);
+                        name.append("page-");
+                        if (len < 4) name.append(4 - len, '0');
+                        name.append(digits, len);
+                        name.append(png ? ".png" : ".svg");
+                        if (auto ok = write(name, png ? "image/png" : "image/svg+xml", output->pages[i]); !ok) {
                             return fail(std::move(ok.error()));
                         }
                         std::vector<std::byte>().swap(output->pages[i]);

@@ -2,11 +2,10 @@
 #include "publication.h"
 
 #include <cerrno>
-#include <filesystem>
-#include <fstream>
 #include <stdexcept>
 #include <string>
 
+#include <engrave/fs.h>
 #include <gtest/gtest.h>
 
 #ifndef _WIN32
@@ -17,7 +16,7 @@ namespace {
 
 int g_calls = 0;
 int g_fail_at = 0;
-std::filesystem::path g_root;
+std::string g_root;
 
 } // namespace
 
@@ -37,13 +36,11 @@ extern "C" int __wrap_fsync(int fd) { // NOLINT(readability-identifier-naming)
 
 TEST(Publication, FsyncOrderingAndErrorVisibility) {
     ASSERT_FALSE(g_root.empty()) << "pass scratch directory as positional argument";
-    std::filesystem::create_directories(g_root);
-    const auto staged = g_root / "staged", dest = g_root / "destination";
+    ASSERT_TRUE(engrave::fs::create_directories(g_root));
+    const auto staged = engrave::fs::join(g_root, "staged"), dest = engrave::fs::join(g_root, "destination");
     for (int failure : {0, 1, 2}) {
-        {
-            std::ofstream(staged) << "new";
-            std::ofstream(dest) << "old";
-        }
+        ASSERT_TRUE(engrave::fs::write_file_string(staged, "new"));
+        ASSERT_TRUE(engrave::fs::write_file_string(dest, "old"));
         g_calls = 0;
         g_fail_at = failure;
         if (failure == 0) {
@@ -58,16 +55,16 @@ TEST(Publication, FsyncOrderingAndErrorVisibility) {
             }
         }
         EXPECT_EQ(g_calls, failure == 1 ? 1 : 2);
-        EXPECT_EQ(std::filesystem::exists(staged), failure == 1);
-        std::string contents;
-        std::ifstream(dest) >> contents;
-        EXPECT_EQ(contents, failure == 1 ? "old" : "new");
+        EXPECT_EQ(engrave::fs::exists(staged), failure == 1);
+        const auto contents = engrave::fs::read_file_string(dest);
+        ASSERT_TRUE(contents);
+        EXPECT_EQ(*contents, failure == 1 ? "old" : "new");
     }
 }
 
 int main(int argc, char **argv) {
     testing::InitGoogleTest(&argc, argv);
-    if (argc == 2) g_root = std::filesystem::path(argv[1]);
+    if (argc == 2) g_root = argv[1];
     return RUN_ALL_TESTS();
 }
 #else

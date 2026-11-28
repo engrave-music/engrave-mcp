@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <cstddef>
-#include <format>
 #include <string>
 #include <string_view>
 
@@ -23,7 +22,10 @@ inline std::string escape_text(std::string_view text, char quote = 0) {
         } else if (c == '\t') {
             out += "\\t";
         } else if (c < 0x20 || c == 0x7f) {
-            out += std::format("\\u{:04x}", static_cast<unsigned>(c));
+            static constexpr char hex[] = "0123456789abcdef";
+            out += "\\u00";
+            out += hex[c >> 4];
+            out += hex[c & 0x0f];
         } else if (c == '\\' || (quote && c == static_cast<unsigned char>(quote))) {
             out += '\\';
             out += static_cast<char>(c);

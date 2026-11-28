@@ -1,7 +1,10 @@
 #pragma once
 
-#include <filesystem>
+#include <chrono>
 #include <memory>
+#include <optional>
+#include <string>
+#include <vector>
 
 #include "api_json.h"
 #include "runtime_limits.h"
@@ -13,7 +16,7 @@ struct ExportTiming;
 enum class ExportKind { SCORE, RENDER, AUDIO, POSITIONS };
 
 struct Destination {
-    std::filesystem::path path;
+    std::string path;
     bool directory = false;
     std::string requested_path;
 };
@@ -34,18 +37,18 @@ struct ExportRequest {
 
 struct Artifact {
     std::string mime;
-    std::filesystem::path path;
+    std::string path;
     std::uint64_t size = 0;
 };
 
 struct SoundFontAsset {
-    std::filesystem::path source;
-    std::filesystem::path copy;
+    std::string source;
+    std::string copy;
 };
 
 struct RuntimeOptions {
     int audio_sample_rate = engrave::EngineOptions{}.audio_sample_rate;
-    std::vector<std::filesystem::path> fonts;
+    std::vector<std::string> fonts;
     std::vector<SoundFontAsset> soundfonts;
 };
 

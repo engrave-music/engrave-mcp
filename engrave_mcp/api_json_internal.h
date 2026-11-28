@@ -1,7 +1,6 @@
 #pragma once
 
 #include <cstdint>
-#include <filesystem>
 #include <string>
 #include <string_view>
 
@@ -34,7 +33,7 @@ Result<engrave::ScoreSel> score(const Json &value);
 std::string_view grace_kind_name(engrave::GraceKind kind);
 std::optional<engrave::GraceKind> grace_kind(std::string_view name);
 Result<engrave::Value> value(const Json &j, engrave::ValueKind kind, const std::string &path);
-Result<std::filesystem::path> path(const Json &value);
-std::string path_text(const std::filesystem::path &value);
+Result<std::string> path(const Json &value);
+std::string path_text(std::string_view value);
 
 } // namespace music::api::detail
