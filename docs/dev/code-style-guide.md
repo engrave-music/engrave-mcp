@@ -52,7 +52,7 @@ Never introduce `virtual` functions, abstract base classes, or vtable hierarchie
 - **Single-signature callables**:
   - **Non-storing inline callbacks**: When a callback does not cross a compilation boundary and is not stored, prefer a template parameter (`template <class Fn>`).
   - **Non-owning synchronous callbacks**: Use `music::FnRef<Sig>` (`"types.h"` in the host) or `muse::FnRef<Sig>` (`"global/fn.h"` in the engine) — a 16-byte trivially copyable view with zero heap allocation and no `<dyn/dyn.h>` include.
-  - **Owning stored callbacks**: Use `music::UniqueFn<Sig>` (`"unique_fn.h"` in the host) or `muse::UniqueFn<Sig>` (`"global/unique_fn.h"` in the engine) instead of `std::function` — self-contained with 32-byte SBO and no `<dyn/dyn.h>` include. Public `<engrave/...>` headers stay on standard C++ (`std::function`) so they carry no third-party header dependencies.
+  - **Owning stored callbacks**: Use `music::UniqueFn<Sig>` (`"unique_fn.h"` in the host) or `muse::UniqueFn<Sig>` (`"global/unique_fn.h"` in the engine) instead of `std::function` — self-contained with 32-byte SBO and no `<dyn/dyn.h>` include. Public `<engrave/...>` headers stay on standard C++ plus self-contained `<engrave/fn.h>` (`engrave::FnRef<Sig>`) and `<engrave/fs.h>` (`engrave::fs` UTF-8 path and binary file utilities) so they carry no third-party header dependencies.
 
 ## Containers and JSON
 
@@ -74,12 +74,13 @@ Use `#pragma once` (never `#ifndef` include guards). Group includes in the follo
 
 // 2. Standard library headers
 #include <algorithm>
-#include <filesystem>
+#include <random>
 #include <string_view>
 #include <vector>
 
 // 3. Third-party headers (including <engrave/...> in host code)
 #include <engrave/engrave.h>
+#include <engrave/fs.h>
 #include <dyn/dyn.h>
 
 // 4. Project headers

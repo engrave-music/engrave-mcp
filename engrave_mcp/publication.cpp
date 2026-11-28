@@ -139,7 +139,7 @@ std::string create_private_directory(std::string_view parent) {
     PrivateDirectorySecurity security;
     for (int i = 0; i != 16; ++i) {
         auto path = engrave::fs::join(parent, ".engrave-stage-" + std::to_string(random()) + "-" + std::to_string(random()));
-        auto wpath = engrave::fs::to_wide(path);
+        auto wpath = engrave::fs::to_native_wide(path);
         if (!wpath) throw std::system_error(wpath.error().code, wpath.error().message);
         if (CreateDirectoryW(wpath->c_str(), &security.attributes)) return path;
         const auto error = GetLastError();
@@ -338,7 +338,7 @@ void publish_output(std::string_view staged, std::string_view destination, FnRef
     }
 #ifdef _WIN32
     auto to_wide_or_throw = [](std::string_view p) {
-        auto w = engrave::fs::to_wide(p);
+        auto w = engrave::fs::to_native_wide(p);
         if (!w) throw std::system_error(w.error().code, w.error().message);
         return std::move(*w);
     };

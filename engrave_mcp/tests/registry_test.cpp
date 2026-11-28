@@ -341,6 +341,20 @@ TEST(Vocabulary, FnRefAndUniqueFn) {
     music::UniqueFn<int(int)> empty_for_public;
     engrave::FnRef<int(int)> from_empty_unique(empty_for_public);
     EXPECT_FALSE(static_cast<bool>(from_empty_unique));
+
+    int ref_count = 0;
+    auto counter = [&ref_count]() { return ++ref_count; };
+    engrave::FnRef<int()> unwrapped_public = std::ref(counter);
+    ASSERT_TRUE(static_cast<bool>(unwrapped_public));
+    EXPECT_EQ(unwrapped_public(), 1);
+    EXPECT_EQ(unwrapped_public(), 2);
+    engrave::FnRef<int() const> unwrapped_const = std::cref(counter);
+    ASSERT_TRUE(static_cast<bool>(unwrapped_const));
+    EXPECT_EQ(unwrapped_const(), 3);
+    EXPECT_EQ(ref_count, 3);
+    music::UniqueFn<int()> empty_ref_target;
+    engrave::FnRef<int()> unwrapped_empty = std::ref(empty_ref_target);
+    EXPECT_FALSE(static_cast<bool>(unwrapped_empty));
 }
 
 TEST(Vocabulary, UniqueFnStorage) {
