@@ -2,9 +2,9 @@
 
 #include <expected>
 #include <string>
-#include <string_view>
 #include <system_error>
 
+#include <base/str_view.h>
 #include <engrave/fs.h>
 
 #include "types.h"
@@ -12,24 +12,24 @@
 namespace music {
 
 template <class T>
-using PathResult = std::expected<T, std::string_view>;
+using PathResult = std::expected<T, base::StrView>;
 
 // Pure platform syntax check, before metadata probes or directory creation.
-PathResult<void> validate_output_path_syntax(std::string_view path);
+PathResult<void> validate_output_path_syntax(base::StrView path);
 
 // Missing paths return not_found; non-directory components are invalid inputs.
 // Other filesystem errors propagate as system_error (API code Io).
-PathResult<engrave::fs::FileStatus> output_path_status(std::string_view path);
+PathResult<engrave::fs::FileStatus> output_path_status(base::StrView path);
 
 // Create missing directories recursively, after the caller validates syntax and encoding.
 // Creation errors are Io; any parents already created may remain.
-PathResult<void> require_output_directory(std::string_view path);
+PathResult<void> require_output_directory(base::StrView path);
 
 // Canonical form used for export destinations. Rejects a
 // missing, "." or ".." filename. Does not create directories.
 // Returns canonical(path) when the file already exists, otherwise
 // weakly_canonical(absolute(path)), resolving existing prefixes.
-PathResult<std::string> normalize_output_path(std::string_view path);
+PathResult<std::string> normalize_output_path(base::StrView path);
 
 [[nodiscard]] std::string current_executable_path();
 
@@ -43,10 +43,10 @@ struct PublicationError : std::system_error {
 };
 
 // POSIX: sync staged contents, rename, then sync destination directory.
-void publish_output(std::string_view staged, std::string_view destination, FnRef<void()> on_visible = {});
+void publish_output(base::StrView staged, base::StrView destination, FnRef<void()> on_visible = {});
 
 // Creates a fresh directory under parent with an unpredictable name (and
 // owner-only permissions on POSIX).
-std::string create_private_directory(std::string_view parent);
+std::string create_private_directory(base::StrView parent);
 
 } // namespace music

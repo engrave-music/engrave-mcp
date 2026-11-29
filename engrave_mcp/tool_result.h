@@ -3,7 +3,8 @@
 #include <cstdlib>
 #include <stdexcept>
 #include <string>
-#include <utility>
+
+#include <base/utility.h>
 
 #include "json.h"
 #include "runtime_limits.h"
@@ -13,7 +14,7 @@
 
 namespace music {
 
-inline Json server_info() { return {{"name", "engrave-mcp"}, {"version", std::string(host_version)}}; }
+inline Json server_info() { return {{"name", "engrave-mcp"}, {"version", std::string(host_version.data(), host_version.size())}}; }
 
 inline Json server_info_meta() { return {{"io.modelcontextprotocol/serverInfo", server_info()}}; }
 
@@ -51,12 +52,12 @@ inline Json make_tool_result(Json payload, bool publication = false) {
     }
     Json content_item = make_object<Json>();
     content_item["type"] = "text";
-    content_item["text"] = std::move(text);
+    content_item["text"] = base::move(text);
 
     Json result = make_object<Json>();
-    result["content"] = json_array(std::move(content_item));
+    result["content"] = json_array(base::move(content_item));
     result["isError"] = payload.contains("ok") && payload["ok"].is_boolean() && !payload["ok"].get<bool>();
-    result["structuredContent"] = std::move(payload);
+    result["structuredContent"] = base::move(payload);
     return result;
 }
 

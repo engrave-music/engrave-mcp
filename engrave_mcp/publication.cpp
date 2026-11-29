@@ -30,6 +30,9 @@
 
 namespace music {
 namespace {
+
+constexpr std::string_view sv(base::StrView s) noexcept { return {s.data(), s.size()}; }
+
 #ifdef _WIN32
 struct Handle {
     HANDLE value;
@@ -133,12 +136,12 @@ std::string current_executable_path() {
 #endif
 }
 
-std::string create_private_directory(std::string_view parent) {
+std::string create_private_directory(base::StrView parent) {
     std::random_device random;
 #ifdef _WIN32
     PrivateDirectorySecurity security;
     for (int i = 0; i != 16; ++i) {
-        auto path = engrave::fs::join(parent, ".engrave-stage-" + std::to_string(random()) + "-" + std::to_string(random()));
+        auto path = engrave::fs::join(sv(parent), ".engrave-stage-" + std::to_string(random()) + "-" + std::to_string(random()));
         auto wpath = engrave::fs::to_native_wide(path);
         if (!wpath) throw std::system_error(wpath.error().code, wpath.error().message);
         if (CreateDirectoryW(wpath->c_str(), &security.attributes)) return path;
@@ -148,7 +151,7 @@ std::string create_private_directory(std::string_view parent) {
     }
 #else
     for (int i = 0; i != 16; ++i) {
-        auto path = engrave::fs::join(parent, ".engrave-stage-" + std::to_string(random()) + "-" + std::to_string(random()));
+        auto path = engrave::fs::join(sv(parent), ".engrave-stage-" + std::to_string(random()) + "-" + std::to_string(random()));
         // Create at the final mode atomically; a create-then-chmod window would
         // let another local process enter the staging directory.
         if (::mkdir(path.c_str(), 0700) == 0) {
@@ -166,10 +169,10 @@ std::string create_private_directory(std::string_view parent) {
     throw std::runtime_error("Cannot allocate unique staging directory");
 }
 
-PathResult<void> validate_output_path_syntax([[maybe_unused]] std::string_view path) {
+PathResult<void> validate_output_path_syntax([[maybe_unused]] base::StrView path) {
 #ifdef _WIN32
-    constexpr auto invalid_syntax = std::unexpected(std::string_view("invalid Windows destination filename syntax"));
-    auto wide = engrave::fs::to_wide(path);
+    constexpr auto invalid_syntax = std::unexpected(base::StrView("invalid Windows destination filename syntax"));
+    auto wide = engrave::fs::to_wide(sv(path));
     if (!wide) return invalid_syntax;
     const auto &text = *wide;
     auto separator = [](wchar_t c) { return c == L'/' || c == L'\\'; };
@@ -228,8 +231,8 @@ PathResult<void> validate_output_path_syntax([[maybe_unused]] std::string_view p
     return {};
 }
 
-PathResult<engrave::fs::FileStatus> output_path_status(std::string_view path) {
-    const auto st = engrave::fs::status(path);
+PathResult<engrave::fs::FileStatus> output_path_status(base::StrView path) {
+    const auto st = engrave::fs::status(sv(path));
     if (!st) {
         if (st.error().code == std::errc::not_a_directory) return std::unexpected("destination contains a non-directory component");
         throw std::system_error(st.error().code, "Cannot inspect export destination: " + st.error().message);
@@ -237,7 +240,7 @@ PathResult<engrave::fs::FileStatus> output_path_status(std::string_view path) {
     return *st;
 }
 
-PathResult<void> require_output_directory(std::string_view path) {
+PathResult<void> require_output_directory(base::StrView path) {
     const auto st = output_path_status(path);
     if (!st) return std::unexpected(st.error());
     if (st->exists()) {
@@ -247,7 +250,7 @@ PathResult<void> require_output_directory(std::string_view path) {
     // Windows may report PATH_NOT_FOUND for a child of a regular file.
     // Inspect the missing chain before creation so wrong types stay inputs,
     // while access and other metadata errors still propagate as Io.
-    for (auto parent = engrave::fs::parent_path(path); !parent.empty();) {
+    for (auto parent = engrave::fs::parent_path(sv(path)); !parent.empty();) {
         const auto ancestor = output_path_status(parent);
         if (!ancestor) return std::unexpected(ancestor.error());
         if (ancestor->exists()) {
@@ -258,7 +261,7 @@ PathResult<void> require_output_directory(std::string_view path) {
         if (next == parent) break;
         parent = next;
     }
-    const auto created = engrave::fs::create_directories(path);
+    const auto created = engrave::fs::create_directories(sv(path));
     if (!created) {
         throw std::system_error(created.error().code,
                                 "Cannot create export directory; created parents may remain: " + created.error().message);
@@ -266,17 +269,17 @@ PathResult<void> require_output_directory(std::string_view path) {
     return {};
 }
 
-PathResult<std::string> normalize_output_path(std::string_view path) {
+PathResult<std::string> normalize_output_path(base::StrView path) {
     if (path.empty()) return std::unexpected("Export path is required");
-    const auto filename = engrave::fs::filename(path);
+    const auto filename = engrave::fs::filename(sv(path));
     if (filename.empty() || filename == "." || filename == "..") return std::unexpected("Export path must name a file");
     const auto st = output_path_status(path);
     if (!st) return std::unexpected(st.error());
     engrave::fs::Result<std::string> resolved;
     if (st->exists()) {
-        resolved = engrave::fs::canonical(path);
+        resolved = engrave::fs::canonical(sv(path));
     } else {
-        auto abs = engrave::fs::absolute(path);
+        auto abs = engrave::fs::absolute(sv(path));
         if (!abs) {
             if (abs.error().code == std::errc::illegal_byte_sequence) {
                 return std::unexpected("resolves to a path that is not valid UTF-8; use a destination with a UTF-8 resolved path");
@@ -294,9 +297,9 @@ PathResult<std::string> normalize_output_path(std::string_view path) {
     return std::move(*resolved);
 }
 
-void publish_output(std::string_view staged, std::string_view destination, FnRef<void()> on_visible) {
+void publish_output(base::StrView staged, base::StrView destination, FnRef<void()> on_visible) {
     if (test_hooks_enabled()) {
-        if (engrave::fs::filename(staged) == "page-0002.svg") {
+        if (engrave::fs::filename(sv(staged)) == "page-0002.svg") {
             const char *barrier = std::getenv("ENGRAVE_MCP_TEST_SECOND_FLUSH_BARRIER");
             if (barrier && *barrier) {
                 std::fprintf(stderr, "PUBLICATION_SECOND_FLUSH\n");
@@ -319,7 +322,7 @@ void publish_output(std::string_view staged, std::string_view destination, FnRef
                 std::this_thread::sleep_for(delay);
             }
         }
-        if (engrave::fs::extension(destination) == ".wav") {
+        if (engrave::fs::extension(sv(destination)) == ".wav") {
             if (const char *barrier = std::getenv("ENGRAVE_MCP_TEST_AUDIO_PUBLISH_BARRIER"); barrier && *barrier) {
                 const auto arm = std::string(barrier) + ".arm";
                 if (engrave::fs::exists(arm)) {
@@ -337,8 +340,8 @@ void publish_output(std::string_view staged, std::string_view destination, FnRef
         }
     }
 #ifdef _WIN32
-    auto to_wide_or_throw = [](std::string_view p) {
-        auto w = engrave::fs::to_native_wide(p);
+    auto to_wide_or_throw = [](base::StrView p) {
+        auto w = engrave::fs::to_native_wide(sv(p));
         if (!w) throw std::system_error(w.error().code, w.error().message);
         return std::move(*w);
     };
@@ -369,7 +372,7 @@ void publish_output(std::string_view staged, std::string_view destination, FnRef
         if (missing != ERROR_FILE_NOT_FOUND && missing != ERROR_PATH_NOT_FOUND) {
             throw std::system_error(static_cast<int>(missing), std::system_category(), "Cannot inspect publication destination");
         }
-        auto parent = std::string(engrave::fs::parent_path(destination));
+        auto parent = std::string(engrave::fs::parent_path(sv(destination)));
         if (parent.empty()) parent = ".";
         std::random_device random;
         bool created = false;
@@ -418,10 +421,10 @@ void publish_output(std::string_view staged, std::string_view destination, FnRef
         }
     };
 
-    std::string parent(engrave::fs::parent_path(destination));
+    std::string parent(engrave::fs::parent_path(sv(destination)));
     if (parent.empty()) parent = ".";
-    const std::string staged_path(staged);
-    const std::string destination_path(destination);
+    const std::string staged_path(staged.data(), staged.size());
+    const std::string destination_path(destination.data(), destination.size());
     Descriptor directory{::open(parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC)};
     if (directory.fd < 0) throw PublicationError(errno, "Cannot open publication directory", false);
     Descriptor file{::open(staged_path.c_str(), O_RDONLY | O_CLOEXEC)};

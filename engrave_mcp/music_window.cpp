@@ -147,7 +147,8 @@ Json graces(const std::vector<GraceMusic> &group, bool ids, std::string &label) 
     for (const auto &g : group) {
         std::string chord;
         const auto duration = fraction(g.written_duration);
-        const auto kind = detail::grace_kind_name(g.kind);
+        const auto kind_view = detail::grace_kind_name(g.kind);
+        const std::string_view kind(kind_view.data(), kind_view.size());
         Json j = {{"kind", kind}, {"duration", duration}, {"notes", notes(g.notes, ids, chord)}};
         label += std::string(kind) + "(" + chord + ":" + duration + ")" + id_tag(g.chord, ids) + " ";
         if (ids) j["id"] = to_string(g.chord);

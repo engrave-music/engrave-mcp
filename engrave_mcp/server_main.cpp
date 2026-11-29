@@ -141,7 +141,7 @@ int run_server(int argc, char **argv) {
                 }
                 return tools;
             },
-            [hooks](std::string_view name) {
+            [hooks](base::StrView name) {
                 if (api::find_tool(name)) return true;
                 return hooks && (name == "test_owner_state" || name == "test_owner_sleep");
             },

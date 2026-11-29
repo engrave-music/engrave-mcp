@@ -1,13 +1,13 @@
 #pragma once
 
-#include <array>
 #include <cstddef>
-#include <span>
-#include <string_view>
 #include <tuple>
-#include <type_traits>
 #include <variant>
 
+#include <base/array.h>
+#include <base/span.h>
+#include <base/str_view.h>
+#include <base/traits.h>
 #include <engrave/edit.h>
 
 #include "json.h"
@@ -46,15 +46,15 @@ enum struct OpFieldKind {
 };
 
 struct OpFieldSpec {
-    std::string_view name;
+    base::StrView name;
     OpFieldKind kind;
     bool required = true;
     const char *doc_override = nullptr;
 };
 
 struct OpSpec {
-    std::string_view name;
-    std::span<const OpFieldSpec> fields;
+    base::StrView name;
+    base::Span<const OpFieldSpec> fields;
     Json (*example)();
 };
 
@@ -64,14 +64,14 @@ struct OpFieldBind {
 };
 
 template <auto Accessor>
-constexpr OpFieldBind<Accessor> bind_field(std::string_view name, OpFieldKind kind, bool required = true,
+constexpr OpFieldBind<Accessor> bind_field(base::StrView name, OpFieldKind kind, bool required = true,
                                            const char *doc_override = nullptr) noexcept {
     return {{name, kind, required, doc_override}};
 }
 
 template <auto Accessor, class OpT>
 constexpr decltype(auto) access_op_member(OpT &op) noexcept {
-    if constexpr (std::is_member_object_pointer_v<decltype(Accessor)>) {
+    if constexpr (base::is_member_object_pointer_v<decltype(Accessor)>) {
         return op.*Accessor;
     } else {
         return Accessor(op);
@@ -90,7 +90,7 @@ inline Json first_beat_example() { return Json{{"measure", 1}, {"staff", 1}, {"v
 
 template <>
 struct OpTraits<engrave::SetProperty> {
-    static constexpr std::string_view name = "set_property";
+    static constexpr base::StrView name = "set_property";
     static constexpr auto bindings = std::make_tuple(bind_field<&engrave::SetProperty::target>("target", OpFieldKind::EDIT_REF),
                                                      bind_field<&engrave::SetProperty::property>("property", OpFieldKind::TEXT),
                                                      bind_field<&engrave::SetProperty::value>("value", OpFieldKind::PROP_VALUE));
@@ -100,7 +100,7 @@ struct OpTraits<engrave::SetProperty> {
 
 template <>
 struct OpTraits<engrave::ResetProperty> {
-    static constexpr std::string_view name = "reset_property";
+    static constexpr base::StrView name = "reset_property";
     static constexpr auto bindings = std::make_tuple(bind_field<&engrave::ResetProperty::target>("target", OpFieldKind::EDIT_REF),
                                                      bind_field<&engrave::ResetProperty::property>("property", OpFieldKind::TEXT));
 
@@ -109,7 +109,7 @@ struct OpTraits<engrave::ResetProperty> {
 
 template <>
 struct OpTraits<engrave::SetStyle> {
-    static constexpr std::string_view name = "set_style";
+    static constexpr base::StrView name = "set_style";
     static constexpr auto bindings = std::make_tuple(bind_field<&engrave::SetStyle::score>("excerpt", OpFieldKind::SCORE_EXCERPT, false),
                                                      bind_field<&engrave::SetStyle::style>("style", OpFieldKind::TEXT),
                                                      bind_field<&engrave::SetStyle::value>("value", OpFieldKind::STYLE_VALUE));
@@ -119,7 +119,7 @@ struct OpTraits<engrave::SetStyle> {
 
 template <>
 struct OpTraits<engrave::EnterNotes> {
-    static constexpr std::string_view name = "enter_notes";
+    static constexpr base::StrView name = "enter_notes";
     static constexpr auto bindings = std::make_tuple(bind_field<&engrave::EnterNotes::at>("at", OpFieldKind::AT_POS),
                                                      bind_field<&engrave::EnterNotes::duration>("duration", OpFieldKind::FRACTION),
                                                      bind_field<&engrave::EnterNotes::pitches>("pitches", OpFieldKind::PITCH_LIST));
@@ -131,7 +131,7 @@ struct OpTraits<engrave::EnterNotes> {
 
 template <>
 struct OpTraits<engrave::SetPitch> {
-    static constexpr std::string_view name = "set_pitch";
+    static constexpr base::StrView name = "set_pitch";
     static constexpr auto bindings = std::make_tuple(bind_field<&engrave::SetPitch::note>("note", OpFieldKind::EDIT_REF),
                                                      bind_field<&engrave::SetPitch::pitch>("pitch", OpFieldKind::PITCH_INT),
                                                      bind_field<&engrave::SetPitch::tpc>("tpc", OpFieldKind::TPC_INT, false));
@@ -141,7 +141,7 @@ struct OpTraits<engrave::SetPitch> {
 
 template <>
 struct OpTraits<engrave::SetDuration> {
-    static constexpr std::string_view name = "set_duration";
+    static constexpr base::StrView name = "set_duration";
     static constexpr auto bindings = std::make_tuple(bind_field<&engrave::SetDuration::chord_rest>("chord_rest", OpFieldKind::EDIT_REF),
                                                      bind_field<&engrave::SetDuration::duration>("duration", OpFieldKind::FRACTION));
 
@@ -150,7 +150,7 @@ struct OpTraits<engrave::SetDuration> {
 
 template <>
 struct OpTraits<engrave::Remove> {
-    static constexpr std::string_view name = "remove";
+    static constexpr base::StrView name = "remove";
     static constexpr auto bindings = std::make_tuple(bind_field<&engrave::Remove::target>("target", OpFieldKind::EDIT_REF));
 
     static Json example() { return {{"target", "A_A"}}; }
@@ -158,7 +158,7 @@ struct OpTraits<engrave::Remove> {
 
 template <>
 struct OpTraits<engrave::InsertMeasures> {
-    static constexpr std::string_view name = "insert_measures";
+    static constexpr base::StrView name = "insert_measures";
     static constexpr auto bindings = std::make_tuple(
         bind_field<&engrave::InsertMeasures::before>(
             "before", OpFieldKind::MEASURE_REF, false,
@@ -171,7 +171,7 @@ struct OpTraits<engrave::InsertMeasures> {
 
 template <>
 struct OpTraits<engrave::RemoveMeasures> {
-    static constexpr std::string_view name = "remove_measures";
+    static constexpr base::StrView name = "remove_measures";
     static constexpr auto bindings = std::make_tuple(bind_field<&engrave::RemoveMeasures::first>("first", OpFieldKind::MEASURE_REF),
                                                      bind_field<&engrave::RemoveMeasures::last>("last", OpFieldKind::MEASURE_REF));
 
@@ -180,7 +180,7 @@ struct OpTraits<engrave::RemoveMeasures> {
 
 template <>
 struct OpTraits<engrave::SetTimeSig> {
-    static constexpr std::string_view name = "set_time_sig";
+    static constexpr base::StrView name = "set_time_sig";
     static constexpr auto bindings = std::make_tuple(bind_field<&engrave::SetTimeSig::measure>("measure", OpFieldKind::MEASURE_REF),
                                                      bind_field<&engrave::SetTimeSig::sig>("sig", OpFieldKind::TIME_SIG));
 
@@ -189,7 +189,7 @@ struct OpTraits<engrave::SetTimeSig> {
 
 template <>
 struct OpTraits<engrave::SetKeySig> {
-    static constexpr std::string_view name = "set_key_sig";
+    static constexpr base::StrView name = "set_key_sig";
     static constexpr auto bindings = std::make_tuple(
         bind_field<&engrave::SetKeySig::measure>("measure", OpFieldKind::MEASURE_REF),
         bind_field<&engrave::SetKeySig::key>("key", OpFieldKind::KEY_INT),
@@ -202,7 +202,7 @@ struct OpTraits<engrave::SetKeySig> {
 
 template <>
 struct OpTraits<engrave::InsertClef> {
-    static constexpr std::string_view name = "insert_clef";
+    static constexpr base::StrView name = "insert_clef";
     static constexpr auto bindings = std::make_tuple(bind_field<&engrave::InsertClef::at>("at", OpFieldKind::AT_POS),
                                                      bind_field<&engrave::InsertClef::clef>("clef", OpFieldKind::TEXT));
 
@@ -211,7 +211,7 @@ struct OpTraits<engrave::InsertClef> {
 
 template <>
 struct OpTraits<engrave::SetLayoutBreak> {
-    static constexpr std::string_view name = "set_layout_break";
+    static constexpr base::StrView name = "set_layout_break";
     static constexpr auto bindings = std::make_tuple(bind_field<&engrave::SetLayoutBreak::measure>("measure", OpFieldKind::MEASURE_REF),
                                                      bind_field<&engrave::SetLayoutBreak::kind>("kind", OpFieldKind::LAYOUT_KIND),
                                                      bind_field<&engrave::SetLayoutBreak::on>("on", OpFieldKind::BOOL));
@@ -221,7 +221,7 @@ struct OpTraits<engrave::SetLayoutBreak> {
 
 template <>
 struct OpTraits<engrave::AddPart> {
-    static constexpr std::string_view name = "add_part";
+    static constexpr base::StrView name = "add_part";
     static constexpr auto bindings = std::make_tuple(bind_field<&engrave::AddPart::instrument_id>("instrument_id", OpFieldKind::TEXT),
                                                      bind_field<&engrave::AddPart::before>("before", OpFieldKind::PART_REF, false));
 
@@ -230,7 +230,7 @@ struct OpTraits<engrave::AddPart> {
 
 template <>
 struct OpTraits<engrave::RemovePart> {
-    static constexpr std::string_view name = "remove_part";
+    static constexpr base::StrView name = "remove_part";
     static constexpr auto bindings = std::make_tuple(bind_field<&engrave::RemovePart::part>("part", OpFieldKind::PART_REF));
 
     static Json example() { return {{"part", "A_A"}}; }
@@ -238,7 +238,7 @@ struct OpTraits<engrave::RemovePart> {
 
 template <>
 struct OpTraits<engrave::AddStaff> {
-    static constexpr std::string_view name = "add_staff";
+    static constexpr base::StrView name = "add_staff";
     static constexpr auto bindings = std::make_tuple(bind_field<&engrave::AddStaff::part>("part", OpFieldKind::PART_REF));
 
     static Json example() { return {{"part", "A_A"}}; }
@@ -246,7 +246,7 @@ struct OpTraits<engrave::AddStaff> {
 
 template <>
 struct OpTraits<engrave::RemoveStaff> {
-    static constexpr std::string_view name = "remove_staff";
+    static constexpr base::StrView name = "remove_staff";
     static constexpr auto bindings = std::make_tuple(bind_field<&engrave::RemoveStaff::staff>("staff", OpFieldKind::STAFF_REF));
 
     static Json example() { return {{"staff", 2}}; }
@@ -254,7 +254,7 @@ struct OpTraits<engrave::RemoveStaff> {
 
 template <>
 struct OpTraits<engrave::GenerateExcerpts> {
-    static constexpr std::string_view name = "generate_excerpts";
+    static constexpr base::StrView name = "generate_excerpts";
     static constexpr auto bindings = std::make_tuple(bind_field<&engrave::GenerateExcerpts::parts>("parts", OpFieldKind::PART_REF_LIST));
 
     static Json example() { return {{"parts", json_array<Json>({"A_A"})}}; }
@@ -262,7 +262,7 @@ struct OpTraits<engrave::GenerateExcerpts> {
 
 template <>
 struct OpTraits<engrave::AddSpanner> {
-    static constexpr std::string_view name = "add_spanner";
+    static constexpr base::StrView name = "add_spanner";
     static constexpr auto bindings = std::make_tuple(bind_field<&engrave::AddSpanner::type>("type", OpFieldKind::TEXT),
                                                      bind_field<&engrave::AddSpanner::start>("start", OpFieldKind::ANCHOR),
                                                      bind_field<&engrave::AddSpanner::end>("end", OpFieldKind::ANCHOR),
@@ -275,7 +275,7 @@ struct OpTraits<engrave::AddSpanner> {
 
 template <>
 struct OpTraits<engrave::AddTie> {
-    static constexpr std::string_view name = "add_tie";
+    static constexpr base::StrView name = "add_tie";
     static constexpr auto bindings = std::make_tuple(bind_field<&engrave::AddTie::note>("note", OpFieldKind::EDIT_REF),
                                                      bind_field<&engrave::AddTie::end_note>("end_note", OpFieldKind::EDIT_REF, false));
 
@@ -284,7 +284,7 @@ struct OpTraits<engrave::AddTie> {
 
 template <>
 struct OpTraits<engrave::AddTuplet> {
-    static constexpr std::string_view name = "add_tuplet";
+    static constexpr base::StrView name = "add_tuplet";
     static constexpr auto bindings = std::make_tuple(bind_field<&engrave::AddTuplet::first>("first", OpFieldKind::EDIT_REF),
                                                      bind_field<&engrave::AddTuplet::last>("last", OpFieldKind::EDIT_REF),
                                                      bind_field<&engrave::AddTuplet::actual>("actual", OpFieldKind::INT_1_1024, false),
@@ -295,7 +295,7 @@ struct OpTraits<engrave::AddTuplet> {
 
 template <>
 struct OpTraits<engrave::AddText> {
-    static constexpr std::string_view name = "add_text";
+    static constexpr base::StrView name = "add_text";
     static constexpr auto bindings = std::make_tuple(bind_field<&engrave::AddText::at>("at", OpFieldKind::AT_POS),
                                                      bind_field<&engrave::AddText::style>("style", OpFieldKind::TEXT),
                                                      bind_field<&engrave::AddText::text>("text", OpFieldKind::XML_LONG_TEXT));
@@ -305,7 +305,7 @@ struct OpTraits<engrave::AddText> {
 
 template <>
 struct OpTraits<engrave::Add> {
-    static constexpr std::string_view name = "add";
+    static constexpr base::StrView name = "add";
     static constexpr auto bindings = std::make_tuple(bind_field<&engrave::Add::anchor>("anchor", OpFieldKind::ANCHOR),
                                                      bind_field<&engrave::Add::type>("type", OpFieldKind::TEXT),
                                                      bind_field<&engrave::Add::props>("props", OpFieldKind::NAMED_PROPS, false));
@@ -319,7 +319,7 @@ struct OpTraits<engrave::Add> {
 
 template <>
 struct OpTraits<engrave::AddSpannerToBarEnd> {
-    static constexpr std::string_view name = "add_spanner_to_bar_end";
+    static constexpr base::StrView name = "add_spanner_to_bar_end";
     static constexpr auto bindings =
         std::make_tuple(bind_field<&engrave::AddSpannerToBarEnd::type>("type", OpFieldKind::TEXT),
                         bind_field<&engrave::AddSpannerToBarEnd::start>("start", OpFieldKind::ANCHOR),
@@ -331,7 +331,7 @@ struct OpTraits<engrave::AddSpannerToBarEnd> {
 
 template <>
 struct OpTraits<engrave::SetRepeatBarlines> {
-    static constexpr std::string_view name = "set_repeat_barlines";
+    static constexpr base::StrView name = "set_repeat_barlines";
     static constexpr auto bindings =
         std::make_tuple(bind_field<&engrave::SetRepeatBarlines::measure>("measure", OpFieldKind::MEASURE_REF),
                         bind_field<&engrave::SetRepeatBarlines::start>("start", OpFieldKind::BOOL, false),
@@ -343,7 +343,7 @@ struct OpTraits<engrave::SetRepeatBarlines> {
 
 template <>
 struct OpTraits<engrave::AddVolta> {
-    static constexpr std::string_view name = "add_volta";
+    static constexpr base::StrView name = "add_volta";
     static constexpr auto bindings =
         std::make_tuple(bind_field<&engrave::AddVolta::first_measure>("first_measure", OpFieldKind::MEASURE_REF),
                         bind_field<&engrave::AddVolta::last_measure>("last_measure", OpFieldKind::MEASURE_REF),
@@ -355,7 +355,7 @@ struct OpTraits<engrave::AddVolta> {
 
 template <>
 struct OpTraits<engrave::AddGraceChord> {
-    static constexpr std::string_view name = "add_grace_chord";
+    static constexpr base::StrView name = "add_grace_chord";
     static constexpr auto bindings = std::make_tuple(
         bind_field<&engrave::AddGraceChord::principal>("principal", OpFieldKind::EDIT_REF),
         bind_field<+[](engrave::AddGraceChord &op) noexcept -> auto & { return op.grace.kind; }>("kind", OpFieldKind::GRACE_KIND),
@@ -371,7 +371,7 @@ struct OpTraits<engrave::AddGraceChord> {
 
 template <>
 struct OpTraits<engrave::EnterDrums> {
-    static constexpr std::string_view name = "enter_drums";
+    static constexpr base::StrView name = "enter_drums";
     static constexpr auto bindings = std::make_tuple(bind_field<&engrave::EnterDrums::at>("at", OpFieldKind::ENTRY_AT_POS),
                                                      bind_field<&engrave::EnterDrums::duration>("duration", OpFieldKind::FRACTION),
                                                      bind_field<&engrave::EnterDrums::keys>("keys", OpFieldKind::DRUM_KEY_LIST));
@@ -391,7 +391,7 @@ namespace detail {
 
 template <class Tuple, std::size_t... I>
 consteval auto extract_field_specs(const Tuple &bindings, std::index_sequence<I...>) {
-    return std::array<OpFieldSpec, sizeof...(I)>{std::get<I>(bindings).spec...};
+    return base::Array<OpFieldSpec, sizeof...(I)>{std::get<I>(bindings).spec...};
 }
 
 template <class OpT>
@@ -400,12 +400,12 @@ inline constexpr auto op_fields_storage =
 
 template <class... Ops>
 consteval auto build_wire_op_specs(std::tuple<Ops...> *) {
-    return std::array<OpSpec, sizeof...(Ops)>{OpSpec{OpTraits<Ops>::name, op_fields_storage<Ops>, &OpTraits<Ops>::example}...};
+    return base::Array<OpSpec, sizeof...(Ops)>{OpSpec{OpTraits<Ops>::name, op_fields_storage<Ops>, &OpTraits<Ops>::example}...};
 }
 
 template <class T, class Tuple, std::size_t... I>
 consteval std::size_t tuple_count(std::index_sequence<I...>) {
-    return ((std::is_same_v<T, std::tuple_element_t<I, Tuple>> ? 1u : 0u) + ...);
+    return ((base::is_same_v<T, std::tuple_element_t<I, Tuple>> ? 1u : 0u) + ...);
 }
 
 template <std::size_t... I>
@@ -430,7 +430,7 @@ static_assert(verify_op_bijection(std::make_index_sequence<std::variant_size_v<e
 
 inline constexpr auto wire_op_specs = detail::build_wire_op_specs(static_cast<WireOpOrder *>(nullptr));
 
-constexpr std::span<const OpSpec> op_specs() noexcept { return wire_op_specs; }
+constexpr base::Span<const OpSpec> op_specs() noexcept { return wire_op_specs; }
 
 consteval std::size_t max_op_fields() noexcept {
     std::size_t max_count = 0;
@@ -440,7 +440,7 @@ consteval std::size_t max_op_fields() noexcept {
     return max_count;
 }
 
-constexpr const OpSpec *find_op_spec(std::string_view name) noexcept {
+constexpr const OpSpec *find_op_spec(base::StrView name) noexcept {
     for (const auto &spec : wire_op_specs) {
         if (spec.name == name) return &spec;
     }

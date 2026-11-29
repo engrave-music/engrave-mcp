@@ -254,7 +254,7 @@ bool is_operation_aborted(const std::exception_ptr &error) noexcept {
 }
 
 struct Session : std::enable_shared_from_this<Session> {
-    Session(asio::io_context &ioc, UniqueFn<Json()> list_tools, UniqueFn<bool(std::string_view)> tool_exists, AsyncToolCall call_tool,
+    Session(asio::io_context &ioc, UniqueFn<Json()> list_tools, UniqueFn<bool(base::StrView)> tool_exists, AsyncToolCall call_tool,
             UniqueFn<void()> shutdown)
         : ioc_(ioc), list_tools_(std::move(list_tools)), tool_exists_(std::move(tool_exists)), call_tool_(std::move(call_tool)),
           shutdown_(std::move(shutdown)), work_(asio::make_work_guard(ioc)) {
@@ -1879,7 +1879,7 @@ private:
 
     asio::io_context &ioc_;
     UniqueFn<Json()> list_tools_;
-    UniqueFn<bool(std::string_view)> tool_exists_;
+    UniqueFn<bool(base::StrView)> tool_exists_;
     AsyncToolCall call_tool_;
     UniqueFn<void()> shutdown_;
     asio::executor_work_guard<asio::io_context::executor_type> work_;
@@ -1927,7 +1927,7 @@ private:
 
 } // namespace
 
-int serve_stdio_async(UniqueFn<Json()> list_tools, UniqueFn<bool(std::string_view)> tool_exists, AsyncToolCall call_tool,
+int serve_stdio_async(UniqueFn<Json()> list_tools, UniqueFn<bool(base::StrView)> tool_exists, AsyncToolCall call_tool,
                       UniqueFn<void()> shutdown) {
 #if !defined(_WIN32)
     std::signal(SIGPIPE, SIG_IGN);

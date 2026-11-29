@@ -1,13 +1,10 @@
 #pragma once
 
-#include <concepts>
-#include <cstddef>
-#include <functional>
 #include <string>
-#include <string_view>
-#include <type_traits>
 
 #include <ankerl/unordered_dense.h>
+#include <base/str_view.h>
+#include <base/traits.h>
 #include <gtl/btree.hpp>
 
 namespace music {
@@ -15,19 +12,38 @@ namespace music {
 template <class Key>
 using Hash = ankerl::unordered_dense::hash<Key>;
 
-// Transparent hash for std::string / std::string_view / non-null C-string lookups.
+// Transparent hash, equality, and ordering for std::string / std::string_view / base::StrView / non-null C-strings.
 struct TransparentStringHash {
     using is_transparent = void;
     using is_avalanching = void;
 
-    [[nodiscard]] std::size_t operator()(std::string_view sv) const noexcept { return Hash<std::string_view>{}(sv); }
+    [[nodiscard]] base::usize operator()(base::StrView sv) const noexcept {
+        return ankerl::unordered_dense::detail::hash_bytes(sv.data(), sv.size());
+    }
+};
+
+struct TransparentStringEqual {
+    using is_transparent = void;
+
+    [[nodiscard]] constexpr bool operator()(base::StrView a, base::StrView b) const noexcept { return a == b; }
+};
+
+struct TransparentStringLess {
+    using is_transparent = void;
+
+    [[nodiscard]] constexpr bool operator()(base::StrView a, base::StrView b) const noexcept { return a < b; }
 };
 
 template <class Key>
-using DefaultHash = std::conditional_t<std::same_as<Key, std::string>, TransparentStringHash, Hash<Key>>;
+struct KeyEqual {
+    [[nodiscard]] constexpr bool operator()(const Key &a, const Key &b) const noexcept(noexcept(a == b)) { return a == b; }
+};
 
 template <class Key>
-using DefaultKeyEqual = std::conditional_t<std::same_as<Key, std::string>, std::equal_to<>, std::equal_to<Key>>;
+using DefaultHash = base::conditional_t<base::SameAs<Key, std::string>, TransparentStringHash, Hash<Key>>;
+
+template <class Key>
+using DefaultKeyEqual = base::conditional_t<base::SameAs<Key, std::string>, TransparentStringEqual, KeyEqual<Key>>;
 
 template <class Key, class Value, class Hash = DefaultHash<Key>, class KeyEqual = DefaultKeyEqual<Key>>
 using HashMap = ankerl::unordered_dense::map<Key, Value, Hash, KeyEqual>;

@@ -2,12 +2,12 @@
 
 #include <memory>
 #include <string>
-#include <string_view>
 
 #ifndef ASIO_STANDALONE
 #define ASIO_STANDALONE
 #endif
 #include <asio/awaitable.hpp>
+#include <base/str_view.h>
 
 #include "json.h"
 #include "publication_gate.h"
@@ -39,7 +39,7 @@ using AsyncToolCall = UniqueFn<asio::awaitable<Json>(std::string, Json, std::sha
 // result. The server keeps draining the io_context until all engine completion
 // handlers have returned; it never calls io_context::stop() from a transport
 // failure path.
-int serve_stdio_async(UniqueFn<Json()> list_tools, UniqueFn<bool(std::string_view)> tool_exists, AsyncToolCall call_tool,
+int serve_stdio_async(UniqueFn<Json()> list_tools, UniqueFn<bool(base::StrView)> tool_exists, AsyncToolCall call_tool,
                       UniqueFn<void()> shutdown);
 
 } // namespace music

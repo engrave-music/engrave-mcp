@@ -97,7 +97,7 @@ const char *unit(engrave::Unit u) {
 
 namespace detail {
 
-std::string_view grace_kind_name(engrave::GraceKind kind) {
+base::StrView grace_kind_name(engrave::GraceKind kind) {
     using enum engrave::GraceKind;
     switch (kind) {
         case Appoggiatura: return "appog";
@@ -113,7 +113,7 @@ std::string_view grace_kind_name(engrave::GraceKind kind) {
     std::unreachable();
 }
 
-std::optional<engrave::GraceKind> grace_kind(std::string_view name) {
+std::optional<engrave::GraceKind> grace_kind(base::StrView name) {
     using enum engrave::GraceKind;
     for (const auto kind : {Appoggiatura, Acciaccatura, Grace4, Grace8After, Grace16, Grace16After, Grace32, Grace32After}) {
         if (name == grace_kind_name(kind)) return kind;
@@ -121,19 +121,19 @@ std::optional<engrave::GraceKind> grace_kind(std::string_view name) {
     return std::nullopt;
 }
 
-Result<void> validate_xml_text(std::string_view value) {
+Result<void> validate_xml_text(base::StrView value) {
     for (unsigned char c : value) {
         if (c < 0x20 && c != '\t' && c != '\n' && c != '\r') {
             return std::unexpected(invalid_error("text contains a character forbidden by XML 1.0"));
         }
     }
-    if (value.find("\xef\xbf\xbe") != std::string_view::npos || value.find("\xef\xbf\xbf") != std::string_view::npos) {
+    if (value.find("\xef\xbf\xbe") != base::StrView::npos || value.find("\xef\xbf\xbf") != base::StrView::npos) {
         return std::unexpected(invalid_error("text contains a character forbidden by XML 1.0"));
     }
     return {};
 }
 
-Result<i64> signed_decimal(std::string_view s) {
+Result<i64> signed_decimal(base::StrView s) {
     i64 n{};
     const auto [end, ec] = std::from_chars(s.data(), s.data() + s.size(), n);
     if (ec != std::errc{} || end != s.data() + s.size() || std::to_string(n) != s) {
@@ -308,7 +308,7 @@ Result<std::string> path(const Json &j) {
     return s;
 }
 
-std::string path_text(std::string_view p) { return engrave::fs::to_generic(p); }
+std::string path_text(base::StrView p) { return engrave::fs::to_generic(std::string_view(p.data(), p.size())); }
 
 } // namespace detail
 

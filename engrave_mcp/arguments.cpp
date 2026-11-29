@@ -458,7 +458,7 @@ Result<void> validate_arguments(View name, const Json &j) {
 }
 } // namespace
 
-Result<void> validate_tool(View name, const Json &j) { return validate_arguments(name, j); }
+Result<void> validate_tool(base::StrView name, const Json &j) { return validate_arguments(View(name.data(), name.size()), j); }
 
 Result<void> validate_op(const Json &j, usize index) {
     const auto path = "ops[" + std::to_string(index) + "]";
@@ -472,7 +472,7 @@ Result<void> validate_op(const Json &j, usize index) {
     fields[0] = {"op", text<4096>, true};
     for (usize i = 0; i < spec->fields.size(); ++i) {
         const auto &f = spec->fields[i];
-        fields[i + 1] = {f.name, op_field_check(f.kind), f.required};
+        fields[i + 1] = {View(f.name.data(), f.name.size()), op_field_check(f.kind), f.required};
     }
     return object(j, path, std::span<const Field>(fields.data(), spec->fields.size() + 1));
 }

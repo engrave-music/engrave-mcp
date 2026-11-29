@@ -3,6 +3,8 @@
 #include <atomic>
 #include <memory>
 
+#include <base/str_view.h>
+
 #include "api_output.h"
 #include "runtime_limits.h"
 #include "types.h"
@@ -34,7 +36,7 @@ struct HostApi {
     Json drop_checkpoint(const Json &);
     Json runtime_info(const Json &);
 
-    Result<void> with_document(std::string_view token, std::optional<u64> expected_revision, FnRef<Result<void>(engrave::Document &)> fn);
+    Result<void> with_document(base::StrView token, std::optional<u64> expected_revision, FnRef<Result<void>(engrave::Document &)> fn);
 
     // Current private asset paths; valid until the next owner-thread runtime change.
     Result<RuntimeOptions> runtime_options() const;

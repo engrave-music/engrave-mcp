@@ -349,7 +349,7 @@ Json op_name_schema() {
     Json arr = make_array<Json>();
     auto &items = arr.get_array();
     items.reserve(op_specs().size());
-    for (const OpSpec &spec : op_specs()) items.emplace_back(spec.name);
+    for (const OpSpec &spec : op_specs()) items.emplace_back(std::string_view(spec.name.data(), spec.name.size()));
 
     Json out = make_object<Json>();
     out["type"] = "string";
@@ -433,7 +433,7 @@ constexpr SchemaBuilder schema_for_kind(OpFieldKind kind) {
     std::unreachable();
 }
 
-constexpr SchemaBuilder polymorphic_op_field_schema(std::string_view name) {
+constexpr SchemaBuilder polymorphic_op_field_schema(base::StrView name) {
     static constexpr FieldSpec overrides[] = {
         {"before", op_before_schema},   {"count", op_count_schema}, {"kind", op_kind_schema}, {"first", op_first_last_schema},
         {"last", op_first_last_schema}, {"start", op_start_schema}, {"end", op_end_schema},
@@ -467,12 +467,13 @@ Json ops_schema() {
     builders.emplace("op", op_name_schema);
     for (const OpSpec &spec : op_specs()) {
         for (const OpFieldSpec &field : spec.fields) {
+            const std::string_view key(field.name.data(), field.name.size());
             if (SchemaBuilder poly = polymorphic_op_field_schema(field.name)) {
-                builders.try_emplace(field.name, poly);
+                builders.try_emplace(key, poly);
                 continue;
             }
             SchemaBuilder build = schema_for_kind(field.kind);
-            const auto [it, inserted] = builders.try_emplace(field.name, build);
+            const auto [it, inserted] = builders.try_emplace(key, build);
             if (!inserted && it->second != build) throw std::logic_error("conflicting op field schema");
         }
     }

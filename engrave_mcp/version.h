@@ -1,9 +1,9 @@
 #pragma once
 
-#include <string_view>
+#include <base/str_view.h>
 
 namespace music {
 
-inline constexpr std::string_view host_version = "0.1.0";
+inline constexpr base::StrView host_version = "0.1.0";
 
 } // namespace music

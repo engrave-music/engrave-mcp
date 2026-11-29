@@ -453,8 +453,9 @@ struct ExportContext {
         return std::unexpected(std::move(error));
     }
 
-    std::unexpected<HostError> invalid_destination(std::string_view reason, FnRef<bool()> cancelled) {
-        return fail(invalid_error(destination_message(request.destination.requested_path, reason)), cancelled);
+    std::unexpected<HostError> invalid_destination(base::StrView reason, FnRef<bool()> cancelled) {
+        return fail(invalid_error(destination_message(request.destination.requested_path, std::string_view(reason.data(), reason.size()))),
+                    cancelled);
     }
 
     Result<void> check(FnRef<bool()> cancelled) const {

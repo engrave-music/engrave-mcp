@@ -1,13 +1,12 @@
 #pragma once
 
-#include <array>
 #include <cstdint>
 #include <expected>
 #include <optional>
 #include <string>
-#include <string_view>
 #include <vector>
 
+#include <base/array.h>
 #include <engrave/document.h>
 #include <engrave/edit.h>
 #include <engrave/engine.h>
@@ -67,7 +66,7 @@ HostError api_error(const engrave::Error &);
 
 template <std::size_t... I>
 constexpr auto op_names(std::index_sequence<I...>) {
-    return std::array{OpTraits<std::variant_alternative_t<I, engrave::Op>>::name...};
+    return base::Array{OpTraits<std::variant_alternative_t<I, engrave::Op>>::name...};
 }
 
 inline constexpr auto operation_names = op_names(std::make_index_sequence<std::variant_size_v<engrave::Op>>{});

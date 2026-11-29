@@ -1,15 +1,15 @@
 #pragma once
 
-#include <algorithm>
 #include <cstddef>
 #include <string>
-#include <string_view>
+
+#include <base/str_view.h>
 
 namespace music {
 
 // Escapes backslash, [quote] (0 escapes none), ASCII controls and the Unicode line breaks NEL, LS and PS, so the
 // result never breaks a line or closes its quotes in a one-line text rendering.
-inline std::string escape_text(std::string_view text, char quote = 0) {
+inline std::string escape_text(base::StrView text, char quote = 0) {
     std::string out;
     out.reserve(text.size());
     for (std::size_t i = 0; i < text.size(); ++i) {
@@ -42,13 +42,19 @@ inline std::string escape_text(std::string_view text, char quote = 0) {
     return out;
 }
 
-inline bool utf8_exceeds_length(std::string_view text, std::size_t limit) {
-    return text.size() > limit &&
-           static_cast<std::size_t>(std::ranges::count_if(text, [](unsigned char c) { return (c & 0xC0) != 0x80; })) > limit;
+inline bool utf8_exceeds_length(base::StrView text, std::size_t limit) {
+    if (text.size() <= limit) return false;
+    std::size_t count = 0;
+    for (char ch : text) {
+        if ((static_cast<unsigned char>(ch) & 0xC0) != 0x80) {
+            if (++count > limit) return true;
+        }
+    }
+    return false;
 }
 
 // Largest prefix of [text] that ends on a UTF-8 code-point boundary.
-inline std::size_t utf8_prefix(std::string_view text, std::size_t limit) {
+inline std::size_t utf8_prefix(base::StrView text, std::size_t limit) {
     if (text.size() <= limit) return text.size();
     std::size_t cut = limit;
     while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80) --cut;
@@ -56,19 +62,19 @@ inline std::size_t utf8_prefix(std::string_view text, std::size_t limit) {
 }
 
 // Abbreviate to [limit] bytes, keeping both ends and a UTF-8-safe boundary.
-inline std::string utf8_abbrev(std::string_view text, std::size_t limit) {
-    if (text.size() <= limit) return std::string(text);
+inline std::string utf8_abbrev(base::StrView text, std::size_t limit) {
+    if (text.size() <= limit) return std::string(text.data(), text.size());
     constexpr std::size_t ellipsis = 3;
-    if (limit <= ellipsis) return std::string(text.substr(0, utf8_prefix(text, limit)));
+    if (limit <= ellipsis) return std::string(text.data(), utf8_prefix(text, limit));
     const std::size_t head_budget = (limit - ellipsis) / 2;
     const std::size_t head = utf8_prefix(text, head_budget);
     std::size_t tail_start = text.size() - (limit - ellipsis - head_budget);
     while (tail_start < text.size() && (static_cast<unsigned char>(text[tail_start]) & 0xC0) == 0x80) ++tail_start;
     std::string result;
     result.reserve(head + ellipsis + (text.size() - tail_start));
-    result.append(text.substr(0, head));
+    result.append(text.data(), head);
     result.append("...");
-    result.append(text.substr(tail_start));
+    result.append(text.data() + tail_start, text.size() - tail_start);
     return result;
 }
 

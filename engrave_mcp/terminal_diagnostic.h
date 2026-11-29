@@ -1,6 +1,6 @@
 #pragma once
 
-#include <string_view>
+#include <base/str_view.h>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -16,7 +16,7 @@ namespace music {
 
 // One synchronous nonblocking attempt, no threads or retained messages.
 // Pipes that cannot be made nonblocking are deliberately skipped.
-inline bool terminal_diagnostic(std::string_view message) noexcept {
+inline bool terminal_diagnostic(base::StrView message) noexcept {
     message = message.substr(0, utf8_prefix(message, 1024));
 #ifdef _WIN32
     HANDLE handle = ::GetStdHandle(STD_ERROR_HANDLE);

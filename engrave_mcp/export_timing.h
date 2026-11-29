@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <string>
 
+#include <base/utility.h>
 #include <engrave/fs.h>
 
 #include "json.h"
@@ -21,7 +22,7 @@ struct ExportTiming {
     std::string destination;
     Clock::time_point last = Clock::now();
 
-    ExportTiming(std::string m, std::string p) : mode(std::move(m)), destination(std::move(p)) {}
+    ExportTiming(std::string m, std::string p) : mode(base::move(m)), destination(base::move(p)) {}
 
     void add(const char *name, Clock::time_point start) {
         auto now = Clock::now();

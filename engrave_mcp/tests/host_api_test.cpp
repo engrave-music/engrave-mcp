@@ -262,13 +262,14 @@ TEST(HostApi, RuntimeOperationExamplesDecodeAndAddAnArticulation) {
         EXPECT_EQ(ops[i].at("op"), music::api::op_specs()[i].name);
     }
     for (const auto name : music::api::operation_names) {
+        const std::string_view name_sv(name.data(), name.size());
         const auto same_op = [&](const Json &entry) { return entry.at("op") == name; };
-        EXPECT_EQ(std::ranges::count_if(ops, same_op), 1) << name;
+        EXPECT_EQ(std::ranges::count_if(ops, same_op), 1) << name_sv;
         const auto entry = std::ranges::find_if(ops, same_op);
-        ASSERT_NE(entry, ops.end()) << name;
+        ASSERT_NE(entry, ops.end()) << name_sv;
         const auto decoded = music::api::decode_batch(music::json_array<Json>({entry->at("example")}), catalogue);
-        ASSERT_TRUE(decoded) << name << ": " << decoded.error().message;
-        EXPECT_EQ(music::api::operation_names.at(decoded->ops.at(0).index()), name);
+        ASSERT_TRUE(decoded) << name_sv << ": " << decoded.error().message;
+        EXPECT_EQ(music::api::operation_names[decoded->ops.at(0).index()], name);
     }
     const auto selected = ok(api, "runtime_info", {{"scope", "ops"}, {"op", "add"}}).at("ops");
     ASSERT_EQ(selected.size(), 1u);
@@ -2122,7 +2123,7 @@ TEST(HostApi, EndToEndToolContract) {
     require(samples.size() == music::api::operation_names.size(), "operation coverage count differs");
     for (std::size_t i = 0; i < samples.size(); ++i) {
         auto decoded = music::api::decode_batch(music::json_array<Json>({samples[i]}), catalogue);
-        require(decoded && samples[i].at("op") == std::string(music::api::operation_names[decoded->ops[0].index()]),
+        require(decoded && samples[i].at("op") == music::api::operation_names[decoded->ops[0].index()],
                 "operation failed codec coverage: " + music::dump_json(samples[i]));
         auto extra = samples[i];
         extra["unknown"] = 1;

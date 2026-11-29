@@ -1,19 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 
-#include <concepts>
 #include <cstddef>
 #include <cstdint>
-#include <functional>
 #include <initializer_list>
 #include <optional>
 #include <stdexcept>
 #include <string>
-#include <string_view>
-#include <type_traits>
-#include <utility>
 #include <vector>
 
+#include <base/str_view.h>
+#include <base/traits.h>
+#include <base/utility.h>
 #include <glaze/json/generic.hpp>
 
 #include "containers.h"
@@ -26,33 +24,33 @@ namespace music {
 // erasures invalidate references and iterators into the same object.
 template <class Value>
 struct SortedJsonMap {
-    using map_type = BTreeMap<std::string, Value>;
+    using map_type = BTreeMap<std::string, Value, TransparentStringLess>;
     using key_type = std::string;
     using mapped_type = Value;
     using value_type = std::pair<const std::string, Value>;
-    using key_compare = std::less<>;
-    using size_type = std::size_t;
-    using difference_type = std::ptrdiff_t;
+    using key_compare = TransparentStringLess;
+    using size_type = base::usize;
+    using difference_type = base::isize;
 
     SortedJsonMap() noexcept = default;
 
     SortedJsonMap(const SortedJsonMap &other) : map_(other.map_ && !other.map_->empty() ? new map_type(*other.map_) : nullptr) {}
 
-    SortedJsonMap(SortedJsonMap &&other) noexcept : map_(std::exchange(other.map_, nullptr)) {}
+    SortedJsonMap(SortedJsonMap &&other) noexcept : map_(base::exchange(other.map_, nullptr)) {}
 
     SortedJsonMap &operator=(const SortedJsonMap &other) {
         if (this == &other) return *this;
         // Allocate the copy before destroying old storage: other may live inside *map_.
         map_type *copy = other.map_ && !other.map_->empty() ? new map_type(*other.map_) : nullptr;
-        delete std::exchange(map_, copy);
+        delete base::exchange(map_, copy);
         return *this;
     }
 
     SortedJsonMap &operator=(SortedJsonMap &&other) noexcept {
         if (this != &other) {
             // Detach incoming storage before deleting old storage: other may live inside *map_.
-            map_type *incoming = std::exchange(other.map_, nullptr);
-            delete std::exchange(map_, incoming);
+            map_type *incoming = base::exchange(other.map_, nullptr);
+            delete base::exchange(map_, incoming);
         }
         return *this;
     }
@@ -67,7 +65,7 @@ struct SortedJsonMap {
         if (map_) map_->clear();
     }
 
-    void swap(SortedJsonMap &other) noexcept { std::swap(map_, other.map_); }
+    void swap(SortedJsonMap &other) noexcept { base::swap(map_, other.map_); }
 
     friend void swap(SortedJsonMap &lhs, SortedJsonMap &rhs) noexcept { lhs.swap(rhs); }
 
@@ -83,22 +81,22 @@ struct SortedJsonMap {
 
     auto cend() const noexcept { return end(); }
 
-    auto find(std::string_view key) { return map_ ? map_->find(key) : typename map_type::iterator{}; }
+    auto find(base::StrView key) { return map_ ? map_->find(key) : typename map_type::iterator{}; }
 
-    auto find(std::string_view key) const { return map_ ? map_->find(key) : typename map_type::const_iterator{}; }
+    auto find(base::StrView key) const { return map_ ? map_->find(key) : typename map_type::const_iterator{}; }
 
-    [[nodiscard]] bool contains(std::string_view key) const { return map_ && map_->find(key) != map_->end(); }
+    [[nodiscard]] bool contains(base::StrView key) const { return map_ && map_->find(key) != map_->end(); }
 
-    [[nodiscard]] size_type count(std::string_view key) const { return contains(key) ? 1 : 0; }
+    [[nodiscard]] size_type count(base::StrView key) const { return contains(key) ? 1 : 0; }
 
-    Value &at(std::string_view key) {
+    Value &at(base::StrView key) {
         if (map_) {
             if (auto it = map_->find(key); it != map_->end()) return it->second;
         }
         throw std::out_of_range("SortedJsonMap::at: key not found");
     }
 
-    const Value &at(std::string_view key) const {
+    const Value &at(base::StrView key) const {
         if (map_) {
             if (auto it = map_->find(key); it != map_->end()) return it->second;
         }
@@ -106,34 +104,34 @@ struct SortedJsonMap {
     }
 
     template <class K>
-        requires std::convertible_to<const K &, std::string_view>
+        requires base::ConvertibleTo<const K &, base::StrView>
     Value &operator[](K &&key) {
         auto &m = ensure();
-        if constexpr (std::same_as<K, std::string>) {
-            return m[std::move(key)];
+        if constexpr (base::SameAs<K, std::string>) {
+            return m[base::move(key)];
         } else {
-            const std::string_view sv(key);
+            const base::StrView sv(key);
             if (auto it = m.find(sv); it != m.end()) return it->second;
-            return m.emplace(std::string(sv), Value{}).first->second;
+            return m.emplace(std::string(sv.data(), sv.size()), Value{}).first->second;
         }
     }
 
     template <class... Args>
     auto insert(Args &&...args) {
-        return ensure().insert(std::forward<Args>(args)...);
+        return ensure().insert(base::forward<Args>(args)...);
     }
 
     template <class... Args>
     auto emplace(Args &&...args) {
-        return ensure().emplace(std::forward<Args>(args)...);
+        return ensure().emplace(base::forward<Args>(args)...);
     }
 
     template <class K, class... Args>
     auto try_emplace(K &&key, Args &&...args) {
-        return ensure().try_emplace(std::forward<K>(key), std::forward<Args>(args)...);
+        return ensure().try_emplace(base::forward<K>(key), base::forward<Args>(args)...);
     }
 
-    size_type erase(std::string_view key) {
+    size_type erase(base::StrView key) {
         if (!map_) return 0;
         auto it = map_->find(key);
         if (it == map_->end()) return 0;
@@ -142,7 +140,7 @@ struct SortedJsonMap {
     }
 
     template <class It>
-        requires(!std::convertible_to<const It &, std::string_view>)
+        requires(!base::ConvertibleTo<const It &, base::StrView>)
     auto erase(It pos) {
         return map_->erase(pos);
     }
@@ -182,7 +180,7 @@ J make_object() {
 template <class J = Json, class... V>
 J json_array(V &&...values) {
     J array = make_array<J>();
-    (array.get_array().emplace_back(J(std::forward<V>(values))), ...);
+    (array.get_array().emplace_back(J(base::forward<V>(values))), ...);
     return array;
 }
 
@@ -195,28 +193,28 @@ J json_array(std::initializer_list<J> values) {
 
 template <class J, class V>
 void json_push(J &array, V &&value) {
-    array.get_array().emplace_back(std::forward<V>(value));
+    array.get_array().emplace_back(base::forward<V>(value));
 }
 
 template <class J>
-void json_erase(J &object, std::string_view key) {
+void json_erase(J &object, base::StrView key) {
     if (!object.is_object()) return;
     object.get_object().erase(key);
 }
 
 // A missing key returns the fallback; integers convert through u64/i64/double.
 template <class T, class J>
-T json_value(const J &object, std::string_view key, T fallback) {
+T json_value(const J &object, base::StrView key, T fallback) {
     if (!object.is_object()) return fallback;
     const auto &values = object.get_object();
     const auto found = values.find(key);
     if (found == values.end()) return fallback;
     const auto &value = found->second;
-    if constexpr (std::same_as<T, J>) {
+    if constexpr (base::SameAs<T, J>) {
         return value;
-    } else if constexpr (std::same_as<T, bool>) {
+    } else if constexpr (base::SameAs<T, bool>) {
         return value.template get<bool>();
-    } else if constexpr (std::integral<T> || std::floating_point<T>) {
+    } else if constexpr (base::Integral<T> || base::FloatingPoint<T>) {
         return value.template as<T>();
     } else {
         return value.template get<T>();
@@ -281,48 +279,80 @@ inline bool operator==(const music::Json &left, const music::Json &right) { retu
 
 inline bool operator!=(const music::Json &left, const music::Json &right) { return !music::json_equal(left, right); }
 
-inline bool operator==(const music::Json &left, std::string_view right) {
-    return left.is_string() && std::string_view(left.get<std::string>()).compare(right) == 0;
+inline bool operator==(const music::Json &left, base::StrView right) {
+    return left.is_string() && base::StrView(left.get<std::string>()) == right;
 }
 
-inline bool operator==(std::string_view left, const music::Json &right) { return right == left; }
+inline bool operator==(base::StrView left, const music::Json &right) { return right == left; }
 
-inline bool operator!=(const music::Json &left, std::string_view right) { return !(left == right); }
+inline bool operator!=(const music::Json &left, base::StrView right) { return !(left == right); }
 
-inline bool operator!=(std::string_view left, const music::Json &right) { return !(right == left); }
+inline bool operator!=(base::StrView left, const music::Json &right) { return !(right == left); }
 
-inline bool operator==(const music::Json &left, const std::string &right) { return left == std::string_view(right); }
+inline bool operator==(const music::Json &left, const std::string &right) { return left == base::StrView(right); }
 
-inline bool operator==(const std::string &left, const music::Json &right) { return right == std::string_view(left); }
+inline bool operator==(const std::string &left, const music::Json &right) { return right == base::StrView(left); }
 
 inline bool operator!=(const music::Json &left, const std::string &right) { return !(left == right); }
 
 inline bool operator!=(const std::string &left, const music::Json &right) { return !(right == left); }
 
-inline bool operator==(const music::Json &left, const char *right) { return left == std::string_view(right); }
+inline bool operator==(const music::Json &left, const char *right) { return left == base::StrView(right); }
 
-inline bool operator==(const char *left, const music::Json &right) { return right == std::string_view(left); }
+inline bool operator==(const char *left, const music::Json &right) { return right == base::StrView(left); }
 
 inline bool operator!=(const music::Json &left, const char *right) { return !(left == right); }
 
 inline bool operator!=(const char *left, const music::Json &right) { return !(right == left); }
 
-template <std::integral T>
+template <class S>
+    requires(!base::SameAs<base::remove_cvref_t<S>, music::Json> && !base::SameAs<base::remove_cvref_t<S>, base::StrView> &&
+             !base::SameAs<base::remove_cvref_t<S>, std::string> && !base::is_pointer_v<base::remove_cvref_t<S>> &&
+             !base::is_array_v<base::remove_cvref_t<S>> && base::ConvertibleTo<const S &, base::StrView>)
+inline bool operator==(const music::Json &left, const S &right) {
+    return left == base::StrView(right);
+}
+
+template <class S>
+    requires(!base::SameAs<base::remove_cvref_t<S>, music::Json> && !base::SameAs<base::remove_cvref_t<S>, base::StrView> &&
+             !base::SameAs<base::remove_cvref_t<S>, std::string> && !base::is_pointer_v<base::remove_cvref_t<S>> &&
+             !base::is_array_v<base::remove_cvref_t<S>> && base::ConvertibleTo<const S &, base::StrView>)
+inline bool operator==(const S &left, const music::Json &right) {
+    return right == base::StrView(left);
+}
+
+template <class S>
+    requires(!base::SameAs<base::remove_cvref_t<S>, music::Json> && !base::SameAs<base::remove_cvref_t<S>, base::StrView> &&
+             !base::SameAs<base::remove_cvref_t<S>, std::string> && !base::is_pointer_v<base::remove_cvref_t<S>> &&
+             !base::is_array_v<base::remove_cvref_t<S>> && base::ConvertibleTo<const S &, base::StrView>)
+inline bool operator!=(const music::Json &left, const S &right) {
+    return !(left == base::StrView(right));
+}
+
+template <class S>
+    requires(!base::SameAs<base::remove_cvref_t<S>, music::Json> && !base::SameAs<base::remove_cvref_t<S>, base::StrView> &&
+             !base::SameAs<base::remove_cvref_t<S>, std::string> && !base::is_pointer_v<base::remove_cvref_t<S>> &&
+             !base::is_array_v<base::remove_cvref_t<S>> && base::ConvertibleTo<const S &, base::StrView>)
+inline bool operator!=(const S &left, const music::Json &right) {
+    return !(right == base::StrView(left));
+}
+
+template <base::Integral T>
 bool operator==(const music::Json &left, T right) {
     return music::json_equal(left, music::Json(right));
 }
 
-template <std::integral T>
+template <base::Integral T>
 bool operator==(T left, const music::Json &right) {
     return music::json_equal(music::Json(left), right);
 }
 
-template <std::integral T>
+template <base::Integral T>
 bool operator!=(const music::Json &left, T right) {
     return !(left == right);
 }
 
-template <std::integral T>
+template <base::Integral T>
 bool operator!=(T left, const music::Json &right) {
     return !(right == left);
 }
@@ -332,15 +362,15 @@ bool operator!=(T left, const music::Json &right) {
 namespace music {
 
 // Repair emits one U+FFFD per maximal invalid subsequence.
-bool valid_utf8(std::string_view text) noexcept;
-std::string replace_invalid_utf8(std::string_view text);
+bool valid_utf8(base::StrView text) noexcept;
+std::string replace_invalid_utf8(base::StrView text);
 
 // Non-throwing parse: the transport classifies errors from the result.
 template <class J = Json>
-std::optional<J> parse_json(std::string_view text);
+std::optional<J> parse_json(base::StrView text);
 
 template <>
-std::optional<Json> parse_json<Json>(std::string_view text);
+std::optional<Json> parse_json<Json>(base::StrView text);
 
 // Serialize with the wire UTF-8 rules; indent < 0 is compact, otherwise that
 // many spaces per level.

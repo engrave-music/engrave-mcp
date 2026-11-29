@@ -669,14 +669,15 @@ Json operation_catalogue(std::string_view requested) {
         Json fields = make_object<Json>();
         Json required = make_array<Json>();
         for (const OpFieldSpec &field : spec.fields) {
-            fields[field.name] = field.doc_override ? field.doc_override : default_op_field_doc(field.kind);
-            if (field.required) json_push(required, field.name);
+            const std::string_view field_name(field.name.data(), field.name.size());
+            fields[field_name] = field.doc_override ? field.doc_override : default_op_field_doc(field.kind);
+            if (field.required) json_push(required, field_name);
         }
+        const std::string_view op_name(spec.name.data(), spec.name.size());
         Json example = spec.example();
-        example["op"] = spec.name;
-        json_push(
-            entries,
-            Json{{"op", spec.name}, {"fields", std::move(fields)}, {"required", std::move(required)}, {"example", std::move(example)}});
+        example["op"] = op_name;
+        json_push(entries,
+                  Json{{"op", op_name}, {"fields", std::move(fields)}, {"required", std::move(required)}, {"example", std::move(example)}});
     }
     return entries;
 }
@@ -804,8 +805,8 @@ Json HostApi::configure(const Json &j) {
     });
 }
 
-Result<void> HostApi::with_document(std::string_view token, std::optional<u64> expected, FnRef<Result<void>(engrave::Document &)> fn) {
-    const std::string key(token);
+Result<void> HostApi::with_document(base::StrView token, std::optional<u64> expected, FnRef<Result<void>(engrave::Document &)> fn) {
+    const std::string key(token.data(), token.size());
     try {
         if (auto ok = impl_->check_thread(); !ok) return std::unexpected(std::move(ok.error()));
         auto doc = impl_->get(key, expected);

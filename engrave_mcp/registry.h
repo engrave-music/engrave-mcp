@@ -1,8 +1,8 @@
 #pragma once
 
-#include <array>
-#include <span>
-#include <string_view>
+#include <base/array.h>
+#include <base/span.h>
+#include <base/str_view.h>
 
 #include "schema_defs.h"
 
@@ -27,14 +27,14 @@ enum class HandlerId {
 };
 
 struct ToolSpec {
-    std::string_view name;
+    base::StrView name;
     HandlerId handler;
     std::string description() const;
     const Json &input_schema() const;
 };
 
-std::span<const ToolSpec> registry() noexcept;
-const ToolSpec *find_tool(std::string_view name) noexcept;
+base::Span<const ToolSpec> registry() noexcept;
+const ToolSpec *find_tool(base::StrView name) noexcept;
 Json tools_json();
 
 // Throws on duplicate/missing handlers, mismatched schema table, or Op coverage.
@@ -44,7 +44,7 @@ void validate_registry();
 // unknown tools remain JSON-RPC invalid parameters. structuredContent is the
 // authoritative envelope; the text representation remains bounded by transport.
 using Handler = Json (*)(void *context, const Json &arguments);
-using HandlerTable = std::array<Handler, static_cast<std::size_t>(HandlerId::COUNT)>;
+using HandlerTable = base::Array<Handler, static_cast<base::usize>(HandlerId::COUNT)>;
 
 void validate_handlers(const HandlerTable &);
 

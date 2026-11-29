@@ -22,19 +22,22 @@ struct DecodeContext {
     const ValueCatalogue &catalogue;
 };
 
-Result<engrave::Ref> decode_ref_operand(const Json &input, std::string_view key, Operand kind, const DecodeContext &ctx) {
+Result<engrave::Ref> decode_ref_operand(const Json &input, base::StrView key, Operand kind, const DecodeContext &ctx) {
     // validate_op admits integers only for measure and staff operands, and only positive ones.
     if (input.is_number() && kind == Operand::MEASURE) return engrave::MeasureIndex{input.as<i32>() - 1};
     if (input.is_number() && kind == Operand::STAFF) return engrave::StaffIndex{input.as<i32>() - 1};
     if (kind == Operand::POSITION && detail::is_relative_position(input)) {
         auto position = detail::relative_position(input);
-        if (!position) return std::unexpected(detail::invalid_error(ctx.path + "." + std::string(key) + ": " + position.error().message));
+        if (!position) {
+            return std::unexpected(
+                detail::invalid_error(ctx.path + "." + std::string(key.data(), key.size()) + ": " + position.error().message));
+        }
         return *position;
     }
     auto r = detail::ref(input, true, ctx.index);
     if (!r) {
-        return std::unexpected(
-            detail::invalid_error(ctx.path + "." + std::string(key) + ": " + r.error().message + "; expected an EID or earlier op"));
+        return std::unexpected(detail::invalid_error(ctx.path + "." + std::string(key.data(), key.size()) + ": " + r.error().message +
+                                                     "; expected an EID or earlier op"));
     }
     return r;
 }
@@ -77,21 +80,23 @@ Result<void> decode_field(const Json &j, const OpFieldSpec &spec, FieldT &target
     } else if constexpr (std::same_as<T, engrave::EditAddress>) {
         auto decoded = detail::edit_address(j.get_object().at(spec.name));
         if (!decoded) {
-            return std::unexpected(detail::invalid_error(ctx.path + "." + std::string(spec.name) + ": " + decoded.error().message));
+            return std::unexpected(
+                detail::invalid_error(ctx.path + "." + std::string(spec.name.data(), spec.name.size()) + ": " + decoded.error().message));
         }
         target = std::move(*decoded);
     } else if constexpr (std::same_as<T, engrave::EntryAddress>) {
         auto decoded = detail::edit_address(j.get_object().at(spec.name));
         if (!decoded) {
-            return std::unexpected(detail::invalid_error(ctx.path + "." + std::string(spec.name) + ": " + decoded.error().message));
+            return std::unexpected(
+                detail::invalid_error(ctx.path + "." + std::string(spec.name.data(), spec.name.size()) + ": " + decoded.error().message));
         }
         if (auto *relative = std::get_if<engrave::RelativePosition>(&*decoded)) {
             target = *relative;
         } else if (auto *segment = std::get_if<engrave::SegmentAddress>(&std::get<engrave::Address>(*decoded))) {
             target = *segment;
         } else {
-            return std::unexpected(
-                detail::invalid_error(ctx.path + "." + std::string(spec.name) + ": unsupported address; expected a segment"));
+            return std::unexpected(detail::invalid_error(ctx.path + "." + std::string(spec.name.data(), spec.name.size()) +
+                                                         ": unsupported address; expected a segment"));
         }
     } else if constexpr (std::same_as<T, std::optional<engrave::ScoreSel>>) {
         auto decoded = detail::score(j);
@@ -105,16 +110,16 @@ Result<void> decode_field(const Json &j, const OpFieldSpec &spec, FieldT &target
         const auto &text = j.get_object().at(spec.name).get<std::string>();
         if (spec.kind == OpFieldKind::XML_LONG_TEXT) {
             if (auto ok = detail::validate_xml_text(text); !ok) {
-                return std::unexpected(
-                    detail::invalid_error(ctx.path + "." + std::string(spec.name) + ": invalid XML character; expected XML 1.0 text"));
+                return std::unexpected(detail::invalid_error(ctx.path + "." + std::string(spec.name.data(), spec.name.size()) +
+                                                             ": invalid XML character; expected XML 1.0 text"));
             }
         }
         target = text;
     } else if constexpr (std::same_as<T, engrave::GraceKind>) {
         auto kind = detail::grace_kind(j.get_object().at(spec.name).get<std::string>());
         if (!kind) {
-            return std::unexpected(
-                detail::invalid_error(ctx.path + "." + std::string(spec.name) + ": invalid choice; expected a listed grace kind"));
+            return std::unexpected(detail::invalid_error(ctx.path + "." + std::string(spec.name.data(), spec.name.size()) +
+                                                         ": invalid choice; expected a listed grace kind"));
         }
         target = *kind;
     } else if constexpr (std::same_as<T, bool> || std::same_as<T, std::optional<bool>>) {

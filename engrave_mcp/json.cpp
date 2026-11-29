@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "json.h"
 
+#include <string_view>
+
 #include <glaze/json/read.hpp>
 #include <glaze/json/write.hpp>
 
@@ -8,11 +10,11 @@ namespace music {
 
 namespace {
 
-constexpr std::string_view replacement = "\xEF\xBF\xBD";
+constexpr base::StrView replacement = "\xEF\xBF\xBD";
 
 // Returns the length of a valid UTF-8 sequence starting at i, or the number of
 // bytes to consume for one replacement (the lead plus its valid continuations).
-std::size_t utf8_step(std::string_view text, std::size_t i, bool &valid) noexcept {
+std::size_t utf8_step(base::StrView text, std::size_t i, bool &valid) noexcept {
     const auto byte = static_cast<unsigned char>(text[i]);
     if (byte < 0x80) {
         valid = true;
@@ -63,7 +65,7 @@ std::size_t utf8_step(std::string_view text, std::size_t i, bool &valid) noexcep
 
 } // namespace
 
-bool valid_utf8(std::string_view text) noexcept {
+bool valid_utf8(base::StrView text) noexcept {
     for (std::size_t i = 0; i < text.size();) {
         bool valid = false;
         const auto length = utf8_step(text, i, valid);
@@ -73,16 +75,16 @@ bool valid_utf8(std::string_view text) noexcept {
     return true;
 }
 
-std::string replace_invalid_utf8(std::string_view text) {
+std::string replace_invalid_utf8(base::StrView text) {
     std::string out;
     out.reserve(text.size());
     for (std::size_t i = 0; i < text.size();) {
         bool valid = false;
         const auto length = utf8_step(text, i, valid);
         if (valid) {
-            out.append(text.substr(i, length));
+            out.append(text.data() + i, length);
         } else {
-            out.append(replacement);
+            out.append(replacement.data(), replacement.size());
         }
         i += length;
     }
@@ -96,7 +98,7 @@ struct ReadOpts : glz::opts {
     bool validate_trailing_whitespace = true;
 };
 
-inline std::string_view without_bom(std::string_view text) noexcept {
+inline base::StrView without_bom(base::StrView text) noexcept {
     if (text.size() >= 3 && static_cast<unsigned char>(text[0]) == 0xEF && static_cast<unsigned char>(text[1]) == 0xBB &&
         static_cast<unsigned char>(text[2]) == 0xBF) {
         text.remove_prefix(3);
@@ -175,11 +177,12 @@ std::string dump_json_unchecked(const Json &value, int indent) {
 } // namespace
 
 template <>
-std::optional<Json> parse_json<Json>(std::string_view text) {
+std::optional<Json> parse_json<Json>(base::StrView text) {
     text = without_bom(text);
+    const std::string_view view(text.data(), text.size());
     Json value{};
     glz::context context{};
-    if (glz::read<ReadOpts{}>(value, text, context)) return std::nullopt;
+    if (glz::read<ReadOpts{}>(value, view, context)) return std::nullopt;
     return std::optional<Json>(std::move(value));
 }
 
