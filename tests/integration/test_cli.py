@@ -13,19 +13,12 @@ from pathlib import Path
 
 from engrave_mcp_testing.paths import REPO_ROOT
 from engrave_mcp_testing.version import read_host_version
-from engrave_testing.paths import pixi_env
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 
 def server_env() -> dict[str, str]:
-    env = dict(os.environ)
-    prefix = pixi_env(REPO_ROOT)
-    if os.name == "nt":
-        env["PATH"] = str(prefix / "Library/bin") + os.pathsep + env.get("PATH", "")
-    elif (prefix / "lib").is_dir():
-        env["LD_LIBRARY_PATH"] = str(prefix / "lib") + os.pathsep + env.get("LD_LIBRARY_PATH", "")
-    return env
+    return dict(os.environ)
 
 
 def run_cli(binary: Path, args: list[str], env: dict[str, str]) -> subprocess.CompletedProcess[str]:

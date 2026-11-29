@@ -23,7 +23,6 @@ from engrave_testing.mscx import (
     compare_mscz_xml,
     parse_mscx,
 )
-from engrave_testing.paths import pixi_env
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
@@ -458,9 +457,6 @@ async def run_suite(
     output_dir = output_dir.resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ)
-    native_lib = pixi_env(REPO_ROOT) / "Library/bin"
-    if os.name == "nt" and native_lib.exists():
-        env["PATH"] = str(native_lib) + os.pathsep + env.get("PATH", "")
 
     params = StdioServerParameters(
         command=str(binary.resolve()),

@@ -1,8 +1,7 @@
 """Assemble a relocatable Linux package around a trusted native ELF build.
 
-Only the dynamic loader dependencies visible through ldd are bundled. Libraries
-opened later with dlopen are out of scope, and validation is limited to the host
-that assembled the package rather than every Linux distribution.
+All third-party C/C++ libraries are statically linked; only host-provided
+glibc / dynamic loader / VDSO entries may appear in ldd output.
 """
 
 import argparse
@@ -19,7 +18,6 @@ from pathlib import Path
 
 from _package_common import (
     collect_package_notices,
-    collect_pixi_runtime_notices,
     resolve_engine_root,
     stage_engine_assets,
     stage_package_notices,
@@ -65,20 +63,13 @@ def find_strip():
     return tool
 
 
-def same_file(first, second):
-    try:
-        return os.path.samefile(first, second)
-    except OSError:
-        return False
-
-
 def is_host_runtime(soname):
     return any(pattern.match(soname) for pattern in HOST_RUNTIME)
 
 
 def parse_ldd(text, source):
     if "not a dynamic executable" in text or "statically linked" in text:
-        raise RuntimeError(f"{source} is not a dynamically linked ELF; no ldd closure can be packaged")
+        raise RuntimeError(f"{source} is not a dynamically linked ELF; expected host glibc dynamic linkage")
     entries = []
     for line in text.splitlines():
         line = line.strip()
@@ -115,25 +106,10 @@ def ldd_entries(ldd, target, environment=None):
     return parse_ldd(result.stdout, target)
 
 
-def classify_dependencies(entries):
-    bundled = {}
+def validate_host_only_dependencies(entries, source):
     for soname, path in entries:
-        if is_host_runtime(soname):
-            continue
-        if path is None:
-            raise RuntimeError(f"Dependency {soname} has no resolved path")
-        try:
-            resolved = Path(path).resolve(strict=True)
-        except FileNotFoundError as error:
-            raise RuntimeError(f"Dependency {soname} resolved to a missing file: {path}") from error
-        if not resolved.is_file():
-            raise RuntimeError(f"Dependency {soname} does not resolve to a regular file: {resolved}")
-        if not resolved.is_relative_to(NATIVE_ENV.resolve()):
-            raise RuntimeError(f"Non-glibc dependency is outside the locked native environment: {resolved}")
-        if soname in bundled and not same_file(bundled[soname], resolved):
-            raise RuntimeError(f"Two different files resolve to SONAME {soname}: {bundled[soname]} and {resolved}")
-        bundled.setdefault(soname, Path(path))
-    return bundled
+        if not is_host_runtime(soname):
+            raise RuntimeError(f"Unexpected non-glibc dependency from {source}: {soname} ({path})")
 
 
 def copy_checked(source, destination):
@@ -146,53 +122,11 @@ def copy_checked(source, destination):
     shutil.copy2(source, destination)
 
 
-def set_rpath(patchelf, target, value, output):
-    target = target.resolve(strict=True)
-    output = output.resolve()
-    if not target.is_relative_to(output):
-        raise RuntimeError(f"Refusing to modify a source file outside the package: {target}")
-    target.chmod(target.stat().st_mode | stat.S_IWUSR)
-    result = subprocess.run(
-        [patchelf, "--set-rpath", value, str(target)],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
-    if result.returncode:
-        raise RuntimeError(f"patchelf failed for {target}: {result.stderr.strip()}")
-    check = subprocess.run(
-        [patchelf, "--print-rpath", str(target)],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
-    if check.returncode or check.stdout.strip() != value:
-        raise RuntimeError(f"patchelf did not set rpath {value!r} on {target}")
-
-
-def validate_package(output, ldd, bundled):
+def validate_package(output, ldd):
     root = output.resolve()
     executable = root / "engrave-mcp"
     entries = ldd_entries(ldd, executable, CLEAN_LDD_ENV)
-    resolved = {}
-    for soname, path in entries:
-        if is_host_runtime(soname):
-            continue
-        if path is None:
-            raise RuntimeError(f"Packaged dependency {soname} has no resolved path")
-        dependency = Path(path).resolve(strict=True)
-        if not dependency.is_relative_to(root):
-            raise RuntimeError(f"Non-glibc dependency {soname} resolved outside the package: {dependency}")
-        resolved[soname] = str(dependency.relative_to(root))
-    if set(resolved) != set(bundled):
-        missing = sorted(set(bundled) - set(resolved))
-        unexpected = sorted(set(resolved) - set(bundled))
-        raise RuntimeError(
-            f"Packaged dependency closure differs from the source closure; missing={missing}, unexpected={unexpected}"
-        )
-    return resolved
+    validate_host_only_dependencies(entries, executable)
 
 
 def glibc_metadata(ldd, entries):
@@ -283,15 +217,12 @@ def main():
         raise RuntimeError("patchelf is required")
     strip = None if args.no_strip else find_strip()
 
-    # ldd runs the loader in trace mode, so this is the resolved transitive
-    # closure of the original trusted binary, not just its direct DT_NEEDED list.
     interpreter = subprocess.check_output([patchelf, "--print-interpreter", str(binary)], text=True).strip()
     if interpreter != "/lib64/ld-linux-x86-64.so.2":
         raise RuntimeError(f"Unexpected executable interpreter: {interpreter}")
     entries = ldd_entries(ldd, binary, CLEAN_LDD_ENV)
-    bundled = classify_dependencies(entries)
+    validate_host_only_dependencies(entries, binary)
     glibc = glibc_metadata(ldd, entries)
-    notices.extend(collect_pixi_runtime_notices(ROOT, NATIVE_ENV, list(bundled.values())))
 
     output.mkdir(parents=True, exist_ok=True)
     if any(output.iterdir()):
@@ -303,19 +234,12 @@ def main():
     if strip is not None:
         executable.chmod(executable.stat().st_mode | stat.S_IWUSR)
         subprocess.run([strip, "--strip-all", str(executable)], check=True)
-    (output / "lib").mkdir()
-    for soname in sorted(bundled):
-        copy_checked(bundled[soname], output / "lib" / soname)
-
-    set_rpath(patchelf, executable, "$ORIGIN/lib", output)
-    for soname in sorted(bundled):
-        set_rpath(patchelf, output / "lib" / soname, "$ORIGIN", output)
 
     stage_engine_assets(engine_root, output / "assets")
     stage_soundfont(args.soundfont, output / "soundfonts")
     stage_package_notices(output / "licenses", notices)
 
-    packaged = validate_package(output, ldd, bundled)
+    validate_package(output, ldd)
     files = {
         path.relative_to(output).as_posix(): {
             "bytes": path.stat().st_size,
@@ -331,27 +255,22 @@ def main():
         "unstripped_executable_sha256": unstripped_executable_sha256,
         "glibc_baseline": glibc,
         "interpreter": interpreter,
-        "build_path_strings": [
-            path.relative_to(output).as_posix()
-            for path in [output / "engrave-mcp", *sorted((output / "lib").iterdir())]
-            if str(ROOT).encode() in path.read_bytes()
-        ],
+        "build_path_strings": (["engrave-mcp"] if str(ROOT).encode() in executable.read_bytes() else []),
         "validation": {
             "scope": "local packaging host only",
             "runtime_smoke_test": "not run by this packaging script",
             "ldd": {
                 "environment": CLEAN_LDD_ENV,
-                "non_glibc_dependencies": packaged,
+                "non_glibc_dependencies": {},
             },
         },
         "limitations": [
             "glibc, the dynamic loader, and the kernel VDSO are host-provided and not bundled.",
-            "Only libraries reported by ldd are bundled; dlopen plugins and non-library data or configuration are not enumerated.",
             "Compatibility with other distributions, glibc versions, or architectures is not claimed.",
             "Linux assets are found beside /proc/self/exe, with argv[0] as a fallback when procfs is unavailable.",
             "This script does not run the packaged server or verify MCP, rendering, or audio behavior.",
         ],
-        "note": "Relocatable Linux package with third-party licenses and filtered runtime provenance.",
+        "note": "Relocatable Linux package with third-party licenses.",
     }
     (output / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     print(json.dumps({"output": str(output), "files": len(files), "bytes": total_bytes}))

@@ -7,8 +7,10 @@ Third-party C/C++ modules and `xclang` are resolved via Bzlmod from
 `https://raw.githubusercontent.com/engrave-music/bazel-registry/main` ahead of
 the Bazel Central Registry (`https://bcr.bazel.build/`), configured in
 `bazel/engrave_mcp.bazelrc` and `vendor/engrave/bazel/engrave.bazelrc`.
-**Pixi** provides `bazelisk`, Python/lint tools, and the pinned `cairo`,
-`freetype`, and `zlib` native libraries. The engine build lives in
+**Pixi** provides `bazelisk`, Python/lint tools, and test font fixtures
+(`font-ttf-ubuntu`). All third-party C/C++ libraries (`cairo`, `freetype`,
+`zlib`, `libpng`, `pixman`, `fluidsynth`, `stb_vorbis`, `base`, etc.) are built
+statically via Bzlmod. The engine build lives in
 `vendor/engrave` (`MODULE.bazel`, `BUILD.bazel`) and is consumed by the host's
 `MODULE.bazel` via `local_path_override`.
 
@@ -24,8 +26,6 @@ Windows:
 Linux (validated on Ubuntu 24.04.5 x86_64):
 
 - Git and Pixi (`bazel` / `bazelisk` via Pixi).
-- Cairo, FreeType, and zlib come from the Pixi environment (`@pixi_deps//:cairo`,
-  `@pixi_deps//:freetype`, and `@pixi_deps//:zlib` in `vendor/engrave/bazel/deps.bzl`).
 - WSL is not supported.
 
 JSON: the host uses **glaze 9.1** (`@glaze` in `MODULE.bazel`) for its JSON
@@ -48,11 +48,11 @@ pixi run python scripts/prepare.py
 - `scripts/prepare.py` verifies a clean, pinned `vendor/engrave` checkout
   (refusing a modified engine) and stages its asset manifest from committed Git
   blobs into `.runtime/assets`.
-- `scripts/check_build_inputs.py` verifies `.bazelversion`, matching `xclang`
-  pins, `xclang.windows_sdk(accept_license = True)`, the
-  `engrave-music/bazel-registry` / `x86_64-pc-windows-msvc` `.bazelrc` settings,
-  and `pixi.lock` native package parity (`cairo`, `freetype`, `libfreetype`,
-  `libfreetype6`, `zlib`, `libzlib`) between the host and `vendor/engrave`.
+- `scripts/check_build_inputs.py` verifies `.bazelversion`, shared `MODULE.bazel`
+  dependency pins (including `xclang`), `xclang.windows_sdk(accept_license = True)`,
+  and the `engrave-music/bazel-registry` / `x86_64-pc-windows-msvc` /
+  `--@harfbuzz//:freetype=@freetype` `.bazelrc` settings between the host and
+  `vendor/engrave`.
 
 ## Development Builds
 
@@ -197,12 +197,11 @@ bash scripts/build-native.sh 8
 
 ### Running the Development Binary
 
-On Windows, development builds load `cairo.dll`, `freetype.dll`, and `zlib.dll`
-from the Pixi environment, which must be on `PATH` (on Linux, `@pixi_deps`
-embeds the Pixi `lib/` RPATH directly):
+All third-party C/C++ libraries are statically linked, so development builds run
+directly without adding Pixi native library directories to `PATH` or
+`LD_LIBRARY_PATH`:
 
 ```powershell
-$env:PATH = "$PWD\.pixi\envs\default\Library\bin;$env:PATH"
 build/release/engrave-mcp.exe --resources .runtime/assets `
   --soundfont .runtime/soundfonts/FluidR3Mono_GM.sf3
 ```
@@ -244,10 +243,10 @@ pixi run --locked python scripts/package_linux.py \
 `package_linux.py` strips the copied ELF executable by default (pass `--no-strip`
 to keep symbols); `package_windows.py` leaves the MSVC-ABI executable untouched
 because release debug symbols live externally in PDB files (it accepts
-`--no-strip` for compatibility). Both packagers leave the staged
-`build/<profile>` binary untouched, record `unstripped_executable_sha256` in
-`manifest.json`, bundle runtime DLL/ELF dependencies and notices, and stage
-assets directly from `vendor/engrave`. The Windows packager intentionally omits
+`--no-strip` for compatibility). Both packagers leave the staged `build/<profile>` binary untouched, record
+`unstripped_executable_sha256` in `manifest.json`, verify that no non-system or
+non-glibc shared libraries are linked, collect third-party notices for all
+statically linked dependencies, and stage assets directly from `vendor/engrave`. The Windows packager intentionally omits
 Microsoft Visual C++
 runtime DLLs (`vcruntime*.dll`, `msvcp*.dll`, etc.); Windows users rely on the
 system [Microsoft Visual C++ Redistributable (x64)](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist).

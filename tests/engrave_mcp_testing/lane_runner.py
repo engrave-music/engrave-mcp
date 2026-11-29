@@ -14,8 +14,6 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from pathlib import Path
 
-from engrave_testing.paths import pixi_env
-
 from engrave_mcp_testing.paths import REPO_ROOT
 
 BUILD_PROFILES = ("release", "dist", "debug", "releasedbg", "asan", "tsan")
@@ -1003,14 +1001,6 @@ def main() -> None:
     base_env["MUSESCORE_ENGINE_SOURCE"] = str(engine_source)
     base_env["ENGRAVING_TESTS_DATA_ROOT"] = str(engine_source / "src/engraving/tests")
     base_env["PYTHONDONTWRITEBYTECODE"] = "1"
-
-    native_env = pixi_env(repo_root)
-    for extra in (native_env / "Library/bin", native_env / "bin"):
-        if extra.is_dir():
-            base_env["PATH"] = str(extra.resolve()) + os.pathsep + base_env.get("PATH", "")
-    for lib in (native_env / "Library/lib", native_env / "lib"):
-        if lib.is_dir():
-            base_env["LD_LIBRARY_PATH"] = str(lib.resolve()) + os.pathsep + base_env.get("LD_LIBRARY_PATH", "")
 
     failed_count = 0
     pending_count = 0

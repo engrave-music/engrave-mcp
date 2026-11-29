@@ -8,7 +8,6 @@ import sys
 from pathlib import Path
 
 from engrave_mcp_testing.paths import REPO_ROOT
-from engrave_testing.paths import pixi_env
 
 
 def main():
@@ -36,11 +35,6 @@ def main():
         raise RuntimeError("registry description to mutate is missing or ambiguous")
     changed_source = original.replace(old, replacement, 1)
     environment = dict(os.environ)
-    prefix = pixi_env(REPO_ROOT)
-    if os.name == "nt":
-        environment["PATH"] = str(prefix / "Library/bin") + os.pathsep + environment.get("PATH", "")
-    elif (prefix / "lib").is_dir():
-        environment["LD_LIBRARY_PATH"] = str(prefix / "lib") + os.pathsep + environment.get("LD_LIBRARY_PATH", "")
 
     def run(name, command, expected=0, **kwargs):
         result = subprocess.run(

@@ -9,7 +9,7 @@ other than the submodule, selects the standalone fork build while sharing this
 checkout's Bazel repository and action caches unless overridden.
 
 Unless --pixi-manifest is given, the gate uses this project's Pixi environment
-(pixi.lock), the cairo and zlib builds the goldens were made with.
+(pixi.lock) for test tools and font fixtures.
 """
 
 import argparse

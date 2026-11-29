@@ -2,7 +2,6 @@
 
 import hashlib
 import json
-import os
 import shutil
 import subprocess
 import sys
@@ -27,42 +26,31 @@ REQUIRED_HOST_NOTICES = (
     "deps/amc/LICENSE",
     "deps/asio/COPYING",
     "deps/asio/LICENSE_1_0.txt",
+    "deps/base/LICENSE",
+    "deps/cairo/COPYING",
+    "deps/cairo/COPYING-LGPL-2.1",
+    "deps/cairo/COPYING-MPL-1.1",
     "deps/dyn/LICENSE",
+    "deps/fluidsynth/LICENSE",
     "deps/glaze/LICENSE",
     "deps/gtl/LICENSE",
     "deps/gtl/NOTICE",
     "deps/harfbuzz/COPYING",
     "deps/harfbuzz/hb-ucd-COPYING",
     "deps/harfbuzz/ms-use-COPYING",
+    "deps/libpng/LICENSE",
+    "deps/pixman/COPYING",
     "deps/pugixml/LICENSE.md",
+    "deps/stb_vorbis/LICENSE",
     "deps/unordered_dense/LICENSE",
     "deps/utfcpp/LICENSE",
+    "deps/zlib/LICENSE",
+    "engine/kors_logger-LICENSE",
     "engine/mnxdom-LICENSE",
     "freetype/FTL.TXT",
 )
 
-REQUIRED_RUNTIME_LICENSE_PACKAGES = (
-    "cairo",
-    "fontconfig",
-    "libexpat",
-    "libiconv",
-    "libintl",
-    "libpng",
-    "libxcb",
-    "libzlib",
-    "pixman",
-    "xorg-libx11",
-    "xorg-libxau",
-    "xorg-libxdmcp",
-)
-
-ENGINE_THIRDPARTY_NOTICES = (
-    ("muse/framework/audio/thirdparty/fluidsynth/fluidsynth-2.3.3/LICENSE", "thirdparty-fluidsynth-LICENSE"),
-    ("src/engraving/thirdparty/dtl/COPYING", "thirdparty-dtl-COPYING"),
-    ("src/importexport/midi/thirdparty/beatroot/COPYING", "thirdparty-beatroot-COPYING"),
-    ("muse/framework/global/thirdparty/kors_logger/LICENSE", "thirdparty-kors_logger-LICENSE"),
-    ("src/engraving/thirdparty/intervaltree/LICENSE", "thirdparty-intervaltree-LICENSE"),
-)
+ENGINE_THIRDPARTY_NOTICES = (("src/importexport/midi/thirdparty/beatroot/COPYING", "thirdparty-beatroot-COPYING"),)
 
 
 def staged_font_dirs(engine_root: Path) -> tuple[str, ...]:
@@ -97,29 +85,18 @@ def _validate_destinations(notices: list[Notice]) -> None:
         seen.add(key)
 
 
-def _checked_in_runtime_licenses(root: Path, package: str) -> list[Path]:
-    directory = root / "licenses/runtime" / package
-    files = [path for path in sorted(directory.rglob("*")) if path.is_file()] if directory.is_dir() else []
-    if not files:
-        raise RuntimeError(f"Missing checked-in runtime license files for {package} under {directory}")
-    return files
-
-
 def collect_package_notices(root: Path, engine_root: Path) -> list[Notice]:
     """Return (category, source, path relative to the package's license directory)."""
     host_notices = root / "licenses"
     _require_notice(root / "LICENSE")
     for relative in REQUIRED_HOST_NOTICES:
         _require_notice(host_notices / relative)
-    for package in REQUIRED_RUNTIME_LICENSE_PACKAGES:
-        _checked_in_runtime_licenses(root, package)
 
-    runtime_dir = host_notices / "runtime"
     notices = [("host", root / "LICENSE", "LICENSE")]
     notices.extend(
         ("host", path, path.relative_to(host_notices).as_posix())
         for path in sorted(host_notices.rglob("*"))
-        if path.is_file() and not path.is_relative_to(runtime_dir)
+        if path.is_file()
     )
 
     engine_license = engine_root / "LICENSE.txt"
@@ -154,55 +131,6 @@ def collect_package_notices(root: Path, engine_root: Path) -> list[Notice]:
         if not found and font != "mscore":
             raise RuntimeError(f"Missing notice for staged font: {directory}")
         notices.extend(("font", path, f"font-{font}-{path.name}") for path in found)
-
-    _validate_destinations(notices)
-    return notices
-
-
-def _environment_paths(environment: Path, path: Path) -> tuple[str, ...]:
-    # Conda may record either the loader's symlink or the versioned file it points to.
-    candidates = ((path.absolute(), environment.absolute()), (path.resolve(), environment.resolve()))
-    return tuple(
-        dict.fromkeys(
-            os.path.normcase(p.relative_to(root).as_posix()) for p, root in candidates if p.is_relative_to(root)
-        )
-    )
-
-
-def collect_pixi_runtime_notices(root: Path, environment: Path, bundled_paths: list[Path]) -> list[Notice]:
-    """Read conda-meta provenance and checked-in licenses for bundled Pixi libraries."""
-    installed_paths = {path: keys for path in bundled_paths if (keys := _environment_paths(environment, path))}
-    if not installed_paths:
-        return []
-
-    wanted = {key for keys in installed_paths.values() for key in keys}
-    owners = {}
-    metadata = {}
-    for source in sorted((environment / "conda-meta").glob("*.json")):
-        record = json.loads(source.read_text(encoding="utf-8"))
-        for entry in record.get("files", ()):
-            key = os.path.normcase(Path(entry).as_posix())
-            if key in wanted:
-                owners[key] = source
-                metadata[source] = record
-
-    matched = set()
-    for path, keys in installed_paths.items():
-        owner = next((owners[key] for key in keys if key in owners), None)
-        if owner is None:
-            raise RuntimeError(f"No Pixi package owns bundled library: {path}")
-        matched.add(owner)
-
-    notices = []
-    for source in sorted(matched):
-        record = metadata[source]
-        package = record["name"]
-        notices.append(("pixi", source, f"conda-meta/{source.name}"))
-        if package in {"freetype", "libfreetype", "libfreetype6"}:
-            continue
-        directory = root / "licenses/runtime" / package
-        for path in _checked_in_runtime_licenses(root, package):
-            notices.append(("pixi", path, f"runtime/{package}/{path.relative_to(directory).as_posix()}"))
 
     _validate_destinations(notices)
     return notices

@@ -6,9 +6,7 @@ platforms = ["win-64", "linux-64"]
 
 [dependencies]
 python = "3.13.*"
-zlib = "*"
-cairo = "*"
-freetype = "*"
+font-ttf-ubuntu = { version = "==0.83", build = "h77eed37_3" }
 clang-tools = "==23.1.4"
 ruff = "==0.17.3"
 prettier = "==3.9.10"

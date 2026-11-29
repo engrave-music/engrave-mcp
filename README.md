@@ -91,10 +91,10 @@ $env:ENGRAVE_MCP_SOUNDFONT = "$PWD/.runtime/soundfonts/FluidR3Mono_GM.sf3"
 pixi run python tests/integration/test_mcp_smoke.py
 ```
 
-To run the development binary manually (via `pixi run` so Pixi's native DLLs are on `PATH`), pass resources explicitly; `--soundfont` is optional:
+To run the development binary manually, pass resources explicitly; `--soundfont` is optional:
 
 ```powershell
-pixi run build/release/engrave-mcp.exe --resources .runtime/assets `
+build/release/engrave-mcp.exe --resources .runtime/assets `
   --soundfont .runtime/soundfonts/FluidR3Mono_GM.sf3
 ```
 

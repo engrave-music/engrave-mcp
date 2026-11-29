@@ -508,7 +508,6 @@ def main(argv: list[str] | None = None) -> int:
         f"--repository_cache={repo_cache}",
         "--repo_contents_cache=",
         f"--disk_cache={disk_cache}",
-        f"--repo_env=ENGRAVE_PIXI_PREFIX={pixi_prefix}",
         f"--repo_env=ENGRAVE_GIT_REVISION={rev}",
     ]
     if args.profile == "dist":
@@ -581,9 +580,6 @@ def main(argv: list[str] | None = None) -> int:
 
     if "registry_check" in requested_targets:
         ext = ".exe" if os.name == "nt" else ""
-        check_env = dict(env)
-        if os.name != "nt" and (pixi_prefix / "lib").is_dir():
-            check_env["LD_LIBRARY_PATH"] = str(pixi_prefix / "lib") + os.pathsep + check_env.get("LD_LIBRARY_PATH", "")
         return subprocess.call(
             [
                 py_exe,
@@ -594,7 +590,7 @@ def main(argv: list[str] | None = None) -> int:
                 str(out_dir / f"registry_test{ext}"),
             ],
             cwd=root,
-            env=check_env,
+            env=env,
         )
     return 0
 

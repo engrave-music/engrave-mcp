@@ -1,4 +1,4 @@
-"""Assemble the Windows dependency closure without requiring a MuseScore install."""
+"""Assemble the relocatable Windows package around a statically linked executable."""
 
 import argparse
 import hashlib
@@ -10,14 +10,12 @@ from pathlib import Path
 
 from _package_common import (
     collect_package_notices,
-    collect_pixi_runtime_notices,
     resolve_engine_root,
     stage_engine_assets,
     stage_package_notices,
     stage_soundfont,
     validate_soundfont,
 )
-from engrave_testing.paths import pixi_env
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -76,12 +74,14 @@ def is_msvc_runtime_dll(name: str) -> bool:
     return name.lower().startswith(WINDOWS_MSVC_RUNTIME_PREFIXES)
 
 
-def build_windows_dll_map(library_bin: Path) -> dict[str, Path]:
-    return {
-        path.name.lower(): path
-        for path in library_bin.glob("*.dll")
-        if path.is_file() and not is_msvc_runtime_dll(path.name)
-    }
+def validate_windows_imports(binary: Path, system_dir: Path | None = None) -> None:
+    system = system_dir or (Path(os.environ["SystemRoot"]) / "System32")
+    for name in _pe_imported_dlls(binary):
+        key = name.lower()
+        if key.startswith(("api-ms-", "ext-ms-")) or is_msvc_runtime_dll(key):
+            continue
+        if not (system / name).is_file():
+            raise RuntimeError(f"Unexpected non-system DLL dependency: {name} from {binary.name}")
 
 
 def main():
@@ -127,45 +127,15 @@ def main():
     if not source_binary.is_file():
         raise RuntimeError(f"Missing Windows executable: {source_binary}")
     output.mkdir(parents=True, exist_ok=True)
-    environment = pixi_env(ROOT)
-    available = build_windows_dll_map(environment / "Library/bin")
-    queue = []
-    bundled = {}
-
-    def copy_binary(source, destination):
-        shutil.copy2(source, destination)
-        queue.append(destination)
 
     executable = output / "engrave-mcp.exe"
-    copy_binary(source_binary, executable)
+    shutil.copy2(source_binary, executable)
     unstripped_executable_sha256 = hashlib.sha256(executable.read_bytes()).hexdigest()
-    system = Path(os.environ["SystemRoot"]) / "System32"
-    while queue:
-        binary = queue.pop()
-        for name in _pe_imported_dlls(binary):
-            key = name.lower()
-            if key.startswith(("api-ms-", "ext-ms-")) or is_msvc_runtime_dll(key):
-                continue
-            if key in available:
-                destination = output / available[key].name
-                if not destination.exists():
-                    copy_binary(available[key], destination)
-                    bundled[destination.name] = available[key]
-            elif not (system / name).exists():
-                raise RuntimeError(f"Unresolved dependency: {name} from {binary.name}")
-    env_resolved = environment.resolve()
-    notices.extend(collect_pixi_runtime_notices(ROOT, environment, list(bundled.values())))
+    validate_windows_imports(executable)
+
     stage_engine_assets(engine_root, output / "assets")
     stage_soundfont(args.soundfont, output / "soundfonts")
     stage_package_notices(output / "licenses", notices)
-
-    def relative_origin(path: Path) -> str:
-        if path.is_relative_to(environment):
-            return path.relative_to(environment).as_posix()
-        resolved = path.resolve()
-        if resolved.is_relative_to(env_resolved):
-            return resolved.relative_to(env_resolved).as_posix()
-        return path.name
 
     manifest = {
         p.relative_to(output).as_posix(): {
@@ -181,14 +151,7 @@ def main():
                 "files": manifest,
                 "total_bytes": sum(p["bytes"] for p in manifest.values()),
                 "unstripped_executable_sha256": unstripped_executable_sha256,
-                "dll_origins": {
-                    name: {
-                        "path": relative_origin(path),
-                        "provider": "Pixi",
-                    }
-                    for name, path in sorted(bundled.items())
-                },
-                "note": "Relocatable Windows package with third-party licenses and filtered runtime provenance. Requires the system Microsoft Visual C++ Redistributable (x64).",
+                "note": "Relocatable Windows package with third-party licenses. Requires the system Microsoft Visual C++ Redistributable (x64).",
             },
             indent=2,
         ),

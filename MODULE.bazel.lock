@@ -191,7 +191,6 @@
     "https://bcr.bazel.build/modules/upb/0.0.0-20220923-a547704/MODULE.bazel": "7298990c00040a0e2f121f6c32544bab27d4452f80d9ce51349b1a28f3005c43",
     "https://bcr.bazel.build/modules/zlib/1.2.11/MODULE.bazel": "07b389abc85fdbca459b69e2ec656ae5622873af3f845e1c9d80fe179f3effa0",
     "https://bcr.bazel.build/modules/zlib/1.3.1.bcr.5/MODULE.bazel": "eec517b5bbe5492629466e11dae908d043364302283de25581e3eb944326c4ca",
-    "https://bcr.bazel.build/modules/zlib/1.3.1.bcr.5/source.json": "22bc55c47af97246cfc093d0acf683a7869377de362b5d1c552c2c2e16b7a806",
     "https://bcr.bazel.build/modules/zlib/1.3.1/MODULE.bazel": "751c9940dcfe869f5f7274e1295422a34623555916eb98c174c1e945594bf198",
     "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/bazel_registry.json": "c8629eef5c67a70971adcbe811015c0b227084bf28fc5c8bc5562e8eb8d52fa4",
     "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/abseil-cpp/20210324.2/MODULE.bazel": "not found",
@@ -216,6 +215,8 @@
     "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/apple_support/2.9.1/MODULE.bazel": "not found",
     "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/asio/1.36.0.bcr.1/MODULE.bazel": "7e373b22e4033c5858e1c2ef0db977038b4cfaa1f48b4b89729ab19aa3740715",
     "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/asio/1.36.0.bcr.1/source.json": "93d40e5506b849f237250bed7056084fac68ba90c63f12b6f1c37b1b98cc8448",
+    "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/base/0.1.0/MODULE.bazel": "b6499fdc41bce7547ac6a01c966bfa11689c881923dd6101ff7bfffd15ca0146",
+    "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/base/0.1.0/source.json": "790b8092b24e1f739b6182bee691cf8df3228bfb51d5132f3040cb721a829cfd",
     "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/bazel_features/1.1.1/MODULE.bazel": "not found",
     "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/bazel_features/1.10.0/MODULE.bazel": "not found",
     "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/bazel_features/1.11.0/MODULE.bazel": "not found",
@@ -250,8 +251,14 @@
     "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/bazel_skylib/1.8.2/MODULE.bazel": "not found",
     "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/bazel_skylib/1.9.0/MODULE.bazel": "not found",
     "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/buildozer/8.5.1/MODULE.bazel": "not found",
+    "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/cairo/1.18.6/MODULE.bazel": "7f59fa7f6adee97e672c7de39818a2c97530a01f9705e18ca0a14761b6c0bbd5",
+    "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/cairo/1.18.6/source.json": "40e8ac58c62cc6778fced39a497dbf94bcde3a30c8dddd2d97a4195b04207f0e",
     "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/dyn/0.1.1/MODULE.bazel": "13d66eab61080a9989b597581d01226721c025f740cd2298b35bc731b2c9fa04",
     "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/dyn/0.1.1/source.json": "edadc81729be2e190f2b1e5da08a4f2965d2f51cd8fad704f3664e721cbfe183",
+    "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/fluidsynth/2.3.3.engrave.1/MODULE.bazel": "0426641dca663ff82e974589dc0e06902322419ee59efe22d93ccc6e6885150e",
+    "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/fluidsynth/2.3.3.engrave.1/source.json": "e4756e419a68751971f147d8b6b1a38c074ff50b1b20eee407cf7323cee0e6d4",
+    "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/freetype/2.14.3/MODULE.bazel": "43d869de1a93859658f1af73c7e80e28a0a932a2d8b758b84214b44d2b0f2d5f",
+    "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/freetype/2.14.3/source.json": "28f94f15a4fd71fb103d0465eb43166524f83e3c6b16c392bd192e688b56e8bc",
     "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/glaze/9.1.0/MODULE.bazel": "47016651a5fa19fbf3b3828ccf116bd2dcbdbfc4e26356bfa9f9eaa1ffdd0889",
     "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/glaze/9.1.0/source.json": "a096f6de2c379503751a6f86bdd4f7e38301de24b6ef2aab5ad9cf5cc32c8736",
     "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/google_benchmark/1.8.2/MODULE.bazel": "not found",
@@ -277,7 +284,11 @@
     "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/libopusenc/0.2.1/MODULE.bazel": "b2e78e01b2b10191eb45cbe501706ed613695d3828ed70d55d7904dfb26bb2c5",
     "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/libopusenc/0.2.1/source.json": "72f9c817d8bf4a759d69d9fb872d91e9265d35daed3b29586dce93b464501593",
     "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/libpfm/4.11.0/MODULE.bazel": "not found",
+    "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/libpng/1.6.59/MODULE.bazel": "217b68cdbda18c2efeac59fda3a0c05f375c02adc5a52b7c5c0fe3891ce5d795",
+    "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/libpng/1.6.59/source.json": "1b438a8906818c644d279ba6f741740d5910f4d640e47e3f44315d395f82675d",
     "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/nlohmann_json/3.6.1/MODULE.bazel": "not found",
+    "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/pixman/0.46.4/MODULE.bazel": "3cc35d0c3e6b0bad942a7c2f75d76a7dc27bd8cc160cd9ed7a0b000250147222",
+    "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/pixman/0.46.4/source.json": "79d1e7c2c66547dc37d394f91481b951d8c06bc62aa3dc1e9f20a02f49dbed51",
     "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/platforms/0.0.10/MODULE.bazel": "not found",
     "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/platforms/0.0.11/MODULE.bazel": "not found",
     "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/platforms/0.0.4/MODULE.bazel": "not found",
@@ -376,6 +387,8 @@
     "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/stardoc/0.5.3/MODULE.bazel": "not found",
     "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/stardoc/0.7.0/MODULE.bazel": "not found",
     "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/stardoc/0.7.2/MODULE.bazel": "not found",
+    "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/stb_vorbis/1.22/MODULE.bazel": "746271403542f7fe3b2122822154ef7865506588ec59c4bf349522ca99c25236",
+    "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/stb_vorbis/1.22/source.json": "a8cbc12bcfcf141453946780c8814dc6611d82c29ef0910382bf8e74188a5fbc",
     "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/swift_argument_parser/1.3.1.1/MODULE.bazel": "not found",
     "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/swift_argument_parser/1.3.1.2/MODULE.bazel": "not found",
     "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/unordered_dense/5.3.3/MODULE.bazel": "f42d5ff9d82d46fd2b0832f8d4d4f7a815b8fa3a1e0acf131bf317332276c9b7",
@@ -387,20 +400,18 @@
     "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/xclang/23.1.5.2/source.json": "0ef3304200c90d029d1d8b7216dfc23f2cc2f9b1a0e0469cddf0733065e352b1",
     "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/zlib/1.2.11/MODULE.bazel": "not found",
     "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/zlib/1.3.1.bcr.5/MODULE.bazel": "not found",
-    "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/zlib/1.3.1/MODULE.bazel": "not found"
+    "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/zlib/1.3.1/MODULE.bazel": "not found",
+    "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/zlib/1.3.2/MODULE.bazel": "c1980571aa3086748b29f20be87fc8f81b08f6472814abff19f60ee771b27d3d",
+    "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/zlib/1.3.2/source.json": "955490558c461736678d4ff84c06c1c01b9234e58b3b1c8dfddf2d3a40107791"
   },
   "selectedYankedVersions": {},
   "moduleExtensions": {
     "@@engrave+//bazel:deps.bzl%engrave_deps": {
       "general": {
-        "bzlTransitiveDigest": "wJgbN1vCgT/dF1aUnu2e7xHYbBPNT049KQ1ZBXTve0w=",
+        "bzlTransitiveDigest": "hqn4oexodOCrT/yJ4PJJLXSvRSlJSOeFKTYCKq5lx+U=",
         "usagesDigest": "If0CzBb6Li0k2v5bxuT7H1plCjul9WWk3f4aFrq1SVU=",
         "recordedInputs": [],
         "generatedRepoSpecs": {
-          "pixi_deps": {
-            "repoRuleId": "@@engrave+//bazel:deps.bzl%pixi_deps_repo",
-            "attributes": {}
-          },
           "engrave_config": {
             "repoRuleId": "@@engrave+//bazel:deps.bzl%engrave_config_repo",
             "attributes": {}

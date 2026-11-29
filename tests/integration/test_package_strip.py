@@ -16,6 +16,9 @@ from engrave_mcp_testing.paths import REPO_ROOT
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+from package_windows import validate_windows_imports  # noqa: E402
+
 
 def sha256(path: Path) -> str:
     with path.open("rb") as stream:
@@ -129,7 +132,8 @@ def check_package(packager: Path, source: Path, directory: Path, no_strip: bool,
         assert xdata and xdata == src_meta[2]
         assert imports and imports == src_meta[3]
         lower_imports = {name.lower() for name in imports}
-        assert {"cairo.dll", "freetype.dll", "zlib.dll"} <= lower_imports, imports
+        assert {"cairo.dll", "freetype.dll", "zlib.dll", "libpng16.dll"}.isdisjoint(lower_imports), imports
+        validate_windows_imports(executable)
         assert symbols == 0, f"unexpected COFF symbols in MSVC PE binary: {symbols}"
         debug_sections = [name for name in section_names if name.startswith(".debug")]
         assert not debug_sections, f"unexpected DWARF debug sections in MSVC PE binary: {debug_sections}"
@@ -143,16 +147,16 @@ def check_package(packager: Path, source: Path, directory: Path, no_strip: bool,
         if no_strip:
             assert {".symtab", ".strtab"} <= sections
             syms = subprocess.check_output(["readelf", "--syms", "-W", str(executable)], text=True)
-            assert not re.search(
-                r"^\s*\d+:\s+[0-9a-f]+\s+\d+\s+FUNC\s+\S+\s+\S+\s+\d+\s+FT_Init_FreeType\b", syms, re.M
-            )
+            assert re.search(r"^\s*\d+:\s+[0-9a-f]+\s+\d+\s+FUNC\s+\S+\s+\S+\s+\d+\s+FT_Init_FreeType\b", syms, re.M)
         else:
             assert not {".symtab", ".strtab"} & sections
+        assert not (directory / "lib").exists()
         dynamic = subprocess.check_output(["readelf", "-dW", str(executable)], text=True)
-        assert "[$ORIGIN/lib]" in dynamic
-        assert "[libfreetype.so.6]" in dynamic
+        assert "[$ORIGIN/lib]" not in dynamic
+        for unexpected in ("[libfreetype.so.6]", "[libcairo.so.2]", "[libz.so.1]", "[libpng16.so.16]"):
+            assert unexpected not in dynamic, dynamic
         dynsyms = subprocess.check_output(["readelf", "--dyn-syms", "-W", str(executable)], text=True)
-        assert re.search(r"\bUND\s+FT_Init_FreeType\b", dynsyms), "FT_Init_FreeType must be imported dynamically"
+        assert not re.search(r"\bUND\s+FT_Init_FreeType\b", dynsyms), "FT_Init_FreeType must be statically linked"
 
     manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["unstripped_executable_sha256"] == source_sha256

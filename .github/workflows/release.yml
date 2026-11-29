@@ -183,7 +183,7 @@ jobs:
 
           & $py scripts/release_archive.py check-tag --binary $binary --clean-env
           & $py vendor/engrave/tools/install_assets.py "$bundle/assets" --verify
-          foreach ($notice in @('freetype/FTL.TXT', 'engine-THIRD_PARTY_NOTICES.md')) {
+          foreach ($notice in @('freetype/FTL.TXT', 'engine-THIRD_PARTY_NOTICES.md', 'deps/base/LICENSE', 'deps/cairo/COPYING', 'deps/fluidsynth/LICENSE', 'deps/libpng/LICENSE', 'deps/pixman/COPYING', 'deps/stb_vorbis/LICENSE', 'deps/zlib/LICENSE')) {
             if (!(Test-Path -LiteralPath "$bundle/licenses/$notice" -PathType Leaf)) {
               throw "Missing packaged license notice: $notice"
             }
