@@ -33,8 +33,8 @@ struct ExportTiming {
     void finish() {
         add("response", last);
         if (std::getenv("ENGRAVE_MCP_PROFILE_EXPORT")) {
-            auto line = dump_json(
-                Json{{"mode", to_std_sv(mode)}, {"destination", to_std_sv(engrave::fs::to_generic(destination))}, {"phases_ms", phases}});
+            auto line =
+                music::dump_json(json_obj({{"mode", mode}, {"destination", engrave::fs::to_generic(destination)}, {"phases_ms", phases}}));
             std::fprintf(stderr, "EXPORT_TIMING %s\n", line.c_str());
         }
     }

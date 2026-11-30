@@ -98,11 +98,11 @@ struct Summary {
 // The engine numbers an endpoint's bar in the selected score even outside the window; -1 means that score lacks the bar.
 struct Bars {
     Json position(const Position &p) const {
-        Json j = {{"measure", detail::one_based(p.measure_index)},
-                  {"offset", to_std_sv(fraction(p.offset))},
-                  {"staff", detail::one_based(p.staff)},
-                  {"voice", detail::one_based(p.voice)}};
-        if (ids) j["measure_id"] = to_std_sv(to_string(p.measure));
+        Json j = json_obj({{"measure", detail::one_based(p.measure_index)},
+                           {"offset", fraction(p.offset)},
+                           {"staff", detail::one_based(p.staff)},
+                           {"voice", detail::one_based(p.voice)}});
+        if (ids) j["measure_id"] = to_string(p.measure);
         return j;
     }
 
@@ -122,22 +122,22 @@ Json notes(const base::Vec<NoteMusic> &notes, bool ids, base::String &label) {
         base::String token;
         if (auto *pitch = std::get_if<PitchedNote>(&note.pitch)) {
             token = spelling(pitch->concert);
-            j["concert"] = to_std_sv(token);
-            j["written"] = to_std_sv(spelling(pitch->written));
+            j["concert"] = token;
+            j["written"] = spelling(pitch->written);
             j["midi"] = pitch->midi;
         } else {
             const auto &drum = std::get<DrumNote>(note.pitch);
             token = base::format("d{}", drum.key);
             j["drum"] = drum.key;
-            if (drum.kit_name) j["kit_name"] = to_std_sv(*drum.kit_name);
+            if (drum.kit_name) j["kit_name"] = *drum.kit_name;
         }
-        if (ids) j["id"] = to_std_sv(to_string(note.id));
+        if (ids) j["id"] = to_string(note.id);
         auto tie = [&](const char *key, const base::Optional<TieLink> &link) {
             if (!link) return;
             j[key] = true;
             if (ids) {
-                j[key] = Json{{"id", to_std_sv(to_string(link->tie))}};
-                if (link->other_note) j[key]["other_note"] = to_std_sv(to_string(*link->other_note));
+                j[key] = json_obj({{"id", to_string(link->tie)}});
+                if (link->other_note) j[key]["other_note"] = to_string(*link->other_note);
             }
         };
         tie("incoming", note.incoming);
@@ -161,9 +161,9 @@ Json graces(const base::Vec<GraceMusic> &group, bool ids, base::String &label) {
         base::String chord;
         const auto duration = fraction(g.written_duration);
         const auto kind = detail::grace_kind_name(g.kind);
-        Json j = {{"kind", to_std_sv(kind)}, {"duration", to_std_sv(duration)}, {"notes", notes(g.notes, ids, chord)}};
+        Json j = json_obj({{"kind", kind}, {"duration", duration}, {"notes", notes(g.notes, ids, chord)}});
         base::format_to(label, "{}({}:{}){} ", kind, chord, duration, id_tag(g.chord, ids));
-        if (ids) j["id"] = to_std_sv(to_string(g.chord));
+        if (ids) j["id"] = to_string(g.chord);
         json_push(result, base::move(j));
     }
     return result;
@@ -171,23 +171,23 @@ Json graces(const base::Vec<GraceMusic> &group, bool ids, base::String &label) {
 
 void payload(const DynamicMark &mark, Json &j, base::String &label, const Bars &) {
     j["type"] = "dynamic";
-    j["value"] = to_std_sv(mark.value);
+    j["value"] = mark.value;
     label = is_token(mark.value) ? mark.value : "dynamic " + quote_text(mark.value);
     if (mark.custom_text) {
-        j["custom_text"] = to_std_sv(*mark.custom_text);
+        j["custom_text"] = *mark.custom_text;
         label += " " + quote_text(*mark.custom_text);
     }
 }
 
 void payload(const FermataMark &mark, Json &j, base::String &label, const Bars &) {
     j["type"] = "fermata";
-    j["symbol"] = to_std_sv(mark.symbol);
+    j["symbol"] = mark.symbol;
     label = "fermata(" + mark.symbol + ")";
 }
 
 void payload(const HarmonyMark &mark, Json &j, base::String &label, const Bars &) {
     j["type"] = "harmony";
-    j["text"] = to_std_sv(mark.text);
+    j["text"] = mark.text;
     label = "harmony " + quote_text(mark.text);
 }
 
@@ -197,14 +197,14 @@ void payload(const TextMark &mark, Json &j, base::String &label, const Bars &) {
     if (mark.kind == TextMark::Kind::SYSTEM) kind = "system_text";
     if (mark.kind == TextMark::Kind::REHEARSAL) kind = "rehearsal_mark";
     j["type"] = "text";
-    j["kind"] = to_std_sv(kind);
-    j["text"] = to_std_sv(mark.text);
+    j["kind"] = kind;
+    j["text"] = mark.text;
     label = base::format("{} {}", kind, quote_text(mark.text));
 }
 
 void payload(const ArticulationMark &mark, Json &j, base::String &label, const Bars &) {
     j["type"] = "articulation";
-    j["symbol"] = to_std_sv(mark.symbol);
+    j["symbol"] = mark.symbol;
     if (mark.ornament) j["ornament"] = true;
     label = (mark.ornament ? "ornament(" : "artic(") + mark.symbol + ")";
 }
@@ -213,28 +213,28 @@ void payload(const LyricMark &mark, Json &j, base::String &label, const Bars &) 
     const auto verse = static_cast<i64>(mark.verse) + 1;
     j["type"] = "lyric";
     j["verse"] = verse;
-    j["text"] = to_std_sv(mark.text);
+    j["text"] = mark.text;
     label = base::format("lyric[{}] {}", verse, quote_text(mark.text));
     if (mark.syllabic != "single") {
-        j["syllabic"] = to_std_sv(mark.syllabic);
+        j["syllabic"] = mark.syllabic;
         label += " " + mark.syllabic;
     }
     if (mark.melisma_ticks) {
         const auto m = fraction(*mark.melisma_ticks);
-        j["melisma"] = to_std_sv(m);
+        j["melisma"] = m;
         label += " melisma=" + m;
     }
 }
 
 void payload(const ArpeggioMark &mark, Json &j, base::String &label, const Bars &) {
     j["type"] = "arpeggio";
-    j["subtype"] = to_std_sv(mark.subtype);
+    j["subtype"] = mark.subtype;
     label = "arpeggio(" + mark.subtype + ")";
 }
 
 void payload(const TremoloMark &mark, Json &j, base::String &label, const Bars &bars) {
     j["type"] = "tremolo";
-    j["subtype"] = to_std_sv(mark.subtype);
+    j["subtype"] = mark.subtype;
     label = "tremolo(" + mark.subtype + ")";
     if (!mark.two_chord) return;
     j["two_chord"] = true;
@@ -242,18 +242,18 @@ void payload(const TremoloMark &mark, Json &j, base::String &label, const Bars &
         j["end"] = bars.position(*mark.end);
         label += "-" + bars.label(*mark.end);
     }
-    if (bars.ids && mark.end_event) j["end_event"] = to_std_sv(to_string(*mark.end_event));
+    if (bars.ids && mark.end_event) j["end_event"] = to_string(*mark.end_event);
 }
 
 void payload(const ClefMark &mark, Json &j, base::String &label, const Bars &) {
     j["type"] = "clef";
-    j["clef"] = to_std_sv(mark.clef);
+    j["clef"] = mark.clef;
     label = "clef(" + mark.clef + ")";
 }
 
 void payload(const BarlineMark &mark, Json &j, base::String &label, const Bars &) {
     j["type"] = "barline";
-    j["subtype"] = to_std_sv(mark.subtype);
+    j["subtype"] = mark.subtype;
     label = "barline(" + mark.subtype + ")";
 }
 
@@ -261,7 +261,7 @@ void payload(const BarlineMark &mark, Json &j, base::String &label, const Bars &
 // which may lie outside the selected staves.
 Json marking(const MarkMusic &mark, const Bars &bars, base::String &label) {
     const bool ids = bars.ids;
-    Json j = {{"offset", to_std_sv(fraction(mark.offset))}};
+    Json j = json_obj({{"offset", fraction(mark.offset)}});
     base::String prefix;
     switch (mark.scope) {
         case MarkScope::SYSTEM: j["scope"] = "system"; break;
@@ -284,18 +284,18 @@ Json marking(const MarkMusic &mark, const Bars &bars, base::String &label) {
             prefix = track(mark.staff, mark.voice) + " ";
             break;
     }
-    if (ids && mark.id) j["id"] = to_std_sv(to_string(*mark.id));
+    if (ids && mark.id) j["id"] = to_string(*mark.id);
     base::String grace;
     if (mark.attachment) {
         Json attachment = make_object<Json>();
-        if (ids && mark.attachment->event) attachment["event"] = to_std_sv(to_string(*mark.attachment->event));
+        if (ids && mark.attachment->event) attachment["event"] = to_string(*mark.attachment->event);
         if (const auto &g = mark.attachment->grace) {
             const auto side = g->after ? "after" : "before";
-            attachment["grace"] = Json{{"side", side}, {"ordinal", g->ordinal + 1}};
-            if (ids && g->chord) attachment["grace"]["id"] = to_std_sv(to_string(*g->chord));
+            attachment["grace"] = json_obj({{"side", side}, {"ordinal", g->ordinal + 1}});
+            if (ids && g->chord) attachment["grace"]["id"] = to_string(*g->chord);
             grace = base::format("grace({}:{}) ", side, g->ordinal + 1);
         }
-        if (!attachment.get_object().empty()) j["attachment"] = base::move(attachment);
+        if (!attachment.empty()) j["attachment"] = base::move(attachment);
     }
     base::String body;
     std::visit([&](const auto &value) { payload(value, j, body, bars); }, mark.payload);
@@ -305,7 +305,7 @@ Json marking(const MarkMusic &mark, const Bars &bars, base::String &label) {
 
 void span_detail(const SpanDetail &d, Json &j, base::String &label) {
     if (d.direction) {
-        j["direction"] = to_std_sv(*d.direction);
+        j["direction"] = *d.direction;
         label += " " + *d.direction;
     }
     if (d.niente) {
@@ -316,24 +316,24 @@ void span_detail(const SpanDetail &d, Json &j, base::String &label) {
         {"text", &d.text}, {"begin_text", &d.begin_text}, {"continue_text", &d.continue_text}, {"end_text", &d.end_text}};
     for (const auto &[key, text] : text_fields) {
         if (!*text || (*text)->empty()) continue;
-        j[key] = to_std_sv(**text);
+        j[key] = **text;
         base::format_to(label, " {}={}", key, quote_text(**text));
     }
     const base::Pair<const char *, const base::Optional<base::String> *> hook_fields[] = {{"begin_hook", &d.begin_hook},
                                                                                           {"end_hook", &d.end_hook}};
     for (const auto &[key, hook] : hook_fields) {
         if (!*hook || (*hook)->empty()) continue;
-        j[key] = to_std_sv(**hook);
+        j[key] = **hook;
         base::format_to(label, " {}={}", key, **hook);
     }
 }
 } // namespace
 
 Json music_result(const engrave::MusicWindow &w, bool ids) {
-    Json out = {{"ok", true},
-                {"revision", to_std_sv(base::format("{}", w.revision))},
-                {"score", w.score.excerpt ? "excerpt" : "master"},
-                {"excerpt", w.score.excerpt ? Json(to_std_sv(to_string(*w.score.excerpt))) : Json(nullptr)}};
+    Json out = json_obj({{"ok", true},
+                         {"revision", base::format("{}", w.revision)},
+                         {"score", w.score.excerpt ? "excerpt" : "master"},
+                         {"excerpt", w.score.excerpt ? Json(to_string(*w.score.excerpt)) : Json(nullptr)}});
     Summary summary;
     if (w.score.excerpt) summary.append("Excerpt " + to_string(*w.score.excerpt) + "\n");
     for (const auto *key : {"staves", "measures", "tuplets", "spanners", "voltas"}) out[key] = make_array<Json>();
@@ -343,49 +343,49 @@ Json music_result(const engrave::MusicWindow &w, bool ids) {
         const auto clef = s.clef.empty() ? base::String{} : " clef=" + s.clef;
         summary.append(
             base::format("Staff {} {}{} time={} key={}\n", s.staff + 1, escape_text(s.part_name), clef, fraction(s.time_sig, true), s.key));
-        Json staff = {{"staff", s.staff + 1},
-                      {"part_name", to_std_sv(s.part_name)},
-                      {"instrument_id", to_std_sv(s.instrument_id)},
-                      {"time_sig", to_std_sv(fraction(s.time_sig, true))},
-                      {"key", s.key},
-                      {"uses_drumset", s.uses_drumset},
-                      {"transpose", {{"diatonic", s.transpose.diatonic}, {"chromatic", s.transpose.chromatic}}}};
-        if (!s.clef.empty()) staff["clef"] = to_std_sv(s.clef);
+        Json staff = json_obj({{"staff", s.staff + 1},
+                               {"part_name", s.part_name},
+                               {"instrument_id", s.instrument_id},
+                               {"time_sig", fraction(s.time_sig, true)},
+                               {"key", s.key},
+                               {"uses_drumset", s.uses_drumset},
+                               {"transpose", json_obj({{"diatonic", s.transpose.diatonic}, {"chromatic", s.transpose.chromatic}})}});
+        if (!s.clef.empty()) staff["clef"] = s.clef;
         json_push(out["staves"], base::move(staff));
     }
     for (const auto &t : w.tuplets) {
         int number = static_cast<int>(tuplets.size() + 1);
         const auto tid = to_string(t.id);
         tuplets[tid] = number;
-        Json j = {{"group", number}, {"actual", t.actual}, {"normal", t.normal}, {"base_duration", to_std_sv(fraction(t.base_duration))}};
-        if (ids) j["id"] = to_std_sv(tid);
+        Json j = json_obj({{"group", number}, {"actual", t.actual}, {"normal", t.normal}, {"base_duration", fraction(t.base_duration)}});
+        if (ids) j["id"] = tid;
         json_push(out["tuplets"], base::move(j));
     }
     for (const auto &m : w.measures) {
-        Json bar = {{"measure", m.measure.index + 1},
-                    {"tick", to_std_sv(fraction(m.measure.tick))},
-                    {"duration", to_std_sv(fraction(m.measure.duration))},
-                    {"repeat_start", m.repeat_start},
-                    {"repeat_end", m.repeat_end},
-                    {"repeat_count", m.repeat_count},
-                    {"voices", make_array<Json>()},
-                    {"signature_changes", make_array<Json>()}};
-        if (ids) bar["id"] = to_std_sv(to_string(m.measure.id));
+        Json bar = json_obj({{"measure", m.measure.index + 1},
+                             {"tick", fraction(m.measure.tick)},
+                             {"duration", fraction(m.measure.duration)},
+                             {"repeat_start", m.repeat_start},
+                             {"repeat_end", m.repeat_end},
+                             {"repeat_count", m.repeat_count},
+                             {"voices", make_array<Json>()},
+                             {"signature_changes", make_array<Json>()}});
+        if (ids) bar["id"] = to_string(m.measure.id);
         summary.append(base::format("Bar {}{} len={}", m.measure.index + 1, id_tag(m.measure.id, ids), fraction(m.measure.duration)));
         if (m.repeat_start) summary.append(" |:");
         for (const auto &s : m.signature_changes) {
-            Json j = {{"type", to_std_sv(s.type)},
-                      {"tick", to_std_sv(fraction(s.tick))},
-                      {"staff", detail::one_based(s.staff)},
-                      {"key", s.key},
-                      {"bpm", s.bpm},
-                      {"text", to_std_sv(s.text)}};
-            if (ids && s.id) j["id"] = to_std_sv(to_string(*s.id));
+            Json j = json_obj({{"type", s.type},
+                               {"tick", fraction(s.tick)},
+                               {"staff", detail::one_based(s.staff)},
+                               {"key", s.key},
+                               {"bpm", s.bpm},
+                               {"text", s.text}});
+            if (ids && s.id) j["id"] = to_string(*s.id);
             const auto offset = fraction(add(s.tick, {-m.measure.tick.num, m.measure.tick.den}));
             const auto tag = id_tag(s.id, ids);
             if (s.timesig) {
                 const auto ts = fraction(*s.timesig, true);
-                j["timesig"] = to_std_sv(ts);
+                j["timesig"] = ts;
                 summary.append(base::format(" time(s{})={}@{}{}", s.staff + 1, ts, offset, tag));
             } else if (s.type == "KeySig") {
                 summary.append(base::format(" key(s{})={}@{}{}", s.staff + 1, s.key, offset, tag));
@@ -411,7 +411,7 @@ Json music_result(const engrave::MusicWindow &w, bool ids) {
             }
         }
         for (const auto &v : m.voices) {
-            Json voice = {{"staff", v.staff + 1}, {"voice", v.voice + 1}, {"events", make_array<Json>()}};
+            Json voice = json_obj({{"staff", v.staff + 1}, {"voice", v.voice + 1}, {"events", make_array<Json>()}});
             summary.append(base::format("\n  s{}v{}", v.staff + 1, v.voice + 1));
             Fraction end;
             base::Vec<ElementId> open_tuplets;
@@ -419,10 +419,10 @@ Json music_result(const engrave::MusicWindow &w, bool ids) {
                 const auto offset_str = fraction(e.offset);
                 const auto written_str = fraction(e.written_duration);
                 const auto elapsed_str = fraction(e.elapsed_duration);
-                Json j = {{"offset", to_std_sv(offset_str)}, {"duration", to_std_sv(written_str)}, {"elapsed", to_std_sv(elapsed_str)}};
+                Json j = json_obj({{"offset", offset_str}, {"duration", written_str}, {"elapsed", elapsed_str}});
                 base::String token;
                 base::String before, after;
-                if (ids) j["id"] = to_std_sv(to_string(e.id));
+                if (ids) j["id"] = to_string(e.id);
                 if (auto *rest = std::get_if<RestMusic>(&e.body)) {
                     token = "r";
                     j["rest"] = true;
@@ -477,12 +477,12 @@ Json music_result(const engrave::MusicWindow &w, bool ids) {
     }
     const auto first_bar = w.measures.empty() ? 0 : w.measures.front().measure.index;
     auto span = [&](const SpanMusic &s, base::String &label) {
-        Json j = {{"type", to_std_sv(s.type)}, {"start", bars.position(s.start)}, {"end", bars.position(s.end)}};
-        if (s.subtype) j["subtype"] = to_std_sv(*s.subtype);
+        Json j = json_obj({{"type", s.type}, {"start", bars.position(s.start)}, {"end", bars.position(s.end)}});
+        if (s.subtype) j["subtype"] = *s.subtype;
         if (ids) {
-            j["id"] = to_std_sv(to_string(s.id));
-            if (s.start_element) j["start_element"] = to_std_sv(to_string(*s.start_element));
-            if (s.end_element) j["end_element"] = to_std_sv(to_string(*s.end_element));
+            j["id"] = to_string(s.id);
+            if (s.start_element) j["start_element"] = to_string(*s.start_element);
+            if (s.end_element) j["end_element"] = to_string(*s.end_element);
         }
         const bool continued = s.start.measure_index >= 0 && s.start.measure_index < first_bar;
         const auto type = s.subtype ? s.type + "(" + *s.subtype + ")" : s.type;
@@ -509,13 +509,13 @@ Json music_result(const engrave::MusicWindow &w, bool ids) {
         j["closed"] = v.closed;
         j["endings"] = make_array<Json>();
         for (int ending : v.endings) json_push(j["endings"], ending);
-        summary.append(
-            base::format("{}{} endings={}{}", separator, label, base::StrView(dump_json(j["endings"])), v.closed ? " closed" : " open"));
+        summary.append(base::format("{}{} endings={}{}", separator, label, base::StrView(music::dump_json(j["endings"])),
+                                    v.closed ? " closed" : " open"));
         separator = " \xc2\xb7 ";
         json_push(out["voltas"], base::move(j));
     }
     if (summary.text.ends_with('\n')) summary.text.pop_back();
-    out["summary"] = to_std_sv(summary.text);
+    out["summary"] = summary.text;
     return out;
 }
 } // namespace music::api

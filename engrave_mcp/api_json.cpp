@@ -2,6 +2,7 @@
 
 #include <cassert>
 #include <charconv>
+#include <cstdint>
 #include <initializer_list>
 
 #include <base/algo.h>
@@ -24,13 +25,13 @@ Json fraction_json(engrave::Fraction f, bool meter = false) {
         f.num /= d;
         f.den /= d;
     }
-    return Json(to_std_sv(base::format("{}/{}", f.num, f.den)));
+    return Json(base::format("{}/{}", f.num, f.den));
 }
 
-Json eid_json(const base::Optional<engrave::ElementId> &id) { return id ? Json(to_std_sv(engrave::to_string(*id))) : Json(nullptr); }
+Json eid_json(const base::Optional<engrave::ElementId> &id) { return id ? Json(engrave::to_string(*id)) : Json(nullptr); }
 
 Json score_json(const engrave::ScoreSel &s) {
-    return s.excerpt ? Json{{"excerpt", to_std_sv(engrave::to_string(*s.excerpt))}} : make_object<Json>();
+    return s.excerpt ? json_obj({{"excerpt", engrave::to_string(*s.excerpt)}}) : make_object<Json>();
 }
 
 template <class T, class F>
@@ -42,7 +43,7 @@ Json mapped(const base::Vec<T> &items, F f) {
 
 base::Vec<base::String> strings(const Json &array) {
     base::Vec<base::String> result;
-    for (const auto &item : array.get_array()) result.push_back(json_string(item));
+    for (const auto &item : array.as_array()) result.push_back(json_string(item));
     return result;
 }
 
@@ -54,15 +55,17 @@ Json strings_json(const base::Vec<base::String> &values) {
 
 base::Vec<i32> ints(const Json &array) {
     base::Vec<i32> result;
-    for (const auto &item : array.get_array()) result.push_back(item.as<i32>());
+    for (const auto &item : array.as_array()) result.push_back(json_as<i32>(item));
     return result;
 }
 
 Json ids(const base::Vec<engrave::ElementId> &items) {
-    return mapped(items, [](const auto &x) { return Json(to_std_sv(engrave::to_string(x))); });
+    return mapped(items, [](const auto &x) { return Json(engrave::to_string(x)); });
 }
 
-Json mix(const engrave::AudioMix &m) { return {{"volume_db", m.volume_db}, {"balance", m.balance}, {"mute", m.mute}, {"solo", m.solo}}; }
+Json mix(const engrave::AudioMix &m) {
+    return json_obj({{"volume_db", m.volume_db}, {"balance", m.balance}, {"mute", m.mute}, {"solo", m.solo}});
+}
 
 const char *kind(engrave::ValueKind k) {
     switch (k) {
@@ -166,7 +169,7 @@ Result<engrave::Fraction> fraction(const Json &j) {
 
 Result<engrave::ScoreSel> score(const Json &j) {
     if (!j.contains("excerpt")) return engrave::ScoreSel{base::nullopt};
-    auto ex = eid(j.at("excerpt"));
+    auto ex = eid(json_at(j, "excerpt"));
     if (!ex) return base::Unexpected(base::move(ex.error()));
     return engrave::ScoreSel{*ex};
 }
@@ -179,13 +182,13 @@ Result<engrave::RelativePosition> relative_position(const Json &j) {
     }
     engrave::Fraction offset{0, 1};
     if (j.contains("offset")) {
-        auto parsed = fraction(j.at("offset"));
+        auto parsed = fraction(json_at(j, "offset"));
         if (!parsed) return base::Unexpected(base::move(parsed.error()));
         offset = *parsed;
     }
     // The wire ordinals are 1-based and validated positive; the engine counts from 0.
     return engrave::RelativePosition{
-        {j.at("measure").as<i32>() - 1}, json_value<i32>(j, "staff", 1) - 1, json_value<i32>(j, "voice", 1) - 1, offset};
+        {json_as<i32>(json_at(j, "measure")) - 1}, json_value<i32>(j, "staff", 1) - 1, json_value<i32>(j, "voice", 1) - 1, offset};
 }
 
 Result<engrave::EditAddress> edit_address(const Json &j) {
@@ -201,29 +204,29 @@ Result<engrave::EditAddress> edit_address(const Json &j) {
 
 Result<engrave::Address> address(const Json &j) {
     if (!j.is_object() || !j.contains("kind")) return base::Unexpected(invalid_error("missing address kind"));
-    const auto k = json_sv(j.at("kind"));
+    const auto k = json_sv(json_at(j, "kind"));
     if (k == "segment") {
-        auto measure = eid(j.at("measure"));
+        auto measure = eid(json_at(j, "measure"));
         if (!measure) return base::Unexpected(base::move(measure.error()));
-        auto tick = fraction(j.at("tick"));
+        auto tick = fraction(json_at(j, "tick"));
         if (!tick) return base::Unexpected(base::move(tick.error()));
-        return engrave::SegmentAddress{*measure, j.at("staff").as<i32>() - 1, j.at("voice").as<i32>() - 1, *tick,
-                                       json_string(j.at("segment_kind"))};
+        return engrave::SegmentAddress{*measure, json_as<i32>(json_at(j, "staff")) - 1, json_as<i32>(json_at(j, "voice")) - 1, *tick,
+                                       json_string(json_at(j, "segment_kind"))};
     }
     if (k == "page") {
         auto sel = score(j);
         if (!sel) return base::Unexpected(base::move(sel.error()));
-        return engrave::PageAddress{*sel, j.at("index").as<i32>()};
+        return engrave::PageAddress{*sel, json_as<i32>(json_at(j, "index"))};
     }
     if (k == "system") {
         auto sel = score(j);
         if (!sel) return base::Unexpected(base::move(sel.error()));
-        return engrave::SystemAddress{*sel, j.at("page").as<i32>(), j.at("index").as<i32>()};
+        return engrave::SystemAddress{*sel, json_as<i32>(json_at(j, "page")), json_as<i32>(json_at(j, "index"))};
     }
     if (k == "spanner_segment") {
-        auto spanner = eid(j.at("spanner"));
+        auto spanner = eid(json_at(j, "spanner"));
         if (!spanner) return base::Unexpected(base::move(spanner.error()));
-        return engrave::SpannerSegmentAddress{*spanner, j.at("index").as<i32>()};
+        return engrave::SpannerSegmentAddress{*spanner, json_as<i32>(json_at(j, "index"))};
     }
     return base::Unexpected(invalid_error("unknown address kind"));
 }
@@ -240,30 +243,30 @@ Result<engrave::Ref> ref(const Json &j, bool allow_op, usize before) {
         return *addr;
     }
     if (j.is_object() && j.contains("from_op") && allow_op) {
-        const auto op = j.at("from_op").as<usize>();
+        const auto op = json_as<usize>(json_at(j, "from_op"));
         if (op >= before) return base::Unexpected(invalid_error("OpRef must refer to an earlier operation"));
-        return engrave::OpRef{op, j.at("item").as<usize>()};
+        return engrave::OpRef{op, json_as<usize>(json_at(j, "item"))};
     }
     return base::Unexpected(invalid_error("OpRef is only valid in an edit batch"));
 }
 
 Result<engrave::Value> value(const Json &j, engrave::ValueKind type, base::StrView path) {
     using namespace engrave;
-    auto integral = [](const Json &n) { return n.holds<i64>() || (n.holds<u64>() && n.get<u64>() <= INT64_MAX); };
+    auto integral = [](const Json &n) { return n.is_int() || (n.is_uint() && n.as_u64() <= static_cast<u64>(INT64_MAX)); };
     auto shape = [&](std::initializer_list<const char *> keys) {
         return j.is_object() && j.size() == keys.size() &&
-               base::all_of(keys.begin(), keys.end(), [&](const char *key) { return j.contains(key) && j.at(key).is_number(); });
+               base::all_of(keys.begin(), keys.end(), [&](const char *key) { return j.contains(key) && json_at(j, key).is_number(); });
     };
     if (j.is_null()) return Value{std::monostate{}};
     switch (type) {
         case ValueKind::BOOL:
-            if (j.is_boolean()) return Value{j.get<bool>()};
+            if (j.is_bool()) return Value{j.as_bool()};
             break;
         case ValueKind::INT:
-            if (integral(j)) return Value{j.as<i64>()};
+            if (integral(j)) return Value{json_as<i64>(j)};
             break;
         case ValueKind::REAL:
-            if (j.is_number()) return Value{j.as<f64>()};
+            if (j.is_number()) return Value{json_as<f64>(j)};
             break;
         case ValueKind::STRING:
         case ValueKind::ENUM:
@@ -277,33 +280,35 @@ Result<engrave::Value> value(const Json &j, engrave::ValueKind type, base::StrVi
             if (auto f = fraction(j)) return Value{*f};
             break;
         case ValueKind::POINT:
-            if (shape({"x", "y"})) return Value{Point{j.at("x").as<f64>(), j.at("y").as<f64>()}};
+            if (shape({"x", "y"})) return Value{Point{json_as<f64>(json_at(j, "x")), json_as<f64>(json_at(j, "y"))}};
             break;
         case ValueKind::SIZE:
-            if (shape({"w", "h"})) return Value{Size{j.at("w").as<f64>(), j.at("h").as<f64>()}};
+            if (shape({"w", "h"})) return Value{Size{json_as<f64>(json_at(j, "w")), json_as<f64>(json_at(j, "h"))}};
             break;
         case ValueKind::COLOR:
             if (shape({"r", "g", "b", "a"})) {
-                const auto &obj = j.get_object();
+                const auto &obj = j.as_object();
                 bool ok = true;
                 for (const auto &[k, v] : obj) {
-                    if (!integral(v) || v.as<i64>() < 0 || v.as<i64>() > 255) {
+                    base::ignore = k;
+                    if (!integral(v) || json_as<i64>(v) < 0 || json_as<i64>(v) > 255) {
                         ok = false;
                         break;
                     }
                 }
                 if (ok) {
-                    return Value{Color{j.at("r").as<u8>(), j.at("g").as<u8>(), j.at("b").as<u8>(), j.at("a").as<u8>()}};
+                    return Value{Color{json_as<u8>(json_at(j, "r")), json_as<u8>(json_at(j, "g")), json_as<u8>(json_at(j, "b")),
+                                       json_as<u8>(json_at(j, "a"))}};
                 }
             }
             break;
         case ValueKind::INT_LIST:
             if (j.is_array()) {
-                const auto &arr = j.get_array();
+                const auto &arr = j.as_array();
                 if (base::all_of(arr.begin(), arr.end(), integral)) {
                     base::Vec<i64> ns;
                     ns.reserve(arr.size());
-                    for (const auto &n : arr) ns.push_back(n.as<i64>());
+                    for (const auto &n : arr) ns.push_back(json_as<i64>(n));
                     return Value{base::move(ns)};
                 }
             }
@@ -340,7 +345,7 @@ Result<engrave::ScoreSel> decode_score(const Json &j) { return detail::score(j);
 Result<engrave::Ref> decode_ref(const Json &j) { return detail::ref(j, false, ~usize(0)); }
 
 Result<engrave::Query> decode_query(const Json &j) {
-    if (auto ok = detail::validate_tool("score_query", Json{{"document", "doc-A-1"}, {"mode", "elements"}, {"query", j}}); !ok) {
+    if (auto ok = detail::validate_tool("score_query", json_obj({{"document", "doc-A-1"}, {"mode", "elements"}, {"query", j}})); !ok) {
         return base::Unexpected(base::move(ok.error()));
     }
     engrave::Query q;
@@ -349,41 +354,41 @@ Result<engrave::Query> decode_query(const Json &j) {
         if (!sel) return base::Unexpected(base::move(sel.error()));
         q.score = *sel;
     }
-    if (j.contains("types")) q.types = strings(j.at("types"));
-    if (j.contains("first_measure")) q.first_measure = j.at("first_measure").as<i32>() - 1;
-    if (j.contains("measure_count")) q.measure_count = j.at("measure_count").as<i32>();
+    if (j.contains("types")) q.types = strings(json_at(j, "types"));
+    if (j.contains("first_measure")) q.first_measure = json_as<i32>(json_at(j, "first_measure")) - 1;
+    if (j.contains("measure_count")) q.measure_count = json_as<i32>(json_at(j, "measure_count"));
     if (j.contains("from_measure")) {
-        auto id = detail::eid(j.at("from_measure"));
+        auto id = detail::eid(json_at(j, "from_measure"));
         if (!id) return base::Unexpected(base::move(id.error()));
         q.from_measure = *id;
     }
     if (j.contains("to_measure")) {
-        auto id = detail::eid(j.at("to_measure"));
+        auto id = detail::eid(json_at(j, "to_measure"));
         if (!id) return base::Unexpected(base::move(id.error()));
         q.to_measure = *id;
     }
     if (j.contains("staves")) {
-        q.staves = ints(j.at("staves"));
+        q.staves = ints(json_at(j, "staves"));
         for (auto &n : q.staves) --n;
     }
     if (j.contains("voices")) {
-        q.voices = ints(j.at("voices"));
+        q.voices = ints(json_at(j, "voices"));
         for (auto &n : q.voices) --n;
     }
     if (j.contains("from_tick")) {
-        auto tick = detail::fraction(j.at("from_tick"));
+        auto tick = detail::fraction(json_at(j, "from_tick"));
         if (!tick) return base::Unexpected(base::move(tick.error()));
         q.from_tick = *tick;
     }
     if (j.contains("to_tick")) {
-        auto tick = detail::fraction(j.at("to_tick"));
+        auto tick = detail::fraction(json_at(j, "to_tick"));
         if (!tick) return base::Unexpected(base::move(tick.error()));
         q.to_tick = *tick;
     }
-    if (j.contains("props")) q.props = strings(j.at("props"));
-    if (j.contains("layout_boxes")) q.layout_boxes = j.at("layout_boxes").get<bool>();
-    if (j.contains("limit")) q.limit = j.at("limit").as<usize>();
-    if (j.contains("cursor")) q.cursor = j.at("cursor").as<usize>();
+    if (j.contains("props")) q.props = strings(json_at(j, "props"));
+    if (j.contains("layout_boxes")) q.layout_boxes = json_as<bool>(json_at(j, "layout_boxes"));
+    if (j.contains("limit")) q.limit = json_as<usize>(json_at(j, "limit"));
+    if (j.contains("cursor")) q.cursor = json_as<usize>(json_at(j, "cursor"));
     return q;
 }
 
@@ -400,155 +405,158 @@ Json encode(const engrave::Value &v) {
             } else if constexpr (base::SameAs<T, f64>) {
                 return Json(x);
             } else if constexpr (base::SameAs<T, base::String>) {
-                return Json(to_std_sv(x));
+                return Json(x);
             } else if constexpr (base::SameAs<T, engrave::Fraction>) {
                 return fraction_json(x);
             } else if constexpr (base::SameAs<T, engrave::Point>) {
-                return {{"x", x.x}, {"y", x.y}};
+                return json_obj({{"x", x.x}, {"y", x.y}});
             } else if constexpr (base::SameAs<T, engrave::Size>) {
-                return {{"w", x.w}, {"h", x.h}};
+                return json_obj({{"w", x.w}, {"h", x.h}});
             } else if constexpr (base::SameAs<T, engrave::Color>) {
-                return {{"r", x.r}, {"g", x.g}, {"b", x.b}, {"a", x.a}};
+                return json_obj({{"r", x.r}, {"g", x.g}, {"b", x.b}, {"a", x.a}});
             } else if constexpr (base::SameAs<T, engrave::Enum>) {
-                return Json(to_std_sv(x.token));
+                return Json(x.token);
             } else if constexpr (base::SameAs<T, base::Vec<i64>>) {
                 return mapped(x, [](auto n) { return Json(n); });
             } else if constexpr (base::SameAs<T, engrave::Opaque>) {
-                return {{"kind", "opaque"}, {"type", to_std_sv(x.type)}};
+                return json_obj({{"kind", "opaque"}, {"type", x.type}});
             }
         },
         v);
 }
 
 Json encode(const engrave::PropertyRead &p) {
-    return {{"name", to_std_sv(p.name)}, {"value", encode(p.value)}, {"is_default", p.is_default}, {"styled", p.styled}};
+    return json_obj({{"name", p.name}, {"value", encode(p.value)}, {"is_default", p.is_default}, {"styled", p.styled}});
 }
 
 Json encode(const engrave::Diagnostic &d) {
-    return {{"severity", d.severity == engrave::Severity::INFO ? "info" : "warning"}, {"message", to_std_sv(d.message)}};
+    return json_obj({{"severity", d.severity == engrave::Severity::INFO ? "info" : "warning"}, {"message", d.message}});
 }
 
 Json encode(const engrave::Outline &o) {
     auto parts = mapped(o.parts, [](const auto &p) {
-        return Json{{"id", to_std_sv(engrave::to_string(p.id))},
-                    {"name", to_std_sv(p.name)},
-                    {"instrument_id", to_std_sv(p.instrument_id)},
-                    {"staves", mapped(p.staves, [](const auto &s) {
-                         return Json{{"id", to_std_sv(engrave::to_string(s.id))},
-                                     {"staff", s.index + 1},
-                                     {"part", s.part},
-                                     {"group", to_std_sv(s.group)},
-                                     {"lines", s.lines},
-                                     {"invisible", s.invisible}};
-                     })}};
+        return json_obj({{"id", engrave::to_string(p.id)},
+                         {"name", p.name},
+                         {"instrument_id", p.instrument_id},
+                         {"staves", mapped(p.staves, [](const auto &s) {
+                              return json_obj({{"id", engrave::to_string(s.id)},
+                                               {"staff", s.index + 1},
+                                               {"part", s.part},
+                                               {"group", s.group},
+                                               {"lines", s.lines},
+                                               {"invisible", s.invisible}});
+                          })}});
     });
     auto measures = mapped(o.measures, [](const auto &m) {
-        return Json{{"id", to_std_sv(engrave::to_string(m.id))},
-                    {"measure", m.index + 1},
-                    {"tick", fraction_json(m.tick)},
-                    {"duration", fraction_json(m.duration)}};
+        return json_obj({{"id", engrave::to_string(m.id)},
+                         {"measure", m.index + 1},
+                         {"tick", fraction_json(m.tick)},
+                         {"duration", fraction_json(m.duration)}});
     });
     auto sigs = mapped(o.signatures, [](const auto &s) {
-        Json j{{"type", to_std_sv(s.type)},
-               {"tick", fraction_json(s.tick)},
-               {"staff", detail::one_based(s.staff)},
-               {"timesig", s.timesig ? fraction_json(*s.timesig, true) : Json(nullptr)},
-               {"key", s.key},
-               {"bpm", s.bpm},
-               {"text", to_std_sv(s.text)}};
-        if (s.id) j["id"] = to_std_sv(engrave::to_string(*s.id));
+        Json j = json_obj({{"type", s.type},
+                           {"tick", fraction_json(s.tick)},
+                           {"staff", detail::one_based(s.staff)},
+                           {"timesig", s.timesig ? fraction_json(*s.timesig, true) : Json(nullptr)},
+                           {"key", s.key},
+                           {"bpm", s.bpm},
+                           {"text", s.text}});
+        if (s.id) j["id"] = engrave::to_string(*s.id);
         return j;
     });
     auto excerpts = mapped(o.excerpts, [](const auto &e) {
-        return Json{
-            {"id", to_std_sv(engrave::to_string(e.id))}, {"name", to_std_sv(e.name)}, {"pages", e.pages ? Json(*e.pages) : Json(nullptr)}};
+        return json_obj({{"id", engrave::to_string(e.id)}, {"name", e.name}, {"pages", e.pages ? Json(*e.pages) : Json(nullptr)}});
     });
-    return {{"title", to_std_sv(o.title)},
-            {"subtitle", to_std_sv(o.subtitle)},
-            {"composer", to_std_sv(o.composer)},
-            {"poet", to_std_sv(o.poet)},
-            {"timesig", to_std_sv(o.timesig)},
-            {"mscore_version", to_std_sv(o.mscore_version)},
-            {"file_version", o.file_version},
-            {"pages", o.pages ? Json(*o.pages) : Json(nullptr)},
-            {"measure_count", o.measure_count},
-            {"key", o.key},
-            {"duration", o.duration},
-            {"parts", parts},
-            {"measures", measures},
-            {"signatures", sigs},
-            {"excerpts", excerpts}};
+    return json_obj({{"title", o.title},
+                     {"subtitle", o.subtitle},
+                     {"composer", o.composer},
+                     {"poet", o.poet},
+                     {"timesig", o.timesig},
+                     {"mscore_version", o.mscore_version},
+                     {"file_version", o.file_version},
+                     {"pages", o.pages ? Json(*o.pages) : Json(nullptr)},
+                     {"measure_count", o.measure_count},
+                     {"key", o.key},
+                     {"duration", o.duration},
+                     {"parts", base::move(parts)},
+                     {"measures", base::move(measures)},
+                     {"signatures", base::move(sigs)},
+                     {"excerpts", base::move(excerpts)}});
 }
 
 Json encode(const engrave::QueryResult &q) {
     auto elements = mapped(q.elements, [](const auto &e) {
         Json box = nullptr;
-        if (e.box) box = Json{{"page", e.box->page}, {"x", e.box->x}, {"y", e.box->y}, {"width", e.box->width}, {"height", e.box->height}};
-        return Json{{"id", to_std_sv(engrave::to_string(e.id))},
-                    {"type", to_std_sv(e.type)},
-                    {"score", score_json(e.score)},
-                    {"measure", eid_json(e.measure)},
-                    {"measure_number", detail::one_based(e.measure_index)},
-                    {"staff", detail::one_based(e.staff)},
-                    {"voice", detail::one_based(e.voice)},
-                    {"tick", fraction_json(e.tick)},
-                    {"duration", fraction_json(e.duration)},
-                    {"parent", eid_json(e.parent)},
-                    {"links", ids(e.links)},
-                    {"box", box},
-                    {"props", mapped(e.props, [](const auto &p) { return encode(p); })}};
+        if (e.box) {
+            box = json_obj({{"page", e.box->page}, {"x", e.box->x}, {"y", e.box->y}, {"width", e.box->width}, {"height", e.box->height}});
+        }
+        return json_obj({{"id", engrave::to_string(e.id)},
+                         {"type", e.type},
+                         {"score", score_json(e.score)},
+                         {"measure", eid_json(e.measure)},
+                         {"measure_number", detail::one_based(e.measure_index)},
+                         {"staff", detail::one_based(e.staff)},
+                         {"voice", detail::one_based(e.voice)},
+                         {"tick", fraction_json(e.tick)},
+                         {"duration", fraction_json(e.duration)},
+                         {"parent", eid_json(e.parent)},
+                         {"links", ids(e.links)},
+                         {"box", base::move(box)},
+                         {"props", mapped(e.props, [](const auto &p) { return encode(p); })}});
     });
-    return {{"elements", elements}, {"total", q.total}, {"next_cursor", q.next_cursor ? Json(*q.next_cursor) : Json(nullptr)}};
+    return json_obj(
+        {{"elements", base::move(elements)}, {"total", q.total}, {"next_cursor", q.next_cursor ? Json(*q.next_cursor) : Json(nullptr)}});
 }
 
 Json encode(const engrave::EditResult &r) {
-    return {
-        {"revision", to_std_sv(base::format("{}", r.revision))},
-        {"applied", r.applied},
-        {"ops",
-         mapped(r.ops, [](const auto &o) { return Json{{"created", mapped(o.created, [](const auto &id) { return eid_json(id); })}}; })},
-        {"created", ids(r.created)},
-        {"removed", ids(r.removed)},
-        {"replaced", ids(r.replaced)},
-        {"diagnostics", mapped(r.diagnostics, [](const auto &d) { return encode(d); })}};
+    return json_obj({{"revision", base::format("{}", r.revision)},
+                     {"applied", r.applied},
+                     {"ops", mapped(r.ops,
+                                    [](const auto &o) {
+                                        return json_obj({{"created", mapped(o.created, [](const auto &id) { return eid_json(id); })}});
+                                    })},
+                     {"created", ids(r.created)},
+                     {"removed", ids(r.removed)},
+                     {"replaced", ids(r.replaced)},
+                     {"diagnostics", mapped(r.diagnostics, [](const auto &d) { return encode(d); })}});
 }
 
 Json encode(const engrave::AudioTracks &a) {
-    return {{"tracks", mapped(a.tracks,
-                              [](const auto &t) {
-                                  return Json{{"track", t.track},
-                                              {"part_id", to_std_sv(t.part_id)},
-                                              {"instrument_id", to_std_sv(t.instrument_id)},
-                                              {"part_name", to_std_sv(t.part_name)},
-                                              {"instrument_name", to_std_sv(t.instrument_name)},
-                                              {"chord_symbols", t.chord_symbols},
-                                              {"mix", mix(t.mix)}};
-                              })},
-            {"master", mix(a.master)}};
+    return json_obj({{"tracks", mapped(a.tracks,
+                                       [](const auto &t) {
+                                           return json_obj({{"track", t.track},
+                                                            {"part_id", t.part_id},
+                                                            {"instrument_id", t.instrument_id},
+                                                            {"part_name", t.part_name},
+                                                            {"instrument_name", t.instrument_name},
+                                                            {"chord_symbols", t.chord_symbols},
+                                                            {"mix", mix(t.mix)}});
+                                       })},
+                     {"master", mix(a.master)}});
 }
 
 Json encode(const engrave::TypeInfo &t) {
-    return {{"type", to_std_sv(t.type)}, {"props", mapped(t.props, [](const auto &p) {
-                                              return Json{{"name", to_std_sv(p.name)},  {"kind", kind(p.kind)},
-                                                          {"unit", unit(p.unit)},       {"enum_tokens", strings_json(p.enum_tokens)},
-                                                          {"settable", p.settable},     {"link", p.link},
-                                                          {"group", to_std_sv(p.group)}};
-                                          })}};
+    return json_obj({{"type", t.type}, {"props", mapped(t.props, [](const auto &p) {
+                                            return json_obj({{"name", p.name},
+                                                             {"kind", kind(p.kind)},
+                                                             {"unit", unit(p.unit)},
+                                                             {"enum_tokens", strings_json(p.enum_tokens)},
+                                                             {"settable", p.settable},
+                                                             {"link", p.link},
+                                                             {"group", p.group}});
+                                        })}});
 }
 
 Json encode(const engrave::StyleInfo &s) {
-    return {{"name", to_std_sv(s.name)},
-            {"kind", kind(s.kind)},
-            {"unit", unit(s.unit)},
-            {"enum_tokens", strings_json(s.enum_tokens)},
-            {"default_value", encode(s.default_value)}};
+    return json_obj({{"name", s.name},
+                     {"kind", kind(s.kind)},
+                     {"unit", unit(s.unit)},
+                     {"enum_tokens", strings_json(s.enum_tokens)},
+                     {"default_value", encode(s.default_value)}});
 }
 
 Json encode(const engrave::TemplateInfo &t) {
-    return {{"id", to_std_sv(t.id)},
-            {"title", to_std_sv(t.title)},
-            {"category", to_std_sv(t.category)},
-            {"path", to_std_sv(detail::path_text(t.path))}};
+    return json_obj({{"id", t.id}, {"title", t.title}, {"category", t.category}, {"path", detail::path_text(t.path)}});
 }
 
 Json encode(const engrave::Capabilities &c) {
@@ -584,20 +592,20 @@ Json encode(const engrave::Capabilities &c) {
         assert(false);
         base::unreachable();
     };
-    return {{"engine_version", to_std_sv(c.engine_version)},
-            {"import_formats", mapped(c.import_formats, [&](auto f) { return Json(format(f)); })},
-            {"export_formats", mapped(c.export_formats, [&](auto f) { return Json(format(f)); })},
-            {"render_formats", mapped(c.render_formats, [&](auto f) { return Json(render(f)); })},
-            {"audio_formats", mapped(c.audio_formats, [&](auto f) { return Json(audio(f)); })},
-            {"soundfonts", mapped(c.soundfonts, [](const auto &p) { return Json(to_std_sv(detail::path_text(p))); })},
-            {"audio_sample_rate", c.audio_sample_rate}};
+    return json_obj({{"engine_version", c.engine_version},
+                     {"import_formats", mapped(c.import_formats, [&](auto f) { return Json(format(f)); })},
+                     {"export_formats", mapped(c.export_formats, [&](auto f) { return Json(format(f)); })},
+                     {"render_formats", mapped(c.render_formats, [&](auto f) { return Json(render(f)); })},
+                     {"audio_formats", mapped(c.audio_formats, [&](auto f) { return Json(audio(f)); })},
+                     {"soundfonts", mapped(c.soundfonts, [](const auto &p) { return Json(detail::path_text(p)); })},
+                     {"audio_sample_rate", c.audio_sample_rate}});
 }
 
 Json encode(const base::Vec<engrave::ExportWarning> &warnings) {
     Json result = make_array<Json>();
     for (const auto &warning : warnings) {
-        Json item = {{"code", to_std_sv(warning.code)}, {"message", to_std_sv(warning.message)}};
-        if (warning.object) item["object"] = Json{{"kind", to_std_sv(warning.object->kind)}, {"id", to_std_sv(warning.object->id)}};
+        Json item = json_obj({{"code", warning.code}, {"message", warning.message}});
+        if (warning.object) item["object"] = json_obj({{"kind", warning.object->kind}, {"id", warning.object->id}});
         json_push(result, base::move(item));
     }
     return result;
@@ -626,20 +634,20 @@ HostError api_error(const engrave::Error &e) {
 }
 
 Json error_envelope(const HostError &e) {
-    Json err = {{"code", to_std_sv(e.code)}, {"message", to_std_sv(e.message)}};
+    Json err = json_obj({{"code", e.code}, {"message", e.message}});
     if (e.op_index) err["op_index"] = *e.op_index;
     if (e.applied) err["applied"] = static_cast<u64>(*e.applied);
     if (e.poisoned) err["poisoned"] = *e.poisoned;
-    if (e.document) err["document"] = to_std_sv(*e.document);
-    if (e.current_revision) err["current_revision"] = to_std_sv(base::format("{}", *e.current_revision));
-    if (e.revision) err["revision"] = to_std_sv(base::format("{}", *e.revision));
+    if (e.document) err["document"] = *e.document;
+    if (e.current_revision) err["current_revision"] = base::format("{}", *e.current_revision);
+    if (e.revision) err["revision"] = base::format("{}", *e.revision);
     if (e.created) err["created"] = ids(*e.created);
     if (e.removed) err["removed"] = ids(*e.removed);
     if (e.replaced) err["replaced"] = ids(*e.replaced);
     if (!e.diagnostics.empty()) err["diagnostics"] = mapped(e.diagnostics, [](const auto &d) { return encode(d); });
     if (!e.published_artifacts.empty()) err["published_artifacts"] = strings_json(e.published_artifacts);
     if (!e.export_warnings.empty()) err["export_warnings"] = encode(e.export_warnings);
-    return {{"ok", false}, {"error", err}};
+    return json_obj({{"ok", false}, {"error", base::move(err)}});
 }
 
 } // namespace music::api

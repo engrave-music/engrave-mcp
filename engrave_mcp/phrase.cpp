@@ -1,6 +1,7 @@
 #include "phrase.h"
 
 #include <charconv>
+#include <cstdint>
 #include <initializer_list>
 
 #include <base/algo.h>
@@ -32,20 +33,21 @@ base::String indexed(const base::String &path, usize i) { return base::format("{
 
 Result<void> fields(const Json &j, const base::String &path, std::initializer_list<StrView> keys) {
     if (!j.is_object()) return reject(path, "an object");
-    for (const auto &[key, value] : j.get_object()) {
-        if (base::find(keys.begin(), keys.end(), StrView(key)) == keys.end()) return reject(path + "." + StrView(key), "a supported field");
+    for (const auto &[key, value] : j.as_object()) {
+        base::ignore = value;
+        if (base::find(keys.begin(), keys.end(), key.view()) == keys.end()) return reject(path + "." + key.view(), "a supported field");
     }
     return {};
 }
 
 Result<const Json *> required(const Json &j, const char *key, const base::String &path) {
-    if (!j.contains(key)) return reject(path + "." + key, "a required field");
-    return &j.at(key);
+    if (const Json *found = j.find(key)) return found;
+    return reject(path + "." + key, "a required field");
 }
 
 Result<base::Span<const Json>> items(const Json &j, const base::String &path) {
     if (!j.is_array()) return reject(path, "an array");
-    const auto &arr = j.get_array();
+    const auto &arr = j.as_array();
     return base::Span<const Json>{arr.data(), arr.size()};
 }
 
@@ -57,8 +59,8 @@ Result<StrView> string(const Json &j, const base::String &path, usize limit = 40
 }
 
 Result<int> number(const Json &j, const base::String &path, int low, int high) {
-    if ((!j.holds<u64>() && !j.holds<i64>()) || j.as<double>() < low || j.as<double>() > high) return reject(path, "an integer in range");
-    return j.as<int>();
+    if (!json_is_int(j) || json_as<double>(j) < low || json_as<double>(j) > high) return reject(path, "an integer in range");
+    return json_as<int>(j);
 }
 
 base::Optional<int> decimal(StrView token) {
@@ -327,7 +329,7 @@ Result<PhraseLane> lane(const Json &j, const base::String &path, const Outline &
     result.start.measure = outline.measures[static_cast<usize>(*measure - 1)].id;
     if (j.contains("offset")) {
         const auto at = path + ".offset";
-        auto token = string(j.at("offset"), at);
+        auto token = string(json_at(j, "offset"), at);
         if (!token) return base::Unexpected(base::move(token.error()));
         if (*token != "0") {
             const auto value = fraction(*token);
@@ -336,17 +338,17 @@ Result<PhraseLane> lane(const Json &j, const base::String &path, const Outline &
         }
     }
     if (j.contains("staff")) {
-        auto staff = number(j.at("staff"), path + ".staff", 1, INT32_MAX);
+        auto staff = number(json_at(j, "staff"), path + ".staff", 1, INT32_MAX);
         if (!staff) return base::Unexpected(base::move(staff.error()));
         result.start.staff = *staff - 1;
     }
     if (j.contains("voice")) {
-        auto voice = number(j.at("voice"), path + ".voice", 1, 4);
+        auto voice = number(json_at(j, "voice"), path + ".voice", 1, 4);
         if (!voice) return base::Unexpected(base::move(voice.error()));
         result.start.voice = *voice - 1;
     }
     if (j.contains("pitch_mode")) {
-        auto mode = string(j.at("pitch_mode"), path + ".pitch_mode");
+        auto mode = string(json_at(j, "pitch_mode"), path + ".pitch_mode");
         if (!mode) return base::Unexpected(base::move(mode.error()));
         if (*mode == "written") {
             result.domain = PitchDomain::Written;

@@ -32,15 +32,17 @@ struct ToolDef {
 
 [[gnu::noinline]] Json str_list(std::initializer_list<base::StrView> values) {
     Json arr = make_array<Json>();
-    auto &items = arr.get_array();
+    if (values.size() == 0) return arr;
+    auto &items = arr.as_array();
     items.reserve(values.size());
-    for (const base::StrView v : values) items.emplace_back(to_std_sv(v));
+    for (const base::StrView v : values) items.emplace_back(v);
     return arr;
 }
 
 [[gnu::noinline]] Json int_list(std::initializer_list<int> values) {
     Json arr = make_array<Json>();
-    auto &items = arr.get_array();
+    if (values.size() == 0) return arr;
+    auto &items = arr.as_array();
     items.reserve(values.size());
     for (const int v : values) items.emplace_back(v);
     return arr;
@@ -62,9 +64,11 @@ struct ToolDef {
 
 [[gnu::noinline]] Json alternatives(std::initializer_list<SchemaBuilder> builders, const char *description) {
     Json arr = make_array<Json>();
-    auto &items = arr.get_array();
-    items.reserve(builders.size());
-    for (const SchemaBuilder build : builders) items.push_back(build());
+    if (builders.size() > 0) {
+        auto &items = arr.as_array();
+        items.reserve(builders.size());
+        for (const SchemaBuilder build : builders) items.push_back(build());
+    }
 
     Json out = make_object<Json>();
     out["anyOf"] = base::move(arr);
@@ -90,7 +94,7 @@ struct ToolDef {
 
 [[gnu::noinline]] Json object_from(base::Span<const FieldSpec> fields, std::initializer_list<base::StrView> required) {
     Json props = make_object<Json>();
-    for (const FieldSpec &field : fields) props[to_std_sv(field.key)] = field.build();
+    for (const FieldSpec &field : fields) props[field.key] = field.build();
 
     Json out = make_object<Json>();
     out["type"] = "object";
@@ -331,7 +335,7 @@ Json query_schema() {
 
 Json lane_content_schema() {
     Json content = long_text_schema();
-    content["description"] = to_std_sv(base::String(phrase_grammar) + " " + phrase_grace_defaults);
+    content["description"] = base::String(phrase_grammar) + " " + phrase_grace_defaults;
     return content;
 }
 
@@ -347,9 +351,9 @@ Json lanes_schema() {
 
 Json op_name_schema() {
     Json arr = make_array<Json>();
-    auto &items = arr.get_array();
+    auto &items = arr.as_array();
     items.reserve(op_specs().size());
-    for (const OpSpec &spec : op_specs()) items.emplace_back(to_std_sv(spec.name));
+    for (const OpSpec &spec : op_specs()) items.emplace_back(spec.name);
 
     Json out = make_object<Json>();
     out["type"] = "string";
@@ -478,7 +482,7 @@ Json ops_schema() {
         }
     }
     Json props = make_object<Json>();
-    for (const auto &[key, build] : builders) props[to_std_sv(key)] = build();
+    for (const auto &[key, build] : builders) props[key] = build();
 
     Json item = make_object<Json>();
     item["type"] = "object";
@@ -637,7 +641,7 @@ Json declared_tools() {
         {"runtime_configure", "Add a font or replace the ordered SoundFont list.", runtime_configure_schema, false, true},
     };
     Json tools = make_array<Json>();
-    auto &items = tools.get_array();
+    auto &items = tools.as_array();
     items.reserve(sizeof(defs) / sizeof(defs[0]));
     for (const ToolDef &def : defs) items.push_back(build_tool(def));
     return tools;

@@ -128,18 +128,18 @@ int run_server(int argc, char **argv) {
             [hooks] {
                 auto tools = api::tools_json();
                 if (hooks) {
-                    json_push(tools, Json{{"name", "test_owner_state"},
-                                          {"description", "Test-only owner-thread state"},
-                                          {"inputSchema", {{"type", "object"}, {"additionalProperties", false}}}});
-                    json_push(
-                        tools,
-                        Json{{"name", "test_owner_sleep"},
-                             {"description", "Test-only owner-thread stall"},
-                             {"inputSchema",
-                              {{"type", "object"},
-                               {"properties",
-                                {{"ms", {{"type", "integer"}, {"minimum", 1}, {"maximum", 60000}}}, {"barrier", {{"type", "string"}}}}},
-                               {"additionalProperties", false}}}});
+                    json_push(tools, json_obj({{"name", "test_owner_state"},
+                                               {"description", "Test-only owner-thread state"},
+                                               {"inputSchema", json_obj({{"type", "object"}, {"additionalProperties", false}})}}));
+                    json_push(tools,
+                              json_obj({{"name", "test_owner_sleep"},
+                                        {"description", "Test-only owner-thread stall"},
+                                        {"inputSchema",
+                                         json_obj({{"type", "object"},
+                                                   {"properties",
+                                                    json_obj({{"ms", json_obj({{"type", "integer"}, {"minimum", 1}, {"maximum", 60000}})},
+                                                              {"barrier", json_obj({{"type", "string"}})}})},
+                                                   {"additionalProperties", false}})}}));
                 }
                 return tools;
             },

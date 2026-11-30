@@ -1,5 +1,6 @@
 #include <cassert>
 #include <cmath>
+#include <cstdint>
 #include <initializer_list>
 
 #include <base/algo.h>
@@ -36,10 +37,10 @@ base::String child(const base::String &p, View key) { return p.empty() ? base::S
 Result<void> object(const Json &j, const base::String &p, base::Span<const Field> fields) {
     if (!j.is_object()) return fail(p, "wrong type", "an object");
     for (const auto &field : fields) {
-        if (field.required && !j.get_object().contains(field.name)) return fail(child(p, field.name), "missing field", "a value");
+        if (field.required && !j.contains(field.name)) return fail(child(p, field.name), "missing field", "a value");
     }
-    for (const auto &[key, v] : j.get_object()) {
-        const View key_view(key);
+    for (const auto &[key, v] : j.as_object()) {
+        const View key_view = key.view();
         const auto *it = base::find_if(fields.begin(), fields.end(), [&](const Field &f) { return f.name == key_view; });
         if (it == fields.end()) return fail(child(p, key_view), "unknown field", "a supported parameter");
         if (auto checked = it->check(v, child(p, key_view)); !checked) return checked;
@@ -72,7 +73,7 @@ Result<void> text(const Json &j, const base::String &p) {
 
 template <int Min, int Max>
 Result<void> integer(const Json &j, const base::String &p) {
-    if ((!j.holds<u64>() && !j.holds<i64>()) || j.as<double>() < Min || j.as<double>() > Max) {
+    if (!json_is_int(j) || json_as<double>(j) < Min || json_as<double>(j) > Max) {
         return fail(p, "invalid integer", base::format("{}..{}", Min, Max));
     }
     return {};
@@ -86,14 +87,14 @@ Result<void> choice(const Json &j, const base::String &p, std::initializer_list<
 }
 
 Result<void> boolean(const Json &j, const base::String &p) {
-    if (!j.is_boolean()) return fail(p, "wrong type", "true or false");
+    if (!j.is_bool()) return fail(p, "wrong type", "true or false");
     return {};
 }
 
 Result<void> any(const Json &, const base::String &) { return {}; }
 
 Result<void> numeric(const Json &j, const base::String &p) {
-    if (!j.is_number() || !std::isfinite(j.as<double>())) return fail(p, "wrong type", "a finite number");
+    if (!j.is_number() || !std::isfinite(json_as<double>(j))) return fail(p, "wrong type", "a finite number");
     return {};
 }
 
@@ -129,7 +130,7 @@ Result<void> check_fraction(const Json &j, const base::String &p) {
 
 // Any address kind; only a query may name the page, system and spanner segment elements layout builds.
 Result<void> check_address(const Json &j, const base::String &p) {
-    const auto &kind = j.at("kind");
+    const auto &kind = json_at(j, "kind");
     if (kind == "segment") {
         return object(j, p,
                       {{"kind", text<32>, true},
@@ -155,7 +156,7 @@ Result<void> check_address(const Json &j, const base::String &p) {
 
 // The engine refuses to edit what layout builds, so an edit operand's address must be a segment.
 Result<void> check_edit_address(const Json &j, const base::String &p) {
-    if (j.at("kind") != "segment") return fail(child(p, "kind"), "address not editable", "segment");
+    if (json_at(j, "kind") != "segment") return fail(child(p, "kind"), "address not editable", "segment");
     return check_address(j, p);
 }
 
@@ -241,13 +242,13 @@ Result<void> check_grace(const Json &j, const base::String &p) {
 
 Result<void> check_volume(const Json &j, const base::String &p) {
     if (auto checked = numeric(j, p); !checked) return checked;
-    if (j.as<double>() < -120 || j.as<double>() > 24) return fail(p, "out of range", "-120..24");
+    if (json_as<double>(j) < -120 || json_as<double>(j) > 24) return fail(p, "out of range", "-120..24");
     return {};
 }
 
 Result<void> check_balance(const Json &j, const base::String &p) {
     if (auto checked = numeric(j, p); !checked) return checked;
-    if (j.as<double>() < -1 || j.as<double>() > 1) return fail(p, "out of range", "-1..1");
+    if (json_as<double>(j) < -1 || json_as<double>(j) > 1) return fail(p, "out of range", "-1..1");
     return {};
 }
 
@@ -385,7 +386,7 @@ Result<void> validate_arguments(View name, const Json &j) {
                                {"props", list<text<4096>>},
                                {"excerpt", check_eid}});
         if (!checked) return checked;
-        const auto mode = json_sv(j.at("mode"));
+        const auto mode = json_sv(json_at(j, "mode"));
         if (mode == "properties" && !j.contains("target")) return fail("target", "missing field", "an EID or address");
         for (auto key : {"props", "target", "query", "excerpt"}) {
             if (j.contains(key) && !(mode == "properties" && (View(key) == "target" || View(key) == "props")) &&
@@ -394,8 +395,8 @@ Result<void> validate_arguments(View name, const Json &j) {
                 return fail(key, "invalid for mode", mode);
             }
         }
-        if (mode == "elements" && j.contains("excerpt") && j.contains("query") && j.at("query").contains("excerpt") &&
-            j.at("excerpt") != j.at("query").at("excerpt")) {
+        if (mode == "elements" && j.contains("excerpt") && j.contains("query") && json_at(j, "query").contains("excerpt") &&
+            json_at(j, "excerpt") != json_at(json_at(j, "query"), "excerpt")) {
             return fail("excerpt", "conflicting score selectors", "matching excerpt IDs");
         }
         return {};
@@ -432,11 +433,11 @@ Result<void> validate_arguments(View name, const Json &j) {
     if (name == "runtime_info") {
         auto checked = object(j, "", {{"scope", check_scope}, {"query", text<4096>}, {"type", text<4096>}, {"op", text<4096>}});
         if (!checked) return checked;
-        if (j.contains("type") != (j.contains("scope") && j.at("scope") == "type")) {
+        if (j.contains("type") != (j.contains("scope") && json_at(j, "scope") == "type")) {
             return fail("type", "invalid selector", "type only with scope type");
         }
-        if (j.contains("op") && (!j.contains("scope") || j.at("scope") != "ops")) return fail("op", "invalid selector", "scope ops");
-        if (j.contains("query") && (!j.contains("scope") || j.at("scope") != "instruments")) {
+        if (j.contains("op") && (!j.contains("scope") || json_at(j, "scope") != "ops")) return fail("op", "invalid selector", "scope ops");
+        if (j.contains("query") && (!j.contains("scope") || json_at(j, "scope") != "instruments")) {
             return fail("query", "invalid selector", "scope instruments");
         }
         return {};
@@ -470,7 +471,7 @@ Result<void> validate_tool(base::StrView name, const Json &j) { return validate_
 Result<void> validate_op(const Json &j, usize index) {
     const auto path = base::format("ops[{}]", index);
     if (!j.is_object() || !j.contains("op")) return fail(path + ".op", "missing operation", "an operation name");
-    const auto &name = j.at("op");
+    const auto &name = json_at(j, "op");
     if (!name.is_string()) return fail(path + ".op", "unknown operation", "a runtime_info ops entry");
     const OpSpec *spec = find_op_spec(json_sv(name));
     if (!spec) return fail(path + ".op", "unknown operation", "a runtime_info ops entry");

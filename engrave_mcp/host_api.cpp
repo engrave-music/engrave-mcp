@@ -132,7 +132,7 @@ Json boundary(F &&fn) {
 
 Result<base::Optional<u64>> revision_arg(const Json &j) {
     if (!j.contains("expected_revision")) return base::Optional<u64>{base::nullopt};
-    auto rev = decode_revision(j.at("expected_revision"));
+    auto rev = decode_revision(json_at(j, "expected_revision"));
     if (!rev) return base::Unexpected(base::move(rev.error()));
     return base::Optional<u64>{*rev};
 }
@@ -185,28 +185,28 @@ Json encoded_array(const base::Vec<T> &values) {
 }
 
 Result<Json> describe(engrave::Engine &engine, const Json &j, base::StrView scope) {
-    if (scope == "types") return Json{{"scope", to_std_sv(scope)}, {"types", encoded_array(engine.describe())}};
-    if (scope == "styles") return Json{{"scope", to_std_sv(scope)}, {"styles", encoded_array(engine.describe_styles())}};
-    auto info = engine.describe(json_sv(j.at("type")));
+    if (scope == "types") return json_obj({{"scope", scope}, {"types", encoded_array(engine.describe())}});
+    if (scope == "styles") return json_obj({{"scope", scope}, {"styles", encoded_array(engine.describe_styles())}});
+    auto info = engine.describe(json_sv(json_at(j, "type")));
     if (!info) return base::Unexpected(api_error(info.error()));
-    return Json{{"scope", to_std_sv(scope)}, {"type", encode(*info)}};
+    return json_obj({{"scope", scope}, {"type", encode(*info)}});
 }
 
 base::Vec<base::String> json_strings(const Json &array) {
     base::Vec<base::String> result;
-    for (const auto &item : array.get_array()) result.push_back(json_string(item));
+    for (const auto &item : array.as_array()) result.push_back(json_string(item));
     return result;
 }
 
 template <class Fn>
 Result<Json> run_checkpoint_op(const Json &j, engrave::Document &doc, base::String token, Fn &&fn) {
-    auto out = fn(doc, json_sv(j.at("name")));
+    auto out = fn(doc, json_sv(json_at(j, "name")));
     if (!out) {
         auto e = api_error(out.error());
         e.document = base::move(token);
         return base::Unexpected(base::move(e));
     }
-    return Json{{"ok", true}, {"revision", to_std_sv(base::format("{}", doc.revision()))}};
+    return json_obj({{"ok", true}, {"revision", base::format("{}", doc.revision())}});
 }
 } // namespace
 
@@ -251,11 +251,11 @@ struct HostApi::Impl {
         auto token = base::format("doc-{}-{}", session, next++);
         auto outline = doc->outline();
         if (!outline) return base::Unexpected(api_error(outline.error()));
-        Json out = {{"ok", true},
-                    {"outline", encode(*outline)},
-                    {"document", to_std_sv(token)},
-                    {"revision", to_std_sv(base::format("{}", doc->revision()))},
-                    {"diagnostics", encoded_array(doc->diagnostics())}};
+        Json out = json_obj({{"ok", true},
+                             {"outline", encode(*outline)},
+                             {"document", token},
+                             {"revision", base::format("{}", doc->revision())},
+                             {"diagnostics", encoded_array(doc->diagnostics())}});
         documents.emplace(token, base::move(doc));
         return out;
     }
@@ -324,23 +324,23 @@ Json HostApi::open(const Json &j) {
         if (auto ok = impl_->capacity(); !ok) return base::Unexpected(base::move(ok.error()));
         engrave::OpenOptions options;
         if (j.contains("format")) {
-            auto fmt = input_format(json_sv(j.at("format")));
+            auto fmt = input_format(json_sv(json_at(j, "format")));
             if (!fmt) return base::Unexpected(base::move(fmt.error()));
             options.format = *fmt;
         }
         if (j.contains("filename_hint")) {
-            auto hint = detail::path(j.at("filename_hint"));
+            auto hint = detail::path(json_at(j, "filename_hint"));
             if (!hint) return base::Unexpected(base::move(hint.error()));
             options.filename_hint = base::move(*hint);
         }
-        if (j.contains("strict_ids")) options.strict_ids = j.at("strict_ids").get<bool>();
+        if (j.contains("strict_ids")) options.strict_ids = json_as<bool>(json_at(j, "strict_ids"));
         engrave::Result<base::Box<engrave::Document>> opened;
         if (j.contains("path")) {
-            auto p = detail::path(j.at("path"));
+            auto p = detail::path(json_at(j, "path"));
             if (!p) return base::Unexpected(base::move(p.error()));
             opened = impl_->engine->open(*p, options);
         } else {
-            auto bytes = base64(json_sv(j.at("data")));
+            auto bytes = base64(json_sv(json_at(j, "data")));
             if (!bytes) return base::Unexpected(base::move(bytes.error()));
             opened = impl_->engine->open(*bytes, options);
         }
@@ -357,7 +357,7 @@ Json HostApi::create_document(const Json &j) {
         engrave::CreateOptions o;
         if (!j.contains("template_path")) o.template_id = json_value<base::String>(j, "template_id", "Treble_Clef");
         if (j.contains("template_path")) {
-            auto tp = detail::path(j.at("template_path"));
+            auto tp = detail::path(json_at(j, "template_path"));
             if (!tp) return base::Unexpected(base::move(tp.error()));
             o.template_path = base::move(*tp);
         }
@@ -375,12 +375,12 @@ Json HostApi::close(const Json &j) {
     return boundary([&]() -> Result<Json> {
         if (auto ok = impl_->check_thread(); !ok) return base::Unexpected(base::move(ok.error()));
         if (auto ok = detail::validate_tool("score_close", j); !ok) return base::Unexpected(base::move(ok.error()));
-        const auto token = json_string(j.at("document"));
+        const auto token = json_string(json_at(j, "document"));
         if (impl_->borrowed.contains(token)) {
             return base::Unexpected(HostError{"InvalidArgument", "document is in use by with_document", {}, token});
         }
         if (!impl_->documents.erase(token)) return base::Unexpected(HostError{"NotFound", "unknown or closed document", {}, token});
-        return Json{{"ok", true}};
+        return json_obj({{"ok", true}});
     });
 }
 
@@ -390,7 +390,7 @@ Json HostApi::outline(const Json &j) {
         if (auto ok = detail::validate_tool("score_outline", j); !ok) return base::Unexpected(base::move(ok.error()));
         auto expected = revision_arg(j);
         if (!expected) return base::Unexpected(base::move(expected.error()));
-        const auto token = json_string(j.at("document"));
+        const auto token = json_string(json_at(j, "document"));
         auto doc = impl_->get(token, *expected);
         if (!doc) return base::Unexpected(base::move(doc.error()));
         engrave::ScoreSel selection{};
@@ -401,7 +401,7 @@ Json HostApi::outline(const Json &j) {
         }
         auto result = (*doc)->outline(selection);
         if (!result) return document_error(result.error(), token);
-        return Json{{"ok", true}, {"revision", to_std_sv(base::format("{}", (*doc)->revision()))}, {"outline", encode(*result)}};
+        return json_obj({{"ok", true}, {"revision", base::format("{}", (*doc)->revision())}, {"outline", encode(*result)}});
     });
 }
 
@@ -411,11 +411,11 @@ Json HostApi::query(const Json &j) {
         if (auto ok = detail::validate_tool("score_query", j); !ok) return base::Unexpected(base::move(ok.error()));
         auto expected = revision_arg(j);
         if (!expected) return base::Unexpected(base::move(expected.error()));
-        const auto token = json_string(j.at("document"));
+        const auto token = json_string(json_at(j, "document"));
         auto doc = impl_->get(token, *expected);
         if (!doc) return base::Unexpected(base::move(doc.error()));
-        const auto mode = json_sv(j.at("mode"));
-        Json result = {{"ok", true}, {"mode", to_std_sv(mode)}, {"revision", to_std_sv(base::format("{}", (*doc)->revision()))}};
+        const auto mode = json_sv(json_at(j, "mode"));
+        Json result = json_obj({{"ok", true}, {"mode", mode}, {"revision", base::format("{}", (*doc)->revision())}});
         if (mode == "elements") {
             auto q = decode_query(json_value<Json>(j, "query", make_object<Json>()));
             if (!q) return base::Unexpected(base::move(q.error()));
@@ -428,9 +428,9 @@ Json HostApi::query(const Json &j) {
             if (!out) return document_error(out.error(), token);
             json_merge(result, encode(*out));
         } else if (mode == "properties") {
-            auto target = decode_ref(j.at("target"));
+            auto target = decode_ref(json_at(j, "target"));
             if (!target) return base::Unexpected(base::move(target.error()));
-            auto out = (*doc)->get(*target, j.contains("props") ? json_strings(j.at("props")) : base::Vec<base::String>{});
+            auto out = (*doc)->get(*target, j.contains("props") ? json_strings(json_at(j, "props")) : base::Vec<base::String>{});
             if (!out) return document_error(out.error(), token);
             result["properties"] = encoded_array(*out);
         } else if (mode == "page_count") {
@@ -464,7 +464,7 @@ Json HostApi::read_music(const Json &j) {
         if (auto ok = detail::validate_tool("score_read_music", j); !ok) return base::Unexpected(base::move(ok.error()));
         auto expected = revision_arg(j);
         if (!expected) return base::Unexpected(base::move(expected.error()));
-        const auto token = json_string(j.at("document"));
+        const auto token = json_string(json_at(j, "document"));
         auto doc = impl_->get(token, *expected);
         if (!doc) return base::Unexpected(base::move(doc.error()));
         auto score = detail::score(j);
@@ -479,7 +479,7 @@ Json HostApi::read_music(const Json &j) {
         for (auto key : {"staves", "voices"}) {
             if (!j.contains(key)) continue;
             auto &indices = base::StrView(key) == "staves" ? range.staves : range.voices;
-            for (const auto &n : j.at(key).get_array()) indices.push_back(n.as<int>() - 1);
+            for (const auto &n : json_at(j, key).as_array()) indices.push_back(json_as<int>(n) - 1);
         }
         auto window = (*doc)->read_music(range);
         if (!window) return document_error(window.error(), token);
@@ -493,7 +493,7 @@ Json HostApi::write_phrase(const Json &j, const std::atomic<bool> *cancelled) {
         if (auto ok = detail::validate_tool("score_write_phrase", j); !ok) return base::Unexpected(base::move(ok.error()));
         auto expected = revision_arg(j);
         if (!expected) return base::Unexpected(base::move(expected.error()));
-        const auto token = json_string(j.at("document"));
+        const auto token = json_string(json_at(j, "document"));
         auto doc = impl_->get(token, *expected);
         if (!doc) return base::Unexpected(base::move(doc.error()));
         if (cancelled && cancelled->load(std::memory_order_acquire)) {
@@ -503,7 +503,7 @@ Json HostApi::write_phrase(const Json &j, const std::atomic<bool> *cancelled) {
         if (!score) return base::Unexpected(base::move(score.error()));
         auto outline = (*doc)->outline(*score);
         if (!outline) return document_error(outline.error(), token);
-        auto phrase = decode_phrase(j.at("lanes"), *outline, *score);
+        auto phrase = decode_phrase(json_at(j, "lanes"), *outline, *score);
         if (!phrase) return base::Unexpected(base::move(phrase.error()));
         const CancelPoll cancel{cancelled};
         auto edited = (*doc)->write_phrase(*phrase, {*expected, engrave::EditMode::Atomic, cancel.fn()});
@@ -513,9 +513,8 @@ Json HostApi::write_phrase(const Json &j, const std::atomic<bool> *cancelled) {
             error.op_index.reset();
             return base::Unexpected(base::move(error));
         }
-        return Json{{"ok", true},
-                    {"revision", to_std_sv(base::format("{}", edited->revision))},
-                    {"diagnostics", encoded_array(edited->diagnostics)}};
+        return json_obj(
+            {{"ok", true}, {"revision", base::format("{}", edited->revision)}, {"diagnostics", encoded_array(edited->diagnostics)}});
     });
 }
 
@@ -533,13 +532,13 @@ Json HostApi::edit(const Json &j, const std::atomic<bool> *cancelled) {
         }
         auto expected = revision_arg(j);
         if (!expected) return base::Unexpected(base::move(expected.error()));
-        const auto token = json_string(j.at("document"));
+        const auto token = json_string(json_at(j, "document"));
         auto doc = impl_->get(token, *expected);
         if (!doc) return base::Unexpected(base::move(doc.error()));
         if (cancelled && cancelled->load(std::memory_order_acquire)) {
             return base::Unexpected(HostError{"Cancelled", "batch cancelled before edit", {}, token});
         }
-        auto batch_res = decode_batch(j.at("ops"), *impl_->catalogue);
+        auto batch_res = decode_batch(json_at(j, "ops"), *impl_->catalogue);
         if (!batch_res) {
             auto err = base::move(batch_res.error());
             err.applied = 0;
@@ -595,7 +594,7 @@ Json HostApi::checkpoint(const Json &j, const std::atomic<bool> *cancelled) {
         if (auto ok = detail::validate_tool("checkpoint", j); !ok) return base::Unexpected(base::move(ok.error()));
         auto expected = revision_arg(j);
         if (!expected) return base::Unexpected(base::move(expected.error()));
-        const auto token = json_string(j.at("document"));
+        const auto token = json_string(json_at(j, "document"));
         auto doc = impl_->get(token, *expected);
         if (!doc) return base::Unexpected(base::move(doc.error()));
         const CancelPoll cancel{cancelled};
@@ -610,7 +609,7 @@ Json HostApi::restore_checkpoint(const Json &j) {
         if (auto ok = detail::validate_tool("restore_checkpoint", j); !ok) return base::Unexpected(base::move(ok.error()));
         auto expected = revision_arg(j);
         if (!expected) return base::Unexpected(base::move(expected.error()));
-        const auto token = json_string(j.at("document"));
+        const auto token = json_string(json_at(j, "document"));
         auto doc = impl_->get(token, *expected);
         if (!doc) return base::Unexpected(base::move(doc.error()));
         return run_checkpoint_op(j, **doc, token, [](engrave::Document &d, base::StrView name) { return d.restore_checkpoint(name); });
@@ -623,7 +622,7 @@ Json HostApi::drop_checkpoint(const Json &j) {
         if (auto ok = detail::validate_tool("drop_checkpoint", j); !ok) return base::Unexpected(base::move(ok.error()));
         auto expected = revision_arg(j);
         if (!expected) return base::Unexpected(base::move(expected.error()));
-        const auto token = json_string(j.at("document"));
+        const auto token = json_string(json_at(j, "document"));
         auto doc = impl_->get(token, *expected);
         if (!doc) return base::Unexpected(base::move(doc.error()));
         return run_checkpoint_op(j, **doc, token, [](engrave::Document &d, base::StrView name) { return d.drop_checkpoint(name); });
@@ -678,15 +677,15 @@ Json operation_catalogue(base::StrView requested) {
         Json fields = make_object<Json>();
         Json required = make_array<Json>();
         for (const OpFieldSpec &field : spec.fields) {
-            fields[to_std_sv(field.name)] = field.doc_override ? field.doc_override : default_op_field_doc(field.kind);
+            fields[field.name] = field.doc_override ? field.doc_override : default_op_field_doc(field.kind);
             if (field.required) json_push(required, field.name);
         }
-        const auto op_name = to_std_sv(spec.name);
         Json example = spec.example();
-        example["op"] = op_name;
+        example["op"] = spec.name;
         json_push(
             entries,
-            Json{{"op", op_name}, {"fields", base::move(fields)}, {"required", base::move(required)}, {"example", base::move(example)}});
+            json_obj(
+                {{"op", spec.name}, {"fields", base::move(fields)}, {"required", base::move(required)}, {"example", base::move(example)}}));
     }
     return entries;
 }
@@ -718,15 +717,16 @@ Json HostApi::runtime_info(const Json &j) {
                 }
                 Json drums = make_array<Json>();
                 for (const auto &d : i.drums) {
-                    json_push(drums, Json{{"key", d.key}, {"name", to_std_sv(d.name)}, {"line", d.line}, {"voice", d.default_voice + 1}});
+                    json_push(drums, json_obj({{"key", d.key}, {"name", d.name}, {"line", d.line}, {"voice", d.default_voice + 1}}));
                 }
-                json_push(instruments, Json{{"id", to_std_sv(i.id)},
-                                            {"name", to_std_sv(i.name)},
-                                            {"group_id", to_std_sv(i.group_id)},
-                                            {"staff_count", i.staff_count},
-                                            {"uses_drumset", i.uses_drumset},
-                                            {"transpose", {{"diatonic", i.transpose.diatonic}, {"chromatic", i.transpose.chromatic}}},
-                                            {"drums", base::move(drums)}});
+                json_push(instruments,
+                          json_obj({{"id", i.id},
+                                    {"name", i.name},
+                                    {"group_id", i.group_id},
+                                    {"staff_count", i.staff_count},
+                                    {"uses_drumset", i.uses_drumset},
+                                    {"transpose", json_obj({{"diatonic", i.transpose.diatonic}, {"chromatic", i.transpose.chromatic}})},
+                                    {"drums", base::move(drums)}}));
             }
             catalog["instruments"] = base::move(instruments);
         }
@@ -735,20 +735,19 @@ Json HostApi::runtime_info(const Json &j) {
         caps.soundfonts = opts.soundfonts;
         Json fonts = make_array<Json>();
         for (const auto &path : opts.fonts) json_push(fonts, detail::path_text(path));
-        Json result{{"ok", true},
-                    {"tool_revision", "3"},
-                    {"capabilities", encode(caps)},
-                    {"fonts", fonts},
-                    {"limits",
-                     {{"input_bytes", engrave::max_input_bytes},
-                      {"uncompressed_file_bytes", engrave::max_uncompressed_file_bytes},
-                      {"base64_chars", ((engrave::max_input_bytes + 2) / 3) * 4},
-                      {"batch_ops", 1024},
-                      {"query_results", engrave::max_query_results},
-                      {"output_bytes", impl_->limits.output_bytes},
-                      {"deadline_ms", impl_->limits.deadline.as_ms()},
-                      {"cancellation", "cooperative"},
-                      {"transport_request_bytes", transport_request_limit}}}};
+        Json result = json_obj({{"ok", true},
+                                {"tool_revision", "3"},
+                                {"capabilities", encode(caps)},
+                                {"fonts", base::move(fonts)},
+                                {"limits", json_obj({{"input_bytes", engrave::max_input_bytes},
+                                                     {"uncompressed_file_bytes", engrave::max_uncompressed_file_bytes},
+                                                     {"base64_chars", ((engrave::max_input_bytes + 2) / 3) * 4},
+                                                     {"batch_ops", 1024},
+                                                     {"query_results", engrave::max_query_results},
+                                                     {"output_bytes", impl_->limits.output_bytes},
+                                                     {"deadline_ms", impl_->limits.deadline.as_ms()},
+                                                     {"cancellation", "cooperative"},
+                                                     {"transport_request_bytes", transport_request_limit}})}});
         json_merge(result, catalog);
         return result;
     });
@@ -762,7 +761,7 @@ Json HostApi::configure(const Json &j) {
         auto next = std::make_shared<RuntimeAssets>(*impl_->assets);
         std::shared_ptr<const AssetFile> new_font;
         if (j.contains("add_font")) {
-            auto p = detail::path(j.at("add_font"));
+            auto p = detail::path(json_at(j, "add_font"));
             if (!p) return base::Unexpected(base::move(p.error()));
             auto font = copy_asset(*p);
             if (!font) return base::Unexpected(base::move(font.error()));
@@ -785,7 +784,7 @@ Json HostApi::configure(const Json &j) {
         if (replace_soundfonts) {
             next->soundfonts.clear();
             base::Vec<base::String> paths;
-            for (const auto &item : j.at("soundfonts").get_array()) {
+            for (const auto &item : json_at(j, "soundfonts").as_array()) {
                 auto p = detail::path(item);
                 if (!p) return base::Unexpected(base::move(p.error()));
                 auto f = copy_asset(*p);

@@ -43,16 +43,16 @@ const Json &schemas() {
 }
 
 const Json &definition(base::StrView name) {
-    for (const auto &tool : schemas().get_array()) {
-        if (json_sv(tool.at("name")) == name) return tool;
+    for (const auto &tool : schemas().as_array()) {
+        if (json_sv(json_at(tool, "name")) == name) return tool;
     }
     throw std::logic_error("missing tool definition");
 }
 } // namespace
 
-base::String ToolSpec::description() const { return json_string(definition(name).at("description")); }
+base::String ToolSpec::description() const { return json_string(json_at(definition(name), "description")); }
 
-const Json &ToolSpec::input_schema() const { return definition(name).at("inputSchema"); }
+const Json &ToolSpec::input_schema() const { return json_at(definition(name), "inputSchema"); }
 
 base::Span<const ToolSpec> registry() noexcept { return specs; }
 
@@ -79,19 +79,22 @@ void validate_registry() {
     auto tools = tools_json();
     if (schemas().size() != specs.size()) throw std::logic_error("tool count mismatch");
     HashSet<base::String> names;
-    for (const auto &tool : schemas().get_array()) {
-        const auto name = json_string(tool.at("name"));
+    for (const auto &tool : schemas().as_array()) {
+        const auto name = json_string(json_at(tool, "name"));
         if (!names.insert(name).second || !find_tool(name)) throw std::logic_error("duplicate or unknown schema definition");
     }
     const auto &published =
-        definition("score_edit").at("inputSchema").at("properties").at("ops").at("items").at("properties").at("op").at("enum");
+        json_at(json_at(json_at(json_at(json_at(json_at(json_at(definition("score_edit"), "inputSchema"), "properties"), "ops"), "items"),
+                                "properties"),
+                        "op"),
+                "enum");
     if (published.size() != operation_names.size() || op_specs().size() != operation_names.size()) {
         throw std::logic_error("edit operation count mismatch");
     }
     for (usize i = 0; i < op_specs().size(); ++i) {
         if (published[i] != op_specs()[i].name) throw std::logic_error("edit operation wire order mismatch");
     }
-    const auto &published_arr = published.get_array();
+    const auto &published_arr = published.as_array();
     for (auto name : operation_names) {
         if (base::none_of(published_arr.begin(), published_arr.end(), [&](const Json &entry) { return entry == name; })) {
             throw std::logic_error("missing edit operation");
@@ -99,7 +102,7 @@ void validate_registry() {
     }
     names.clear();
     for (usize i = 0; i < specs.size(); ++i) {
-        if (json_sv(tools[i].at("name")) != specs[i].name || !names.insert(base::String(specs[i].name)).second) {
+        if (json_sv(json_at(tools[i], "name")) != specs[i].name || !names.insert(base::String(specs[i].name)).second) {
             throw std::logic_error("tool table mismatch");
         }
     }

@@ -109,7 +109,6 @@ cc_pch(
     deps = [
         ":host_defines",
         "@base",
-        "@glaze",
         "@gtl",
         "@unordered_dense",
     ],
@@ -129,7 +128,6 @@ cc_library(
         "@amc",
         "@base",
         "@engrave//:public_headers",
-        "@glaze",
         "@unordered_dense",
     ],
 )
@@ -152,7 +150,6 @@ cc_library(
         "@amc",
         "@base",
         "@engrave",
-        "@glaze",
         "@unordered_dense",
     ],
 )
@@ -221,7 +218,6 @@ cc_library(
         "@asio",
         "@base",
         "@dyn",
-        "@glaze",
         "@unordered_dense",
     ],
 )
@@ -263,7 +259,6 @@ cc_binary(
     deps = [
         ":engrave_mcp_core",
         "@base",
-        "@glaze",
         "@gtest",
     ] + WIN_MANIFEST_DEPS,
 )
@@ -277,7 +272,6 @@ cc_binary(
     deps = [
         ":engrave_mcp_core",
         "@base",
-        "@glaze",
     ] + WIN_MANIFEST_DEPS,
 )
 

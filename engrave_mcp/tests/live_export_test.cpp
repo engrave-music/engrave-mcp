@@ -69,10 +69,11 @@ int main(int argc, char **argv) {
                 auto target = engrave::fs::join(out, fmt);
                 if (svg) value_fs(engrave::fs::create_directories(target));
                 auto request = decode_export(
-                    {{"document", "doc-oracle-1"},
-                     {"format", fmt},
-                     {"options", svg || pdf ? Json{{"first_page", 0}, {"last_page", pdf ? -1 : 0}} : music::make_object<Json>()},
-                     {"path", music::to_std_sv(engrave::fs::to_generic(target))}});
+                    music::json_obj({{"document", "doc-oracle-1"},
+                                     {"format", fmt},
+                                     {"options", svg || pdf ? music::json_obj({{"first_page", 0}, {"last_page", pdf ? -1 : 0}}) :
+                                                              music::make_object<Json>()},
+                                     {"path", engrave::fs::to_generic(target)}}));
                 if (!request) throw std::runtime_error(request.error().message.c_str());
                 base::Vec<base::u8> expected;
                 if (svg || pdf) {
@@ -97,7 +98,7 @@ int main(int argc, char **argv) {
                 tiny.output_bytes = 1;
                 auto limited = live_export(*doc, denied_request, tiny, [] { return false; }, ExportTiming::Clock::now(), timing);
                 if (limited || limited.error().code != "ResourceLimit") throw std::runtime_error("output limit failed");
-                const auto path = music::json_string(actual->at("artifacts")[0].at("path"));
+                const auto path = music::json_string(music::json_at(music::json_at(*actual, "artifacts")[0], "path"));
                 if (fmt_sv == "mscz" || pdf) {
                     // PDF has volatile Cairo metadata, including compressed streams.
                     // The Python harness compares complete golden.describe_pdf descriptors.

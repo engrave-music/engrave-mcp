@@ -181,7 +181,6 @@ def audit(native: Path, public: Path) -> list[str]:
                     or name == "asio.hpp"
                     or name.startswith("asio/")
                     or name.startswith("base/")
-                    or name.startswith("glaze/")
                     or name.startswith("gtest/")
                     or name.startswith("gtl/")
                     or name.startswith("dyn/")

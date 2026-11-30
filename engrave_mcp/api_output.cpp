@@ -6,13 +6,13 @@
 #include <cstdlib>
 #include <limits>
 #include <stdexcept>
-#include <string>
 #include <system_error>
 
 #include <base/algo.h>
 #include <base/box.h>
 #include <base/expected.h>
 #include <base/fmt.h>
+#include <base/json.h>
 #include <base/optional.h>
 #include <base/span.h>
 #include <base/str_view.h>
@@ -25,7 +25,6 @@
 #include <base/vec.h>
 #include <engrave/fs.h>
 #include <engrave/testing/write470.h>
-#include <glaze/json/write.hpp>
 
 #include "api_json_internal.h"
 #include "audio_budget.h"
@@ -40,34 +39,8 @@
 
 namespace music::api {
 
-namespace detail {
-// Alphabetical member order matches Json (gtl::btree_map-backed) key order;
-// external linkage is required by Glaze's pure reflection.
-struct PositionElementWire {
-    i32 id = 0;
-    i32 page = 0;
-    f64 sx = 0;
-    f64 sy = 0;
-    f64 x = 0;
-    f64 y = 0;
-};
-
-struct PositionEventWire {
-    i32 elid = 0;
-    i32 position = 0;
-};
-
-struct PositionPageSizeWire {
-    f64 height = 0;
-    f64 width = 0;
-};
-} // namespace detail
-
 namespace {
 using detail::invalid_error;
-using detail::PositionElementWire;
-using detail::PositionEventWire;
-using detail::PositionPageSizeWire;
 
 constexpr usize k_diagnostic_limit = 16384;
 
@@ -103,16 +76,9 @@ HostError with_destination(HostError error, base::StrView requested) {
 
 template <class T>
 void assign_if(const Json &j, const char *key, T &out) {
-    if (!j.contains(key)) return;
-    if constexpr (base::SameAs<T, bool>) {
-        out = j.at(key).get<bool>();
-    } else if constexpr (base::SameAs<T, base::String>) {
-        out = json_string(j.at(key));
-    } else if constexpr (base::Integral<T> || base::FloatingPoint<T>) {
-        out = j.at(key).as<T>();
-    } else {
-        out = j.at(key).get<T>();
-    }
+    const Json *found = j.find(key);
+    if (!found) return;
+    out = json_as<T>(*found);
 }
 
 // Keep only one position object at a time in the JSON encoder. The engine's
@@ -133,7 +99,7 @@ Result<base::Vec<u8>> position_json(const engrave::Positions &positions, const e
         return {};
     };
 
-    std::string item;
+    base::JsonWriter writer;
     if (auto ok = append("{\"elements\":["); !ok) return base::Unexpected(base::move(ok.error()));
     bool first = true;
     for (const auto &e : positions.elements) {
@@ -141,10 +107,22 @@ Result<base::Vec<u8>> position_json(const engrave::Positions &positions, const e
             if (auto ok = append(","); !ok) return base::Unexpected(base::move(ok.error()));
         }
         first = false;
-        item.clear();
-        const PositionElementWire wire{.id = e.id, .page = e.page, .sx = e.sx, .sy = e.sy, .x = e.x, .y = e.y};
-        if (glz::write_json(wire, item)) return base::Unexpected(HostError{"EngineFailure", "cannot serialize position element"});
-        if (auto ok = append(item); !ok) return base::Unexpected(base::move(ok.error()));
+        writer.clear();
+        writer.begin_object();
+        writer.key("id");
+        writer.write_int(e.id);
+        writer.key("page");
+        writer.write_int(e.page);
+        writer.key("sx");
+        writer.write_f64(e.sx);
+        writer.key("sy");
+        writer.write_f64(e.sy);
+        writer.key("x");
+        writer.write_f64(e.x);
+        writer.key("y");
+        writer.write_f64(e.y);
+        writer.end_object();
+        if (auto ok = append(writer.view()); !ok) return base::Unexpected(base::move(ok.error()));
     }
     if (auto ok = append("],\"events\":["); !ok) return base::Unexpected(base::move(ok.error()));
     first = true;
@@ -153,16 +131,24 @@ Result<base::Vec<u8>> position_json(const engrave::Positions &positions, const e
             if (auto ok = append(","); !ok) return base::Unexpected(base::move(ok.error()));
         }
         first = false;
-        item.clear();
-        const PositionEventWire wire{.elid = e.elid, .position = e.position};
-        if (glz::write_json(wire, item)) return base::Unexpected(HostError{"EngineFailure", "cannot serialize position event"});
-        if (auto ok = append(item); !ok) return base::Unexpected(base::move(ok.error()));
+        writer.clear();
+        writer.begin_object();
+        writer.key("elid");
+        writer.write_int(e.elid);
+        writer.key("position");
+        writer.write_int(e.position);
+        writer.end_object();
+        if (auto ok = append(writer.view()); !ok) return base::Unexpected(base::move(ok.error()));
     }
-    item.clear();
-    const PositionPageSizeWire page_size{.height = positions.page_height, .width = positions.page_width};
-    if (glz::write_json(page_size, item)) return base::Unexpected(HostError{"EngineFailure", "cannot serialize page size"});
+    writer.clear();
+    writer.begin_object();
+    writer.key("height");
+    writer.write_f64(positions.page_height);
+    writer.key("width");
+    writer.write_f64(positions.page_width);
+    writer.end_object();
     if (auto ok = append("],\"page_size\":"); !ok) return base::Unexpected(base::move(ok.error()));
-    if (auto ok = append(item); !ok) return base::Unexpected(base::move(ok.error()));
+    if (auto ok = append(writer.view()); !ok) return base::Unexpected(base::move(ok.error()));
     if (auto ok = append("}"); !ok) return base::Unexpected(base::move(ok.error()));
     return result;
 }
@@ -265,30 +251,31 @@ Result<engrave::AudioOptions> effective_mix(engrave::Document &document, const E
 
 Result<ExportRequest> decode_export(const Json &j) {
     auto destination_error = [&](HostError error) -> Result<ExportRequest> {
-        if (j.contains("path") && j.at("path").is_string()) {
-            error.message = destination_message(json_sv(j.at("path")), error.message);
+        if (j.contains("path") && json_at(j, "path").is_string()) {
+            error.message = destination_message(json_sv(json_at(j, "path")), error.message);
         }
         return base::Unexpected(base::move(error));
     };
     if (auto ok = detail::validate_tool("score_export", j); !ok) return destination_error(base::move(ok.error()));
     ExportRequest result;
-    result.document = json_string(j.at("document"));
+    result.document = json_string(json_at(j, "document"));
     if (j.contains("expected_revision")) {
-        auto revision = decode_revision(j.at("expected_revision"));
+        auto revision = decode_revision(json_at(j, "expected_revision"));
         if (!revision) return base::Unexpected(base::move(revision.error()));
         result.expected_revision = *revision;
     }
-    const auto format = json_sv(j.at("format"));
+    const auto format = json_sv(json_at(j, "format"));
     result.destination.directory = format == "png" || format == "svg";
-    auto dest_path = detail::path(j.at("path"));
+    auto dest_path = detail::path(json_at(j, "path"));
     if (!dest_path) return destination_error(base::move(dest_path.error()));
     result.destination.path = base::move(*dest_path);
-    result.destination.requested_path = json_string(j.at("path"));
+    result.destination.requested_path = json_string(json_at(j, "path"));
     if (result.destination.path.empty()) return destination_error(invalid_error("destination path is empty"));
     const auto options = json_value<Json>(j, "options", make_object<Json>());
     const auto render_fmt = render_format(format);
     const auto audio_fmt = audio_format(format);
-    for (const auto &[key, value] : options.get_object()) {
+    for (const auto &[key, value] : options.as_object()) {
+        base::ignore = value;
         bool valid = false;
         if (key == "midi_expand_repeats" || key == "midi_rpns") {
             valid = format == "midi";
@@ -346,21 +333,21 @@ Result<ExportRequest> decode_export(const Json &j) {
         assign_if(options, "reverb", o.reverb);
         assign_if(options, "reverb_send", o.reverb_send);
         assign_if(options, "sample_rate", o.sample_rate);
-        if (options.contains("master_volume_db")) o.master_volume_db = options.at("master_volume_db").as<f64>();
-        if (options.contains("master_balance")) o.master_balance = options.at("master_balance").as<f64>();
+        if (options.contains("master_volume_db")) o.master_volume_db = json_as<f64>(json_at(options, "master_volume_db"));
+        if (options.contains("master_balance")) o.master_balance = json_as<f64>(json_at(options, "master_balance"));
         if (options.contains("tracks")) {
-            for (const auto &t : options.at("tracks").get_array()) {
+            for (const auto &t : json_at(options, "tracks").as_array()) {
                 engrave::AudioTrackOptions track;
-                track.track = t.at("track").as<i32>();
-                if (t.contains("volume_db")) track.volume_db = t.at("volume_db").as<f64>();
-                if (t.contains("balance")) track.balance = t.at("balance").as<f64>();
-                if (t.contains("mute")) track.mute = t.at("mute").get<bool>();
-                if (t.contains("solo")) track.solo = t.at("solo").get<bool>();
-                if (t.contains("preset")) track.preset = json_string(t.at("preset"));
-                if (t.contains("soundfont") && !t.at("soundfont").is_null()) {
-                    const auto &sf = t.at("soundfont");
+                track.track = json_as<i32>(json_at(t, "track"));
+                if (t.contains("volume_db")) track.volume_db = json_as<f64>(json_at(t, "volume_db"));
+                if (t.contains("balance")) track.balance = json_as<f64>(json_at(t, "balance"));
+                if (t.contains("mute")) track.mute = json_as<bool>(json_at(t, "mute"));
+                if (t.contains("solo")) track.solo = json_as<bool>(json_at(t, "solo"));
+                if (t.contains("preset")) track.preset = json_string(json_at(t, "preset"));
+                if (t.contains("soundfont") && !json_at(t, "soundfont").is_null()) {
+                    const auto &sf = json_at(t, "soundfont");
                     track.soundfont =
-                        sf.is_string() ? engrave::SoundFontSelection(json_string(sf)) : engrave::SoundFontSelection(sf.as<i32>());
+                        sf.is_string() ? engrave::SoundFontSelection(json_string(sf)) : engrave::SoundFontSelection(json_as<i32>(sf));
                 }
                 o.tracks.push_back(base::move(track));
             }
@@ -374,7 +361,7 @@ Result<ExportRequest> decode_export(const Json &j) {
 }
 
 Json encode(const Artifact &artifact) {
-    return {{"mime", to_std_sv(artifact.mime)}, {"path", to_std_sv(detail::path_text(artifact.path))}, {"size", artifact.size}};
+    return json_obj({{"mime", artifact.mime}, {"path", detail::path_text(artifact.path)}, {"size", artifact.size}});
 }
 
 namespace {
@@ -623,15 +610,15 @@ struct ExportContext {
             json_push(paths, detail::path_text(file.artifact.path));
         }
         const auto revision = base::format("{}", source_revision);
-        Json success{
-            {"ok", true}, {"source_revision", to_std_sv(revision)}, {"artifacts", base::move(all)}, {"export_warnings", encode(warnings)}};
+        Json success =
+            json_obj({{"ok", true}, {"source_revision", revision}, {"artifacts", base::move(all)}, {"export_warnings", encode(warnings)}});
         // Export exceptions below are bounded to our 16 KiB diagnostic cap,
         // not the schema's larger message ceiling. Control bytes maximize JSON
         // escaping, including the duplicated text form.
-        Json partial{
-            {"ok", false},
-            {"error",
-             {{"code", "EngineFailure"}, {"message", std::string(k_diagnostic_limit, '\1')}, {"published_artifacts", base::move(paths)}}}};
+        Json partial = json_obj({{"ok", false},
+                                 {"error", json_obj({{"code", "EngineFailure"},
+                                                     {"message", base::String(k_diagnostic_limit, '\1')},
+                                                     {"published_artifacts", base::move(paths)}})}});
         const auto report_start = ExportTiming::Clock::now();
         const auto report_bytes = base::max(export_report_bound(success), export_report_bound(partial));
         timing.add("report_preflight", report_start);
@@ -699,10 +686,8 @@ struct ExportContext {
         }
         Json encoded = make_array<Json>();
         for (const auto &a : artifacts) json_push(encoded, encode(a));
-        return Json{{"ok", true},
-                    {"source_revision", to_std_sv(revision)},
-                    {"artifacts", base::move(encoded)},
-                    {"export_warnings", encode(warnings)}};
+        return json_obj(
+            {{"ok", true}, {"source_revision", revision}, {"artifacts", base::move(encoded)}, {"export_warnings", encode(warnings)}});
     }
 };
 

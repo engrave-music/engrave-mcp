@@ -26,8 +26,8 @@ struct DecodeContext {
 
 Result<engrave::Ref> decode_ref_operand(const Json &input, base::StrView key, Operand kind, const DecodeContext &ctx) {
     // validate_op admits integers only for measure and staff operands, and only positive ones.
-    if (input.is_number() && kind == Operand::MEASURE) return engrave::MeasureIndex{input.as<i32>() - 1};
-    if (input.is_number() && kind == Operand::STAFF) return engrave::StaffIndex{input.as<i32>() - 1};
+    if (input.is_number() && kind == Operand::MEASURE) return engrave::MeasureIndex{json_as<i32>(input) - 1};
+    if (input.is_number() && kind == Operand::STAFF) return engrave::StaffIndex{json_as<i32>(input) - 1};
     if (kind == Operand::POSITION && detail::is_relative_position(input)) {
         auto position = detail::relative_position(input);
         if (!position) {
@@ -45,12 +45,12 @@ Result<engrave::Ref> decode_ref_operand(const Json &input, base::StrView key, Op
 
 Result<engrave::Value> decode_property_value(const Json &object, base::StrView field, base::StrView at, const ValueCatalogue &catalogue) {
     const auto &table = field == "style" ? catalogue.styles : catalogue.properties;
-    const auto key = json_sv(object.get_object().at(field));
+    const auto key = json_sv(json_at(object, field));
     auto found = table.find(key);
     if (found == table.end()) {
         return base::Unexpected(detail::invalid_error(base::format("{}.{}: unknown descriptor; expected a catalogue entry", at, field)));
     }
-    return detail::value(object.get_object().at("value"), found->second, base::format("{}.value", at));
+    return detail::value(json_at(object, "value"), found->second, base::format("{}.value", at));
 }
 
 Operand operand_for(OpFieldKind kind) {
@@ -67,10 +67,10 @@ Operand operand_for(OpFieldKind kind) {
 template <class FieldT>
 Result<void> decode_field(const Json &j, const OpFieldSpec &spec, FieldT &target, const DecodeContext &ctx) {
     using T = base::remove_cvref_t<FieldT>;
-    if (!spec.required && !j.get_object().contains(spec.name)) return {};
+    if (!spec.required && !j.contains(spec.name)) return {};
 
     if constexpr (base::SameAs<T, engrave::Ref> || base::SameAs<T, base::Optional<engrave::Ref>> || base::SameAs<T, engrave::MeasureEnd>) {
-        auto r = decode_ref_operand(j.get_object().at(spec.name), spec.name, operand_for(spec.kind), ctx);
+        auto r = decode_ref_operand(json_at(j, spec.name), spec.name, operand_for(spec.kind), ctx);
         if (!r) return base::Unexpected(base::move(r.error()));
         if constexpr (base::SameAs<T, engrave::MeasureEnd>) {
             target = engrave::MeasureEnd{base::move(*r)};
@@ -78,13 +78,13 @@ Result<void> decode_field(const Json &j, const OpFieldSpec &spec, FieldT &target
             target = base::move(*r);
         }
     } else if constexpr (base::SameAs<T, engrave::EditAddress>) {
-        auto decoded = detail::edit_address(j.get_object().at(spec.name));
+        auto decoded = detail::edit_address(json_at(j, spec.name));
         if (!decoded) {
             return base::Unexpected(detail::invalid_error(base::format("{}.{}: {}", ctx.path, spec.name, decoded.error().message)));
         }
         target = base::move(*decoded);
     } else if constexpr (base::SameAs<T, engrave::EntryAddress>) {
-        auto decoded = detail::edit_address(j.get_object().at(spec.name));
+        auto decoded = detail::edit_address(json_at(j, spec.name));
         if (!decoded) {
             return base::Unexpected(detail::invalid_error(base::format("{}.{}: {}", ctx.path, spec.name, decoded.error().message)));
         }
@@ -101,11 +101,11 @@ Result<void> decode_field(const Json &j, const OpFieldSpec &spec, FieldT &target
         if (!decoded) return base::Unexpected(base::move(decoded.error()));
         target = *decoded;
     } else if constexpr (base::SameAs<T, engrave::Fraction> || base::SameAs<T, base::Optional<engrave::Fraction>>) {
-        auto parsed = detail::fraction(j.get_object().at(spec.name));
+        auto parsed = detail::fraction(json_at(j, spec.name));
         if (!parsed) return base::Unexpected(base::move(parsed.error()));
         target = *parsed;
     } else if constexpr (base::SameAs<T, base::String>) {
-        const auto text = json_sv(j.get_object().at(spec.name));
+        const auto text = json_sv(json_at(j, spec.name));
         if (spec.kind == OpFieldKind::XML_LONG_TEXT) {
             if (auto ok = detail::validate_xml_text(text); !ok) {
                 return base::Unexpected(
@@ -114,40 +114,41 @@ Result<void> decode_field(const Json &j, const OpFieldSpec &spec, FieldT &target
         }
         target = base::String(text);
     } else if constexpr (base::SameAs<T, engrave::GraceKind>) {
-        auto kind = detail::grace_kind(json_sv(j.get_object().at(spec.name)));
+        auto kind = detail::grace_kind(json_sv(json_at(j, spec.name)));
         if (!kind) {
             return base::Unexpected(
                 detail::invalid_error(base::format("{}.{}: invalid choice; expected a listed grace kind", ctx.path, spec.name)));
         }
         target = *kind;
     } else if constexpr (base::SameAs<T, bool> || base::SameAs<T, base::Optional<bool>>) {
-        target = j.get_object().at(spec.name).get<bool>();
+        target = json_as<bool>(json_at(j, spec.name));
     } else if constexpr (base::SameAs<T, int> || base::SameAs<T, base::Optional<int>>) {
-        target = j.get_object().at(spec.name).as<i32>();
+        target = json_as<i32>(json_at(j, spec.name));
     } else if constexpr (base::SameAs<T, base::Vec<engrave::Pitch>>) {
-        for (const auto &p : j.get_object().at(spec.name).get_array()) {
-            target.push_back({p.at("pitch").as<i32>(), p.contains("tpc") ? base::Optional<i32>(p.at("tpc").as<i32>()) : base::nullopt});
+        for (const auto &p : json_at(j, spec.name).as_array()) {
+            target.push_back({json_as<i32>(json_at(p, "pitch")),
+                              p.contains("tpc") ? base::Optional<i32>(json_as<i32>(json_at(p, "tpc"))) : base::nullopt});
         }
     } else if constexpr (base::SameAs<T, base::Vec<engrave::DrumKey>>) {
-        for (const auto &key : j.get_object().at(spec.name).get_array()) target.push_back({key.as<int>()});
+        for (const auto &key : json_at(j, spec.name).as_array()) target.push_back({json_as<int>(key)});
     } else if constexpr (base::SameAs<T, base::Vec<engrave::Ref>>) {
-        for (const auto &p : j.get_object().at(spec.name).get_array()) {
+        for (const auto &p : json_at(j, spec.name).as_array()) {
             auto r = detail::ref(p, true, ctx.index);
             if (!r) return base::Unexpected(base::move(r.error()));
             target.push_back(base::move(*r));
         }
     } else if constexpr (base::SameAs<T, base::Vec<int>>) {
-        for (const auto &n : j.get_object().at(spec.name).get_array()) target.push_back(n.as<int>());
+        for (const auto &n : json_at(j, spec.name).as_array()) target.push_back(json_as<int>(n));
     } else if constexpr (base::SameAs<T, engrave::Value>) {
         const base::StrView descriptor = spec.kind == OpFieldKind::STYLE_VALUE ? "style" : "property";
         auto val = decode_property_value(j, descriptor, ctx.path, ctx.catalogue);
         if (!val) return base::Unexpected(base::move(val.error()));
         target = base::move(*val);
     } else if constexpr (base::SameAs<T, base::Vec<base::Pair<base::String, engrave::Value>>>) {
-        for (const auto &item : j.get_object().at(spec.name).get_array()) {
+        for (const auto &item : json_at(j, spec.name).as_array()) {
             auto val = decode_property_value(item, "name", base::format("{}.props[{}]", ctx.path, target.size()), ctx.catalogue);
             if (!val) return base::Unexpected(base::move(val.error()));
-            target.emplace_back(json_string(item.at("name")), base::move(*val));
+            target.emplace_back(json_string(json_at(item, "name")), base::move(*val));
         }
     } else {
         static_assert(sizeof(T) == 0, "unsupported op field type");
@@ -185,7 +186,7 @@ Result<engrave::Op> decode_by_name(base::StrView name, const Json &j, const Deco
 
 Result<engrave::Op> decode_op(const Json &j, usize index, const ValueCatalogue &catalogue) {
     if (auto ok = detail::validate_op(j, index); !ok) return base::Unexpected(base::move(ok.error()));
-    const auto name = json_sv(j.at("op"));
+    const auto name = json_sv(json_at(j, "op"));
     const auto path = base::format("ops[{}]", index);
     return decode_by_name(name, j, DecodeContext{index, path, catalogue}, base::MakeIndexSeq<std::variant_size_v<engrave::Op>>{});
 }

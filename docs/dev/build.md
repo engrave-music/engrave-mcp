@@ -28,8 +28,9 @@ Linux (validated on Ubuntu 24.04.5 x86_64):
 - Git and Pixi (`bazel` / `bazelisk` via Pixi).
 - WSL is not supported.
 
-JSON: the host uses **glaze 9.1** (`@glaze` in `MODULE.bazel`) for its JSON
-codecs and wire writer.
+JSON: both host and engine use **`<base/json.h>`** (`base::Json`, `base::JsonReader`,
+and `base::JsonWriter` from `@base` in `MODULE.bazel`) for pull parsing,
+streaming serialization, UTF-8 repair, and the 32-byte JSON DOM.
 
 ## Initial Checkout and Setup
 
@@ -145,16 +146,16 @@ an MCP tool:
 
 Both the engine (`vendor/engrave/bazel/pch/engraving_pch.h`) and Ring 2 host
 (`bazel/pch/host_pch.h`) use relocatable Clang binary PCH
-containing only stable STL and third-party headers (`@glaze`, `@gtl`, and
+containing only stable STL and third-party headers (`@base`, `@gtl`, and
 `@unordered_dense` for the host), so edits to project headers never invalidate
 the PCH. The engine's PCH rule passes `-Xclang -relocatable-pch` and
 `-Xclang -isysroot -Xclang .`. Consumers use the same sysroot so
 Clang resolves cached input paths relative to the current Bazel execroot.
 Host CI enables PCH when the engine pin includes the relocatable rule.
 
-A module-first C++23 prototype (`export module music.json` / `music.registry`
+A historical module-first C++23 prototype (`export module music.json` / `music.registry`
 with `import std;` via `@xclang//bazel:std` and zero consumer `#include`s) was
-benchmarked against raw headers and `host_pch` on the 5-TU Glaze-heavy
+benchmarked against raw headers and `host_pch` on the pre-`@base` 5-TU Glaze-heavy
 `tool_registry` + `registry_dump` + `registry_test` slice (`-c opt`, warm Bazel
 server, `xclang 23.1.5.2`):
 

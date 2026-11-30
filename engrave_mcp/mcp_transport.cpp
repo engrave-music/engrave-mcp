@@ -136,16 +136,16 @@ bool json_nesting_exceeds(base::StrView text, int max_depth) {
     return false;
 }
 
-bool is_valid_id(const Json &id) { return id.is_string() || id.holds<u64>() || id.holds<i64>(); }
+bool is_valid_id(const Json &id) { return id.is_string() || json_is_int(id); }
 
 bool has_modern_meta_key(const Json &meta) {
-    return meta.contains(to_std_sv(k_protocol_version_key)) || meta.contains(to_std_sv(k_client_capabilities_key)) ||
-           meta.contains(to_std_sv(k_client_info_key)) || meta.contains(to_std_sv(k_log_level_key));
+    return meta.contains(k_protocol_version_key) || meta.contains(k_client_capabilities_key) || meta.contains(k_client_info_key) ||
+           meta.contains(k_log_level_key);
 }
 
 bool valid_client_info(const Json &info) {
-    return info.is_object() && info.contains("name") && info.at("name").is_string() && info.contains("version") &&
-           info.at("version").is_string();
+    return info.is_object() && info.contains("name") && json_at(info, "name").is_string() && info.contains("version") &&
+           json_at(info, "version").is_string();
 }
 
 bool valid_log_level(const Json &level) {
@@ -764,18 +764,17 @@ private:
             } catch (...) {
                 Json paths = make_array<Json>();
                 if (payload.contains("artifacts")) {
-                    for (const auto &a : payload.at("artifacts").get_array()) json_push(paths, a.at("path"));
+                    for (const auto &a : json_at(payload, "artifacts").as_array()) json_push(paths, json_at(a, "path"));
                 } else {
-                    paths = json_value<Json>(payload.at("error"), "published_artifacts", make_array<Json>());
+                    paths = json_value<Json>(json_at(payload, "error"), "published_artifacts", make_array<Json>());
                 }
-                result = make_tool_result(Json{{"ok", false},
-                                               {"error",
-                                                {{"code", "EngineFailure"},
-                                                 {"message", "Completed export wrapper failed"},
-                                                 {"published_artifacts", base::move(paths)}}}});
+                result = make_tool_result(json_obj({{"ok", false},
+                                                    {"error", json_obj({{"code", "EngineFailure"},
+                                                                        {"message", "Completed export wrapper failed"},
+                                                                        {"published_artifacts", base::move(paths)}})}}));
             }
             if (modern) add_modern_result_fields(result);
-            auto wire = dump_json(Json{{"jsonrpc", "2.0"}, {"id", id}, {"result", base::move(result)}});
+            auto wire = music::dump_json(json_obj({{"jsonrpc", "2.0"}, {"id", id}, {"result", base::move(result)}}));
             wire.push_back('\n');
             if (wire.size() > k_max_response_bytes) return fence_failure("published report exceeds limit");
             bool written = false;
@@ -1061,7 +1060,7 @@ private:
 
         std::string wire;
         try {
-            wire = dump_json(value);
+            wire = music::dump_json(value);
             wire.push_back('\n');
         } catch (...) {
             release_output_reservation(k_max_response_bytes);
@@ -1100,7 +1099,7 @@ private:
             Json error = make_object<Json>();
             error["jsonrpc"] = "2.0";
             error["id"] = is_valid_id(id) ? id : Json(nullptr);
-            error["error"] = Json{{"code", code}, {"message", to_std_sv(message)}};
+            error["error"] = json_obj({{"code", code}, {"message", message}});
             if (!data.is_null()) error["error"]["data"] = base::move(data);
             const WireStatus status = co_await send_wire(error);
             if (status == WireStatus::TOO_LARGE) {
@@ -1227,12 +1226,12 @@ private:
     }
 
     asio::awaitable<bool> process_line(base::StrView line) {
-        // The protocol caps nesting at 64 levels; glaze's own parser limit is
+        // The protocol caps nesting at 64 levels; the JSON parser's default limit is
         // higher, so enforce the wire contract before parsing.
         if (json_nesting_exceeds(line, 64)) {
             co_return co_await send_error(nullptr, -32600, "Invalid Request: JSON nesting exceeds 64 levels");
         }
-        auto parsed = parse_json<Json>(line);
+        auto parsed = music::parse_json(line);
         if (!parsed) {
             co_return co_await send_error(nullptr, -32700, "Parse error");
         }
@@ -1302,41 +1301,41 @@ private:
                 params = req["params"];
             }
 
-            if (params.contains("_meta") && !params.at("_meta").is_object()) {
+            if (params.contains("_meta") && !json_at(params, "_meta").is_object()) {
                 co_return co_await send_error(id, -32602, "Invalid params: _meta must be an object");
             }
             const bool has_meta = params.contains("_meta");
             const bool modern =
-                method == "server/discover" || (method != "initialize" && has_meta && has_modern_meta_key(params.at("_meta")));
+                method == "server/discover" || (method != "initialize" && has_meta && has_modern_meta_key(json_at(params, "_meta")));
             if (modern) {
                 if (!has_meta) {
                     co_return co_await send_error(id, -32602, "Invalid params: _meta object required");
                 }
-                const auto &meta = params.at("_meta");
-                if (!meta.contains(to_std_sv(k_protocol_version_key)) || !meta.at(to_std_sv(k_protocol_version_key)).is_string()) {
+                const auto &meta = json_at(params, "_meta");
+                if (!meta.contains(k_protocol_version_key) || !json_at(meta, k_protocol_version_key).is_string()) {
                     co_return co_await send_error(id, -32602, "Invalid params: _meta protocol version string required");
                 }
-                const auto requested = json_sv(meta.at(to_std_sv(k_protocol_version_key)));
+                const auto requested = json_sv(json_at(meta, k_protocol_version_key));
                 if (requested != k_modern_version) {
-                    Json data = {{"supported", supported_versions()}, {"requested", to_std_sv(requested)}};
+                    Json data = json_obj({{"supported", supported_versions()}, {"requested", requested}});
                     co_return co_await send_error(id, -32022, "Unsupported protocol version", base::move(data));
                 }
-                if (!meta.contains(to_std_sv(k_client_capabilities_key)) || !meta.at(to_std_sv(k_client_capabilities_key)).is_object()) {
+                if (!meta.contains(k_client_capabilities_key) || !json_at(meta, k_client_capabilities_key).is_object()) {
                     co_return co_await send_error(id, -32602, "Invalid params: _meta client capabilities object required");
                 }
-                if (meta.contains(to_std_sv(k_client_info_key)) && !valid_client_info(meta.at(to_std_sv(k_client_info_key)))) {
+                if (meta.contains(k_client_info_key) && !valid_client_info(json_at(meta, k_client_info_key))) {
                     co_return co_await send_error(id, -32602, "Invalid params: _meta client info requires name and version strings");
                 }
-                if (meta.contains(to_std_sv(k_log_level_key)) && !valid_log_level(meta.at(to_std_sv(k_log_level_key)))) {
+                if (meta.contains(k_log_level_key) && !valid_log_level(json_at(meta, k_log_level_key))) {
                     co_return co_await send_error(id, -32602, "Invalid params: _meta logLevel must be a valid logging level");
                 }
             }
 
             if (method == "server/discover") {
                 const auto instructions = server_instructions();
-                Json result = {{"supportedVersions", supported_versions()},
-                               {"capabilities", {{"tools", make_object<Json>()}}},
-                               {"instructions", to_std_sv(instructions)}};
+                Json result = json_obj({{"supportedVersions", supported_versions()},
+                                        {"capabilities", json_obj({{"tools", make_object<Json>()}})},
+                                        {"instructions", instructions}});
                 add_modern_result_fields(result);
                 add_cache_fields(result);
                 co_return co_await send_result(id, base::move(result));
@@ -1355,17 +1354,17 @@ private:
                 if (!params.contains("clientInfo") || !params["clientInfo"].is_object()) {
                     co_return co_await send_error(id, -32602, "Invalid params: clientInfo object required");
                 }
-                if (!valid_client_info(params.at("clientInfo"))) {
+                if (!valid_client_info(json_at(params, "clientInfo"))) {
                     co_return co_await send_error(id, -32602, "Invalid params: clientInfo name and version strings required");
                 }
 
-                base::StrView version = json_sv(params.at("protocolVersion"));
+                base::StrView version = json_sv(json_at(params, "protocolVersion"));
                 if (version != k_oldest_legacy_version) version = k_latest_legacy_version;
                 const auto instructions = server_instructions();
-                Json result = {{"protocolVersion", to_std_sv(version)},
-                               {"capabilities", {{"tools", make_object<Json>()}}},
-                               {"serverInfo", server_info()},
-                               {"instructions", to_std_sv(instructions)}};
+                Json result = json_obj({{"protocolVersion", version},
+                                        {"capabilities", json_obj({{"tools", make_object<Json>()}})},
+                                        {"serverInfo", server_info()},
+                                        {"instructions", instructions}});
                 if (!co_await send_result(id, base::move(result))) {
                     co_return false;
                 }
@@ -1407,7 +1406,7 @@ private:
                     tools_list = tools_raw["tools"];
                 }
 
-                Json result = {{"tools", base::move(tools_list)}};
+                Json result = json_obj({{"tools", base::move(tools_list)}});
                 if (modern) {
                     add_modern_result_fields(result);
                     add_cache_fields(result);
@@ -1444,7 +1443,7 @@ private:
             }
 
             co_return co_await send_error(id, -32601, base::String("Method not found: ") + method);
-        } catch (const std::bad_variant_access &e) {
+        } catch (const std::out_of_range &e) {
             protocol_error_code = -32600;
             protocol_error_message = base::String("Malformed request: ") + e.what();
             if (req.is_object() && req.contains("id") && is_valid_id(req["id"])) {
@@ -1655,7 +1654,7 @@ private:
                 maybe_finish_graceful();
                 co_return;
             }
-            if (!payload.is_object() || !payload.contains("ok") || !payload["ok"].is_boolean()) {
+            if (!payload.is_object() || !payload.contains("ok") || !payload["ok"].is_bool()) {
                 co_await deliver_tool_error(call, "EngineFailure", "Tool result must be an envelope with a boolean ok field");
                 co_return;
             }
@@ -1702,9 +1701,8 @@ private:
     Json make_tool_error_result(base::StrView code, base::StrView message) const {
         base::String bounded_message(message);
         bounded_message.resize(utf8_prefix(bounded_message, 16384));
-        auto result =
-            make_tool_result(Json{{"ok", false}, {"error", {{"code", to_std_sv(code)}, {"message", to_std_sv(bounded_message)}}}});
-        result["content"][0]["text"] = to_std_sv(bounded_message);
+        auto result = make_tool_result(json_obj({{"ok", false}, {"error", json_obj({{"code", code}, {"message", bounded_message}})}}));
+        result["content"][0]["text"] = bounded_message;
         return result;
     }
 

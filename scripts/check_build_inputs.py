@@ -25,7 +25,6 @@ SHARED_BAZEL_DEPS = (
     "dyn",
     "fluidsynth",
     "freetype",
-    "glaze",
     "gtest",
     "gtl",
     "harfbuzz",

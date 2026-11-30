@@ -29,6 +29,9 @@
 
 using music::api::HostApi;
 using music::api::Json;
+using music::json_as;
+using music::json_at;
+using music::json_obj;
 
 namespace {
 base::Vec<base::String> g_args;
@@ -61,21 +64,25 @@ Json b64(base::StrView s) {
         out += i + 1 < s.size() ? chars[((b & 15) << 2) | (c >> 6)] : '=';
         out += i + 2 < s.size() ? chars[c & 63] : '=';
     }
-    return Json(music::to_std_sv(out));
+    return Json(base::move(out));
 }
 
-Json idref(base::StrView id) { return Json(music::to_std_sv(id)); }
+Json idref(base::StrView id) { return Json(id); }
 
-Json opref(int op, int item) { return {{"from_op", op}, {"item", item}}; }
+Json opref(int op, int item) { return json_obj({{"from_op", op}, {"item", item}}); }
 
-Json fraction(const char *num, const char *den) { return Json(music::to_std_sv(base::format("{}/{}", num, den))); }
+Json fraction(const char *num, const char *den) { return Json(base::format("{}/{}", num, den)); }
 
 Json address(base::StrView measure, const char *num, const char *den) {
-    return {{"kind", "segment"}, {"measure", music::to_std_sv(measure)}, {"staff", 1},
-            {"voice", 1},        {"tick", fraction(num, den)},           {"segment_kind", "ChordRest"}};
+    return json_obj({{"kind", "segment"},
+                     {"measure", measure},
+                     {"staff", 1},
+                     {"voice", 1},
+                     {"tick", fraction(num, den)},
+                     {"segment_kind", "ChordRest"}});
 }
 
-Json path_text(base::StrView p) { return Json(music::to_std_sv(engrave::fs::to_generic(p))); }
+Json path_text(base::StrView p) { return Json(engrave::fs::to_generic(p)); }
 
 Json call(HostApi &host, base::StrView tool, const Json &arg) {
     Json out;
@@ -104,8 +111,8 @@ Json call(HostApi &host, base::StrView tool, const Json &arg) {
     } else {
         throw std::logic_error("unknown test tool");
     }
-    const auto line = base::format(
-        "HOST_CASE {}\n", base::StrView(music::dump_json(Json{{"tool", music::to_std_sv(tool)}, {"arguments", arg}, {"result", out}})));
+    const auto line =
+        base::format("HOST_CASE {}\n", base::StrView(music::dump_json(json_obj({{"tool", tool}, {"arguments", arg}, {"result", out}}))));
     std::fwrite(line.data(), 1, line.size(), stdout);
     return out;
 }
@@ -118,27 +125,32 @@ Json ok(HostApi &host, base::StrView tool, const Json &arg) {
 
 Json error(HostApi &host, base::StrView tool, const Json &arg, base::StrView code) {
     auto out = call(host, tool, arg);
-    require(!music::json_value<bool>(out, "ok", true) && out.at("error").at("code") == code,
+    require(!music::json_value<bool>(out, "ok", true) && json_at(json_at(out, "error"), "code") == code,
             base::format("{} expected {}: {}", tool, code, base::StrView(music::dump_json(out))));
     return out;
 }
 
 Json pos(int measure, const char *offset = "0", int staff = 1, int voice = 1) {
-    return {{"measure", measure}, {"offset", offset}, {"staff", staff}, {"voice", voice}};
+    return json_obj({{"measure", measure}, {"offset", offset}, {"staff", staff}, {"voice", voice}});
 }
 
 Json enter_at(const Json &at, int pitch) {
-    return {{"op", "enter_notes"}, {"at", at}, {"duration", "1/4"}, {"pitches", music::json_array<Json>({Json{{"pitch", pitch}}})}};
+    return json_obj(
+        {{"op", "enter_notes"}, {"at", at}, {"duration", "1/4"}, {"pitches", music::json_array<Json>({json_obj({{"pitch", pitch}})})}});
 }
 
-Json edit_ops(const Json &doc, std::initializer_list<Json> ops) { return {{"document", doc}, {"ops", music::json_array<Json>(ops)}}; }
+Json edit_ops(const Json &doc, std::initializer_list<Json> ops) {
+    return json_obj({{"document", doc}, {"ops", music::json_array<Json>(ops)}});
+}
 
 // The MIDI pitch of the single-note chord at a 1-based staff and voice and a bar offset of a read_music bar, or -1.
 int chord_pitch(const Json &bar, int staff, int voice, base::StrView offset) {
-    for (const auto &v : bar.at("voices").get_array()) {
-        if (v.at("staff") != staff || v.at("voice") != voice) continue;
-        for (const auto &event : v.at("events").get_array()) {
-            if (event.at("offset") == offset && event.contains("notes")) return event.at("notes")[0].at("midi").as<int>();
+    for (const auto &v : json_at(bar, "voices").as_array()) {
+        if (json_at(v, "staff") != staff || json_at(v, "voice") != voice) continue;
+        for (const auto &event : json_at(v, "events").as_array()) {
+            if (json_at(event, "offset") == offset && event.contains("notes")) {
+                return json_as<int>(json_at(json_at(event, "notes")[0], "midi"));
+            }
         }
     }
     return -1;
@@ -147,8 +159,8 @@ int chord_pitch(const Json &bar, int staff, int voice, base::StrView offset) {
 // The marking of a read_music bar whose `key` field equals `value`, or null.
 const Json *find_marking(const Json &bar, base::StrView key, base::StrView value) {
     if (!bar.contains("markings")) return nullptr;
-    for (const auto &mark : bar.at("markings").get_array()) {
-        if (mark.contains(music::to_std_sv(key)) && mark.at(music::to_std_sv(key)) == value) return &mark;
+    for (const auto &mark : json_at(bar, "markings").as_array()) {
+        if (mark.contains(key) && json_at(mark, key) == value) return &mark;
     }
     return nullptr;
 }
@@ -244,11 +256,12 @@ base::Optional<double> exported_page_width(HostApi &api, const Json &doc, base::
 // A default score cut down to its first `bars` bars by an ordinal remove_measures.
 Json short_score(HostApi &api, int bars) {
     const auto created = ok(api, "score_create", music::make_object<Json>());
-    const auto doc = created.at("document");
-    const auto total = created.at("outline").at("measure_count").as<int>();
+    const auto doc = json_at(created, "document");
+    const auto total = json_as<int>(json_at(json_at(created, "outline"), "measure_count"));
     require(total > bars, "template is shorter than the requested score");
-    ok(api, "score_edit", edit_ops(doc, {Json{{"op", "remove_measures"}, {"first", bars + 1}, {"last", total}}}));
-    require(ok(api, "score_outline", {{"document", doc}}).at("outline").at("measures").size() == static_cast<base::usize>(bars),
+    ok(api, "score_edit", edit_ops(doc, {json_obj({{"op", "remove_measures"}, {"first", bars + 1}, {"last", total}})}));
+    require(json_at(json_at(ok(api, "score_outline", json_obj({{"document", doc}})), "outline"), "measures").size() ==
+                static_cast<base::usize>(bars),
             "ordinal remove_measures left the wrong bar count");
     return doc;
 }
@@ -259,48 +272,50 @@ TEST(HostApi, RuntimeOperationExamplesDecodeAndAddAnArticulation) {
     const auto host = HostApi::create({.resources = g_args.front()});
     ASSERT_TRUE(host) << host.error().message.c_str();
     auto &api = **host;
-    const auto unknown = api.runtime_info({{"scope", "type"}, {"type", "AbsentType"}});
+    const auto unknown = api.runtime_info(json_obj({{"scope", "type"}, {"type", "AbsentType"}}));
     ASSERT_EQ(unknown.size(), 2u) << music::dump_json(unknown);
-    EXPECT_EQ(unknown.at("ok"), false);
-    EXPECT_EQ(unknown.at("error").at("code"), "NotFound");
+    EXPECT_EQ(json_at(unknown, "ok"), false);
+    EXPECT_EQ(json_at(json_at(unknown, "error"), "code"), "NotFound");
 
-    const auto doc = ok(api, "score_create", music::make_object<Json>()).at("document");
+    const auto doc = json_at(ok(api, "score_create", music::make_object<Json>()), "document");
     music::api::ValueCatalogue catalogue;
     catalogue.properties = {{"visible", engrave::ValueKind::BOOL}, {"symbol", engrave::ValueKind::ENUM}};
     catalogue.styles = {{"pageWidth", engrave::ValueKind::REAL}};
-    const auto ops = ok(api, "runtime_info", {{"scope", "ops"}}).at("ops").get_array();
+    const auto ops = json_at(ok(api, "runtime_info", json_obj({{"scope", "ops"}})), "ops").as_array();
     ASSERT_EQ(ops.size(), music::api::operation_names.size());
     ASSERT_EQ(ops.size(), music::api::op_specs().size());
     for (base::usize i = 0; i < ops.size(); ++i) {
-        EXPECT_EQ(ops[i].at("op"), music::api::op_specs()[i].name);
+        EXPECT_EQ(json_at(ops[i], "op"), music::api::op_specs()[i].name);
     }
     for (const auto name : music::api::operation_names) {
         const auto name_sv = music::to_std_sv(name);
-        const auto same_op = [&](const Json &entry) { return entry.at("op") == name; };
+        const auto same_op = [&](const Json &entry) { return json_at(entry, "op") == name; };
         EXPECT_EQ(base::count_if(ops.begin(), ops.end(), same_op), 1u) << name_sv;
         const auto entry = base::find_if(ops.begin(), ops.end(), same_op);
         ASSERT_NE(entry, ops.end()) << name_sv;
-        const auto decoded = music::api::decode_batch(music::json_array<Json>({entry->at("example")}), catalogue);
+        const auto decoded = music::api::decode_batch(music::json_array<Json>({json_at(*entry, "example")}), catalogue);
         ASSERT_TRUE(decoded) << name_sv << ": " << decoded.error().message.c_str();
         EXPECT_EQ(music::api::operation_names[decoded->ops[0].index()], name);
     }
-    const auto selected = ok(api, "runtime_info", {{"scope", "ops"}, {"op", "add"}}).at("ops");
+    const auto selected = json_at(ok(api, "runtime_info", json_obj({{"scope", "ops"}, {"op", "add"}})), "ops");
     ASSERT_EQ(selected.size(), 1u);
-    const auto example = selected[0].at("example");
-    ASSERT_EQ(example.at("anchor"), (Json{{"measure", 1}}));
-    const auto entered = ok(api, "score_edit",
-                            {{"document", doc},
-                             {"detail", true},
-                             {"ops", music::json_array<Json>({Json{{"op", "enter_notes"},
-                                                                   {"at", Json{{"measure", 1}}},
-                                                                   {"duration", "1/4"},
-                                                                   {"pitches", music::json_array<Json>({Json{{"pitch", 60}}})}}})}});
-    const auto added = ok(api, "score_edit", {{"document", doc}, {"ops", music::json_array<Json>({example})}});
-    EXPECT_EQ(added.at("applied"), 1);
-    const auto marks = ok(api, "score_query",
-                          {{"document", doc}, {"mode", "elements"}, {"query", {{"types", music::json_array<Json>({"Articulation"})}}}});
-    ASSERT_EQ(marks.at("elements").size(), 1u);
-    EXPECT_EQ(marks.at("elements")[0].at("parent"), entered.at("ops")[0].at("created")[0]);
+    const auto example = json_at(selected[0], "example");
+    ASSERT_EQ(json_at(example, "anchor"), json_obj({{"measure", 1}}));
+    const auto entered =
+        ok(api, "score_edit",
+           json_obj({{"document", doc},
+                     {"detail", true},
+                     {"ops", music::json_array<Json>({json_obj({{"op", "enter_notes"},
+                                                                {"at", json_obj({{"measure", 1}})},
+                                                                {"duration", "1/4"},
+                                                                {"pitches", music::json_array<Json>({json_obj({{"pitch", 60}})})}})})}}));
+    const auto added = ok(api, "score_edit", json_obj({{"document", doc}, {"ops", music::json_array<Json>({example})}}));
+    EXPECT_EQ(json_at(added, "applied"), 1);
+    const auto marks = ok(
+        api, "score_query",
+        json_obj({{"document", doc}, {"mode", "elements"}, {"query", json_obj({{"types", music::json_array<Json>({"Articulation"})}})}}));
+    ASSERT_EQ(json_at(marks, "elements").size(), 1u);
+    EXPECT_EQ(json_at(json_at(marks, "elements")[0], "parent"), json_at(json_at(entered, "ops")[0], "created")[0]);
 }
 
 TEST(HostApi, InstrumentFilterAndDrumMetadata) {
@@ -309,24 +324,24 @@ TEST(HostApi, InstrumentFilterAndDrumMetadata) {
     ASSERT_TRUE(host) << host.error().message.c_str();
     auto &api = **host;
     const auto lookup = [&](base::StrView query) {
-        const auto result = api.runtime_info({{"scope", "instruments"}, {"query", music::to_std_sv(query)}});
-        require(result.at("ok") == true, music::dump_json(result));
-        return result.at("instruments");
+        const auto result = api.runtime_info(json_obj({{"scope", "instruments"}, {"query", query}}));
+        require(json_at(result, "ok") == true, music::dump_json(result));
+        return json_at(result, "instruments");
     };
     const auto bass_drums = lookup("bAsS-dRuM");
     EXPECT_EQ(bass_drums, lookup("bass-drum"));
     EXPECT_LT(bass_drums.size(), lookup("").size());
     EXPECT_TRUE(lookup("no-such-instrument").empty());
-    const auto &instruments = bass_drums.get_array();
-    const auto bass = base::find_if(instruments.begin(), instruments.end(), [](const Json &i) { return i.at("id") == "bass-drum"; });
+    const auto &instruments = bass_drums.as_array();
+    const auto bass = base::find_if(instruments.begin(), instruments.end(), [](const Json &i) { return json_at(i, "id") == "bass-drum"; });
     ASSERT_NE(bass, instruments.end());
-    EXPECT_EQ(bass->at("uses_drumset"), true);
-    EXPECT_EQ(bass->at("transpose"), (Json{{"diatonic", 0}, {"chromatic", 0}}));
-    const auto drums = bass->at("drums");
+    EXPECT_EQ(json_at(*bass, "uses_drumset"), true);
+    EXPECT_EQ(json_at(*bass, "transpose"), json_obj({{"diatonic", 0}, {"chromatic", 0}}));
+    const auto drums = json_at(*bass, "drums");
     ASSERT_EQ(drums.size(), 1u);
-    EXPECT_EQ(drums[0], (Json{{"key", 36}, {"name", "Concert Bass Drum"}, {"line", 0}, {"voice", 1}}));
-    error(api, "runtime_info", {{"query", "bass-drum"}}, "InvalidArgument");
-    error(api, "runtime_info", {{"scope", "templates"}, {"query", "bass-drum"}}, "InvalidArgument");
+    EXPECT_EQ(drums[0], json_obj({{"key", 36}, {"name", "Concert Bass Drum"}, {"line", 0}, {"voice", 1}}));
+    error(api, "runtime_info", json_obj({{"query", "bass-drum"}}), "InvalidArgument");
+    error(api, "runtime_info", json_obj({{"scope", "templates"}, {"query", "bass-drum"}}), "InvalidArgument");
 }
 
 TEST(HostApi, ScoreEditRollsBackMidBatchByDefaultAndWhenExplicit) {
@@ -335,24 +350,24 @@ TEST(HostApi, ScoreEditRollsBackMidBatchByDefaultAndWhenExplicit) {
     ASSERT_TRUE(host) << host.error().message.c_str();
     auto &api = **host;
     const auto created = ok(api, "score_create", music::make_object<Json>());
-    const auto doc = created.at("document");
-    const auto revision = created.at("revision");
-    const Json range{{"document", doc}, {"count", 1}, {"include_ids", true}};
+    const auto doc = json_at(created, "document");
+    const auto revision = json_at(created, "revision");
+    const Json range = json_obj({{"document", doc}, {"count", 1}, {"include_ids", true}});
     const auto before = api.read_music(range);
-    ASSERT_EQ(before.at("ok"), true) << music::dump_json(before);
+    ASSERT_EQ(json_at(before, "ok"), true) << music::dump_json(before);
     const auto enter = [](base::StrView offset, int pitch) {
-        return Json{{"op", "enter_notes"},
-                    {"at", Json{{"measure", 1}, {"offset", music::to_std_sv(offset)}}},
-                    {"duration", "1/4"},
-                    {"pitches", music::json_array<Json>({Json{{"pitch", pitch}}})}};
+        return json_obj({{"op", "enter_notes"},
+                         {"at", json_obj({{"measure", 1}, {"offset", offset}})},
+                         {"duration", "1/4"},
+                         {"pitches", music::json_array<Json>({json_obj({{"pitch", pitch}})})}});
     };
-    Json batch{{"document", doc}, {"ops", music::json_array<Json>({enter("0", 60), enter("1/8", 62)})}};
+    Json batch = json_obj({{"document", doc}, {"ops", music::json_array<Json>({enter("0", 60), enter("1/8", 62)})}});
     for (bool explicit_atomic : {false, true}) {
         if (explicit_atomic) batch["atomic"] = true;
-        const auto failed = error(api, "score_edit", batch, "InvalidArgument").at("error");
-        EXPECT_EQ(failed.at("op_index"), 1);
-        EXPECT_EQ(failed.at("applied"), 0);
-        EXPECT_EQ(failed.at("revision"), revision);
+        const auto failed = json_at(error(api, "score_edit", batch, "InvalidArgument"), "error");
+        EXPECT_EQ(json_at(failed, "op_index"), 1);
+        EXPECT_EQ(json_at(failed, "applied"), 0);
+        EXPECT_EQ(json_at(failed, "revision"), revision);
         EXPECT_EQ(api.read_music(range), before);
     }
 }
@@ -363,18 +378,18 @@ TEST(HostApi, PresetCancellationStopsSnapshotCaptureAndLeavesTheScoreEditable) {
     ASSERT_TRUE(host) << host.error().message.c_str();
     auto &api = **host;
     const auto created = ok(api, "score_create", music::make_object<Json>());
-    const auto doc = created.at("document");
-    const auto revision = created.at("revision");
-    const Json range{{"document", doc}, {"count", 1}};
+    const auto doc = json_at(created, "document");
+    const auto revision = json_at(created, "revision");
+    const Json range = json_obj({{"document", doc}, {"count", 1}});
     const auto before = api.read_music(range);
-    ASSERT_EQ(before.at("ok"), true) << music::dump_json(before);
+    ASSERT_EQ(json_at(before, "ok"), true) << music::dump_json(before);
 
     std::atomic<bool> cancelled{true};
     const auto expect_cancelled = [&](const Json &out, base::StrView message) {
-        ASSERT_EQ(out.at("ok"), false) << music::dump_json(out);
-        const auto &e = out.at("error");
-        EXPECT_EQ(e.at("code"), "Cancelled") << music::dump_json(out);
-        EXPECT_TRUE(music::json_sv(e.at("message")).contains(message)) << music::dump_json(out);
+        ASSERT_EQ(json_at(out, "ok"), false) << music::dump_json(out);
+        const auto &e = json_at(out, "error");
+        EXPECT_EQ(json_at(e, "code"), "Cancelled") << music::dump_json(out);
+        EXPECT_TRUE(music::json_sv(json_at(e, "message")).contains(message)) << music::dump_json(out);
         EXPECT_FALSE(e.contains("poisoned")) << music::dump_json(out);
         EXPECT_EQ(api.read_music(range), before);
     };
@@ -382,24 +397,24 @@ TEST(HostApi, PresetCancellationStopsSnapshotCaptureAndLeavesTheScoreEditable) {
     expect_cancelled(api.edit(batch, &cancelled), "cancelled");
     batch["atomic"] = false;
     expect_cancelled(api.edit(batch, &cancelled), "batch cancelled before edit");
-    const Json phrase{{"document", doc}, {"lanes", music::json_array<Json>({Json{{"measure", 1}, {"content", "Eb4"}}})}};
+    const Json phrase = json_obj({{"document", doc}, {"lanes", music::json_array<Json>({json_obj({{"measure", 1}, {"content", "Eb4"}})})}});
     expect_cancelled(api.write_phrase(phrase, &cancelled), "cancelled");
-    const Json saved{{"document", doc}, {"name", "draft"}};
+    const Json saved = json_obj({{"document", doc}, {"name", "draft"}});
     expect_cancelled(api.checkpoint(saved, &cancelled), "snapshot capture cancelled");
     error(api, "restore_checkpoint", saved, "NotFound");
 
     cancelled = false;
     batch["atomic"] = true;
     const auto edited = api.edit(batch, &cancelled);
-    ASSERT_EQ(edited.at("ok"), true) << music::dump_json(edited);
-    EXPECT_NE(edited.at("revision"), revision);
+    ASSERT_EQ(json_at(edited, "ok"), true) << music::dump_json(edited);
+    EXPECT_NE(json_at(edited, "revision"), revision);
     const auto checkpointed = api.checkpoint(saved, &cancelled);
-    ASSERT_EQ(checkpointed.at("ok"), true) << music::dump_json(checkpointed);
+    ASSERT_EQ(json_at(checkpointed, "ok"), true) << music::dump_json(checkpointed);
     const auto written = api.write_phrase(phrase, &cancelled);
-    ASSERT_EQ(written.at("ok"), true) << music::dump_json(written);
-    EXPECT_EQ(chord_pitch(api.read_music(range).at("measures")[0], 1, 1, "0"), 63);
+    ASSERT_EQ(json_at(written, "ok"), true) << music::dump_json(written);
+    EXPECT_EQ(chord_pitch(json_at(api.read_music(range), "measures")[0], 1, 1, "0"), 63);
     ok(api, "restore_checkpoint", saved);
-    EXPECT_EQ(chord_pitch(api.read_music(range).at("measures")[0], 1, 1, "0"), 60);
+    EXPECT_EQ(chord_pitch(json_at(api.read_music(range), "measures")[0], 1, 1, "0"), 60);
 }
 
 TEST(HostApi, OnlyUncompressedScoreFilesMayExceedTheByteInputLimit) {
@@ -407,12 +422,12 @@ TEST(HostApi, OnlyUncompressedScoreFilesMayExceedTheByteInputLimit) {
     const auto host = HostApi::create({.resources = g_args.front()});
     ASSERT_TRUE(host) << host.error().message.c_str();
     auto &api = **host;
-    const auto limits = ok(api, "runtime_info", music::make_object<Json>()).at("limits");
-    EXPECT_EQ(limits.at("input_bytes").get<base::usize>(), 8u * 1024 * 1024);
-    EXPECT_EQ(limits.at("uncompressed_file_bytes").get<base::usize>(), 64u * 1024 * 1024);
+    const auto limits = json_at(ok(api, "runtime_info", music::make_object<Json>()), "limits");
+    EXPECT_EQ(json_as<base::usize>(json_at(limits, "input_bytes")), 8u * 1024 * 1024);
+    EXPECT_EQ(json_as<base::usize>(json_at(limits, "uncompressed_file_bytes")), 64u * 1024 * 1024);
 
-    const auto created = ok(api, "score_create", {{"title", "Large native score"}});
-    const auto doc = music::json_string(created.at("document"));
+    const auto created = ok(api, "score_create", json_obj({{"title", "Large native score"}}));
+    const auto doc = music::json_string(json_at(created, "document"));
     const auto exported = [&](engrave::Format format) {
         base::String bytes;
         const auto done = api.with_document(doc, {}, [&](engrave::Document &d) -> music::api::Result<void> {
@@ -443,21 +458,21 @@ TEST(HostApi, OnlyUncompressedScoreFilesMayExceedTheByteInputLimit) {
     xml.resize((8u * 1024 * 1024) + 1, ' ');
     const auto large = engrave::fs::join(scratch.root, "large.MSCX");
     write(large, xml);
-    const auto opened = ok(api, "score_open", {{"path", path_text(large)}});
-    EXPECT_EQ(opened.at("outline").at("measure_count"), created.at("outline").at("measure_count"));
-    error(api, "score_open", {{"path", path_text(large)}, {"format", "mscz"}}, "ResourceLimit");
+    const auto opened = ok(api, "score_open", json_obj({{"path", path_text(large)}}));
+    EXPECT_EQ(json_at(json_at(opened, "outline"), "measure_count"), json_at(json_at(created, "outline"), "measure_count"));
+    error(api, "score_open", json_obj({{"path", path_text(large)}, {"format", "mscz"}}), "ResourceLimit");
     // Called directly: the shared helper would log the 11 MiB base64 argument.
-    const auto inline_data = api.open({{"data", b64(xml)}, {"format", "mscx"}});
-    ASSERT_EQ(inline_data.at("ok"), false);
-    EXPECT_EQ(inline_data.at("error").at("code"), "ResourceLimit");
+    const auto inline_data = api.open(json_obj({{"data", b64(xml)}, {"format", "mscx"}}));
+    ASSERT_EQ(json_at(inline_data, "ok"), false);
+    EXPECT_EQ(json_at(json_at(inline_data, "error"), "code"), "ResourceLimit");
 
     const auto compressed = engrave::fs::join(scratch.root, "large.mscz");
     write(compressed, archive);
     require_fs(engrave::fs::resize_file(compressed, (8u * 1024 * 1024) + 1), "resize compressed");
-    error(api, "score_open", {{"path", path_text(compressed)}}, "ResourceLimit");
+    error(api, "score_open", json_obj({{"path", path_text(compressed)}}), "ResourceLimit");
 
     require_fs(engrave::fs::resize_file(large, (64u * 1024 * 1024) + 1), "resize large");
-    error(api, "score_open", {{"path", path_text(large)}}, "ResourceLimit");
+    error(api, "score_open", json_obj({{"path", path_text(large)}}), "ResourceLimit");
 }
 
 TEST(HostApi, ScoreEditResolvesOneBasedPositions) {
@@ -465,58 +480,63 @@ TEST(HostApi, ScoreEditResolvesOneBasedPositions) {
     const auto host = HostApi::create({.resources = g_args.front()});
     ASSERT_TRUE(host) << host.error().message.c_str();
     auto &api = **host;
-    const auto created = ok(api, "score_create", {{"template_id", "Piano"}});
-    const auto doc = created.at("document");
-    const auto &bars = created.at("outline").at("measures");
+    const auto created = ok(api, "score_create", json_obj({{"template_id", "Piano"}}));
+    const auto doc = json_at(created, "document");
+    const auto &bars = json_at(json_at(created, "outline"), "measures");
     ASSERT_GE(bars.size(), 4u);
-    const auto bar_two = bars[1].at("id");
-    const auto bar_three = bars[2].at("id");
-    const auto enter = Json{{"op", "enter_notes"},
-                            {"at", Json{{"measure", 2}, {"offset", "1/4"}, {"staff", 2}, {"voice", 2}}},
-                            {"duration", "1/4"},
-                            {"pitches", music::json_array<Json>({Json{{"pitch", 60}}})}};
+    const auto bar_two = json_at(bars[1], "id");
+    const auto bar_three = json_at(bars[2], "id");
+    const auto enter = json_obj({{"op", "enter_notes"},
+                                 {"at", json_obj({{"measure", 2}, {"offset", "1/4"}, {"staff", 2}, {"voice", 2}})},
+                                 {"duration", "1/4"},
+                                 {"pitches", music::json_array<Json>({json_obj({{"pitch", 60}})})}});
     ok(api, "score_edit",
-       {{"document", doc},
-        {"ops", music::json_array<Json>(
-                    {enter, Json{{"op", "set_key_sig"}, {"measure", 2}, {"staff", 2}, {"key", 2}},
-                     Json{{"op", "add_spanner_to_bar_end"}, {"type", "HairPin"}, {"start", opref(0, 0)}, {"end", 3}},
-                     Json{{"op", "add_volta"}, {"first_measure", 2}, {"last_measure", 3}, {"endings", music::json_array<Json>({1})}}})}});
-    const auto window = api.read_music({{"document", doc}, {"count", 4}, {"include_ids", true}});
-    ASSERT_EQ(window.at("ok"), true) << music::dump_json(window);
-    const auto &bar = window.at("measures")[1];
-    ASSERT_EQ(bar.at("id"), bar_two);
-    const auto &voices = bar.at("voices").get_array();
-    const auto voice = base::find_if(voices.begin(), voices.end(), [](const Json &v) { return v.at("staff") == 2 && v.at("voice") == 2; });
+       json_obj(
+           {{"document", doc},
+            {"ops",
+             music::json_array<Json>(
+                 {enter, json_obj({{"op", "set_key_sig"}, {"measure", 2}, {"staff", 2}, {"key", 2}}),
+                  json_obj({{"op", "add_spanner_to_bar_end"}, {"type", "HairPin"}, {"start", opref(0, 0)}, {"end", 3}}),
+                  json_obj(
+                      {{"op", "add_volta"}, {"first_measure", 2}, {"last_measure", 3}, {"endings", music::json_array<Json>({1})}})})}}));
+    const auto window = api.read_music(json_obj({{"document", doc}, {"count", 4}, {"include_ids", true}}));
+    ASSERT_EQ(json_at(window, "ok"), true) << music::dump_json(window);
+    const auto &bar = json_at(window, "measures")[1];
+    ASSERT_EQ(json_at(bar, "id"), bar_two);
+    const auto &voices = json_at(bar, "voices").as_array();
+    const auto voice =
+        base::find_if(voices.begin(), voices.end(), [](const Json &v) { return json_at(v, "staff") == 2 && json_at(v, "voice") == 2; });
     ASSERT_NE(voice, voices.end());
-    const auto &events = voice->at("events").get_array();
+    const auto &events = json_at(*voice, "events").as_array();
     const auto chord = base::find_if(events.begin(), events.end(), [](const Json &event) { return event.contains("notes"); });
     ASSERT_NE(chord, events.end());
-    EXPECT_EQ(chord->at("offset"), "1/4");
-    const auto &changes = bar.at("signature_changes").get_array();
-    EXPECT_EQ(base::count_if(changes.begin(), changes.end(),
-                             [](const Json &s) { return s.at("type") == "KeySig" && s.at("staff") == 2 && s.at("key") == 2; }),
-              1u);
-    ASSERT_EQ(window.at("spanners").size(), 1u);
-    const auto &hairpin = window.at("spanners")[0];
-    EXPECT_EQ(hairpin.at("start").at("measure_id"), bar_two);
-    EXPECT_EQ(hairpin.at("end").at("measure_id"), bars[3].at("id"));
-    EXPECT_EQ(hairpin.at("end").at("offset"), "0");
-    ASSERT_EQ(window.at("voltas").size(), 1u);
-    const auto &volta = window.at("voltas")[0];
-    EXPECT_EQ(volta.at("start").at("measure_id"), bar_two);
-    EXPECT_EQ(volta.at("end").at("measure_id"), bar_three);
-    EXPECT_EQ(volta.at("end").at("offset"), bars[2].at("duration"));
+    EXPECT_EQ(json_at(*chord, "offset"), "1/4");
+    const auto &changes = json_at(bar, "signature_changes").as_array();
+    EXPECT_EQ(
+        base::count_if(changes.begin(), changes.end(),
+                       [](const Json &s) { return json_at(s, "type") == "KeySig" && json_at(s, "staff") == 2 && json_at(s, "key") == 2; }),
+        1u);
+    ASSERT_EQ(json_at(window, "spanners").size(), 1u);
+    const auto &hairpin = json_at(window, "spanners")[0];
+    EXPECT_EQ(json_at(json_at(hairpin, "start"), "measure_id"), bar_two);
+    EXPECT_EQ(json_at(json_at(hairpin, "end"), "measure_id"), json_at(bars[3], "id"));
+    EXPECT_EQ(json_at(json_at(hairpin, "end"), "offset"), "0");
+    ASSERT_EQ(json_at(window, "voltas").size(), 1u);
+    const auto &volta = json_at(window, "voltas")[0];
+    EXPECT_EQ(json_at(json_at(volta, "start"), "measure_id"), bar_two);
+    EXPECT_EQ(json_at(json_at(volta, "end"), "measure_id"), bar_three);
+    EXPECT_EQ(json_at(json_at(volta, "end"), "offset"), json_at(bars[2], "duration"));
 
     ok(api, "score_edit",
-       {{"document", doc},
-        {"ops", music::json_array<Json>({Json{{"op", "insert_measures"}, {"before", bar_two}, {"count", 1}},
-                                         Json{{"op", "set_repeat_barlines"}, {"measure", 2}, {"start", true}}})}});
+       json_obj({{"document", doc},
+                 {"ops", music::json_array<Json>({json_obj({{"op", "insert_measures"}, {"before", bar_two}, {"count", 1}}),
+                                                  json_obj({{"op", "set_repeat_barlines"}, {"measure", 2}, {"start", true}})})}}));
     // Bar 2 is resolved after the insertion, so it names the inserted bar rather than the old bar two.
-    const auto shifted = api.read_music({{"document", doc}, {"count", 4}, {"include_ids", true}});
-    ASSERT_EQ(shifted.at("ok"), true) << music::dump_json(shifted);
-    EXPECT_EQ(shifted.at("measures")[1].at("repeat_start"), true);
-    EXPECT_EQ(shifted.at("measures")[2].at("id"), bar_two);
-    EXPECT_EQ(shifted.at("measures")[2].at("repeat_start"), false);
+    const auto shifted = api.read_music(json_obj({{"document", doc}, {"count", 4}, {"include_ids", true}}));
+    ASSERT_EQ(json_at(shifted, "ok"), true) << music::dump_json(shifted);
+    EXPECT_EQ(json_at(json_at(shifted, "measures")[1], "repeat_start"), true);
+    EXPECT_EQ(json_at(json_at(shifted, "measures")[2], "id"), bar_two);
+    EXPECT_EQ(json_at(json_at(shifted, "measures")[2], "repeat_start"), false);
 }
 
 TEST(EditCodec, OneBasedOrdinalsDecodeToZeroBasedSelectors) {
@@ -530,21 +550,22 @@ TEST(EditCodec, OneBasedOrdinalsDecodeToZeroBasedSelectors) {
         return base::move(batch->ops[0]);
     };
     const auto entered =
-        std::get<engrave::EnterNotes>(decode(enter_at(Json{{"measure", 3}, {"staff", 2}, {"voice", 4}, {"offset", "3/8"}}, 60)));
+        std::get<engrave::EnterNotes>(decode(enter_at(json_obj({{"measure", 3}, {"staff", 2}, {"voice", 4}, {"offset", "3/8"}}), 60)));
     const auto &relative = std::get<engrave::RelativePosition>(entered.at);
     EXPECT_EQ(relative.measure.index, 2);
     EXPECT_EQ(relative.staff, 1);
     EXPECT_EQ(relative.voice, 3);
     EXPECT_EQ(relative.offset.num, 3);
     EXPECT_EQ(relative.offset.den, 8);
-    const auto defaults = std::get<engrave::RelativePosition>(std::get<engrave::EnterNotes>(decode(enter_at(Json{{"measure", 1}}, 60))).at);
+    const auto defaults =
+        std::get<engrave::RelativePosition>(std::get<engrave::EnterNotes>(decode(enter_at(json_obj({{"measure", 1}}), 60))).at);
     EXPECT_EQ(defaults.measure.index, 0);
     EXPECT_EQ(defaults.staff, 0);
     EXPECT_EQ(defaults.voice, 0);
     EXPECT_EQ(defaults.offset.num, 0);
 
     const auto segment =
-        Json{{"kind", "segment"}, {"measure", "A_A"}, {"staff", 2}, {"voice", 3}, {"tick", "1/2"}, {"segment_kind", "ChordRest"}};
+        json_obj({{"kind", "segment"}, {"measure", "A_A"}, {"staff", 2}, {"voice", 3}, {"tick", "1/2"}, {"segment_kind", "ChordRest"}});
     const auto explicit_at = std::get<engrave::EnterNotes>(decode(enter_at(segment, 60))).at;
     const auto &address = std::get<engrave::SegmentAddress>(std::get<engrave::Address>(explicit_at));
     EXPECT_EQ(engrave::to_string(address.measure), "A_A");
@@ -554,69 +575,72 @@ TEST(EditCodec, OneBasedOrdinalsDecodeToZeroBasedSelectors) {
     EXPECT_EQ(address.tick.den, 2);
     EXPECT_EQ(address.kind, "ChordRest");
 
-    const auto key = std::get<engrave::SetKeySig>(decode({{"op", "set_key_sig"}, {"measure", 5}, {"staff", 2}, {"key", 1}}));
+    const auto key = std::get<engrave::SetKeySig>(decode(json_obj({{"op", "set_key_sig"}, {"measure", 5}, {"staff", 2}, {"key", 1}})));
     EXPECT_EQ(std::get<engrave::MeasureIndex>(key.measure).index, 4);
     EXPECT_EQ(std::get<engrave::StaffIndex>(*key.staff).index, 1);
-    EXPECT_EQ(std::get<engrave::StaffIndex>(std::get<engrave::RemoveStaff>(decode({{"op", "remove_staff"}, {"staff", 1}})).staff).index, 0);
-    const auto inserted = std::get<engrave::InsertMeasures>(decode({{"op", "insert_measures"}, {"before", 2}, {"count", 1}}));
+    EXPECT_EQ(
+        std::get<engrave::StaffIndex>(std::get<engrave::RemoveStaff>(decode(json_obj({{"op", "remove_staff"}, {"staff", 1}}))).staff).index,
+        0);
+    const auto inserted = std::get<engrave::InsertMeasures>(decode(json_obj({{"op", "insert_measures"}, {"before", 2}, {"count", 1}})));
     EXPECT_EQ(std::get<engrave::MeasureIndex>(*inserted.before).index, 1);
-    EXPECT_FALSE(std::get<engrave::InsertMeasures>(decode({{"op", "insert_measures"}, {"count", 1}})).before);
-    const auto removed = std::get<engrave::RemoveMeasures>(decode({{"op", "remove_measures"}, {"first", 2}, {"last", "A_A"}}));
+    EXPECT_FALSE(std::get<engrave::InsertMeasures>(decode(json_obj({{"op", "insert_measures"}, {"count", 1}}))).before);
+    const auto removed = std::get<engrave::RemoveMeasures>(decode(json_obj({{"op", "remove_measures"}, {"first", 2}, {"last", "A_A"}})));
     EXPECT_EQ(std::get<engrave::MeasureIndex>(removed.first).index, 1);
     EXPECT_TRUE(std::holds_alternative<engrave::ElementId>(removed.last));
     const auto volta = std::get<engrave::AddVolta>(
-        decode({{"op", "add_volta"}, {"first_measure", 1}, {"last_measure", 2}, {"endings", music::json_array<Json>({1})}}));
+        decode(json_obj({{"op", "add_volta"}, {"first_measure", 1}, {"last_measure", 2}, {"endings", music::json_array<Json>({1})}})));
     EXPECT_EQ(std::get<engrave::MeasureIndex>(volta.first_measure).index, 0);
     EXPECT_EQ(std::get<engrave::MeasureIndex>(volta.last_measure).index, 1);
-    const auto meter = std::get<engrave::SetTimeSig>(decode({{"op", "set_time_sig"}, {"measure", 7}, {"sig", "3/4"}}));
+    const auto meter = std::get<engrave::SetTimeSig>(decode(json_obj({{"op", "set_time_sig"}, {"measure", 7}, {"sig", "3/4"}})));
     EXPECT_EQ(std::get<engrave::MeasureIndex>(meter.measure).index, 6);
     const auto line_break =
-        std::get<engrave::SetLayoutBreak>(decode({{"op", "set_layout_break"}, {"measure", 7}, {"kind", "line"}, {"on", true}}));
+        std::get<engrave::SetLayoutBreak>(decode(json_obj({{"op", "set_layout_break"}, {"measure", 7}, {"kind", "line"}, {"on", true}})));
     EXPECT_EQ(std::get<engrave::MeasureIndex>(line_break.measure).index, 6);
-    const auto repeat = std::get<engrave::SetRepeatBarlines>(decode({{"op", "set_repeat_barlines"}, {"measure", 7}}));
+    const auto repeat = std::get<engrave::SetRepeatBarlines>(decode(json_obj({{"op", "set_repeat_barlines"}, {"measure", 7}})));
     EXPECT_EQ(std::get<engrave::MeasureIndex>(repeat.measure).index, 6);
 
     const auto bar_end = std::get<engrave::AddSpannerToBarEnd>(
-        decode({{"op", "add_spanner_to_bar_end"}, {"type", "Pedal"}, {"start", pos(2, "1/4", 1, 2)}, {"end", 3}}));
+        decode(json_obj({{"op", "add_spanner_to_bar_end"}, {"type", "Pedal"}, {"start", pos(2, "1/4", 1, 2)}, {"end", 3}})));
     const auto &start = std::get<engrave::RelativePosition>(bar_end.start);
     EXPECT_EQ(start.measure.index, 1);
     EXPECT_EQ(start.voice, 1);
     EXPECT_EQ(start.offset.den, 4);
     EXPECT_EQ(std::get<engrave::MeasureIndex>(bar_end.end.measure).index, 2);
     const auto appended = music::api::decode_batch(
-        music::json_array<Json>({Json{{"op", "insert_measures"}, {"count", 1}},
-                                 Json{{"op", "add_spanner_to_bar_end"}, {"type", "Pedal"}, {"start", "A_A"}, {"end", opref(0, 0)}}}),
+        music::json_array<Json>({json_obj({{"op", "insert_measures"}, {"count", 1}}),
+                                 json_obj({{"op", "add_spanner_to_bar_end"}, {"type", "Pedal"}, {"start", "A_A"}, {"end", opref(0, 0)}})}),
         catalogue);
     ASSERT_TRUE(appended) << appended.error().message.c_str();
     EXPECT_TRUE(std::holds_alternative<engrave::OpRef>(std::get<engrave::AddSpannerToBarEnd>(appended->ops[1]).end.measure));
     const auto spanner =
-        std::get<engrave::AddSpanner>(decode({{"op", "add_spanner"}, {"type", "Slur"}, {"start", pos(1)}, {"end", pos(2)}}));
+        std::get<engrave::AddSpanner>(decode(json_obj({{"op", "add_spanner"}, {"type", "Slur"}, {"start", pos(1)}, {"end", pos(2)}})));
     EXPECT_EQ(std::get<engrave::RelativePosition>(spanner.end).measure.index, 1);
-    const auto added = std::get<engrave::Add>(decode({{"op", "add"}, {"anchor", Json{{"measure", 4}}}, {"type", "Fermata"}}));
+    const auto added =
+        std::get<engrave::Add>(decode(json_obj({{"op", "add"}, {"anchor", json_obj({{"measure", 4}})}, {"type", "Fermata"}})));
     EXPECT_EQ(std::get<engrave::RelativePosition>(added.anchor).measure.index, 3);
 
-    const auto inherited = std::get<engrave::SetStyle>(decode({{"op", "set_style"}, {"style", "pageWidth"}, {"value", 9.0}}));
+    const auto inherited = std::get<engrave::SetStyle>(decode(json_obj({{"op", "set_style"}, {"style", "pageWidth"}, {"value", 9.0}})));
     EXPECT_FALSE(inherited.score);
     const auto selected =
-        std::get<engrave::SetStyle>(decode({{"op", "set_style"}, {"excerpt", "A_B"}, {"style", "pageWidth"}, {"value", 9.0}}));
+        std::get<engrave::SetStyle>(decode(json_obj({{"op", "set_style"}, {"excerpt", "A_B"}, {"style", "pageWidth"}, {"value", 9.0}})));
     ASSERT_TRUE(selected.score && selected.score->excerpt);
     EXPECT_EQ(engrave::to_string(*selected.score->excerpt), "A_B");
 
     const Json invalid_ops[] = {
-        {{"op", "set_time_sig"}, {"measure", 0}, {"sig", "3/4"}},
-        {{"op", "remove_staff"}, {"staff", -1}},
-        {{"op", "insert_measures"}, {"before", segment}, {"count", 1}},
-        {{"op", "set_key_sig"}, {"measure", 1}, {"staff", segment}, {"key", 0}},
-        enter_at(Json{{"measure", 0}}, 60),
-        enter_at(Json{{"measure", 1}, {"staff", 0}}, 60),
-        enter_at(Json{{"measure", 1}, {"voice", 5}}, 60),
-        {{"op", "add"}, {"anchor", Json{{"measure", 0}}}, {"type", "Fermata"}},
-        {{"op", "add"}, {"anchor", 1}, {"type", "Fermata"}},
-        {{"op", "add_part"}, {"instrument_id", "violin"}, {"before", 1}},
-        {{"op", "set_pitch"}, {"note", Json{{"measure", 1}}}, {"pitch", 60}},
-        {{"op", "add_tie"}, {"note", 1}},
-        {{"op", "add_tuplet"}, {"first", Json{{"measure", 1}}}, {"last", "A_A"}},
-        {{"op", "remove"}, {"target", Json{{"measure", 1}}}},
+        json_obj({{"op", "set_time_sig"}, {"measure", 0}, {"sig", "3/4"}}),
+        json_obj({{"op", "remove_staff"}, {"staff", -1}}),
+        json_obj({{"op", "insert_measures"}, {"before", segment}, {"count", 1}}),
+        json_obj({{"op", "set_key_sig"}, {"measure", 1}, {"staff", segment}, {"key", 0}}),
+        enter_at(json_obj({{"measure", 0}}), 60),
+        enter_at(json_obj({{"measure", 1}, {"staff", 0}}), 60),
+        enter_at(json_obj({{"measure", 1}, {"voice", 5}}), 60),
+        json_obj({{"op", "add"}, {"anchor", json_obj({{"measure", 0}})}, {"type", "Fermata"}}),
+        json_obj({{"op", "add"}, {"anchor", 1}, {"type", "Fermata"}}),
+        json_obj({{"op", "add_part"}, {"instrument_id", "violin"}, {"before", 1}}),
+        json_obj({{"op", "set_pitch"}, {"note", json_obj({{"measure", 1}})}, {"pitch", 60}}),
+        json_obj({{"op", "add_tie"}, {"note", 1}}),
+        json_obj({{"op", "add_tuplet"}, {"first", json_obj({{"measure", 1}})}, {"last", "A_A"}}),
+        json_obj({{"op", "remove"}, {"target", json_obj({{"measure", 1}})}}),
     };
     for (const auto &invalid : invalid_ops) {
         EXPECT_FALSE(music::api::decode_batch(music::json_array<Json>({invalid}), catalogue)) << music::dump_json(invalid);
@@ -629,34 +653,34 @@ TEST(HostApi, ScoreEditOrdinalsFollowStructuralStepsInTheBatch) {
     ASSERT_TRUE(host) << host.error().message.c_str();
     auto &api = **host;
     const auto doc = short_score(api, 3);
-    const auto original = ok(api, "score_outline", {{"document", doc}}).at("outline").at("measures");
+    const auto original = json_at(json_at(ok(api, "score_outline", json_obj({{"document", doc}})), "outline"), "measures");
     ok(api, "score_edit",
-       edit_ops(doc, {Json{{"op", "insert_measures"}, {"before", 2}, {"count", 1}}, enter_at(pos(2), 62), enter_at(pos(3), 64),
-                      Json{{"op", "add_spanner"}, {"type", "HairPin"}, {"start", pos(2)}, {"end", pos(3)}}}));
-    const auto window = api.read_music({{"document", doc}, {"count", 4}, {"include_ids", true}});
-    ASSERT_EQ(window.at("ok"), true) << music::dump_json(window);
-    const auto &bars = window.at("measures");
-    EXPECT_EQ(bars[0].at("id"), original[0].at("id"));
-    for (const auto &old : original.get_array()) EXPECT_NE(bars[1].at("id"), old.at("id"));
-    EXPECT_EQ(bars[2].at("id"), original[1].at("id"));
-    EXPECT_EQ(bars[3].at("id"), original[2].at("id"));
+       edit_ops(doc, {json_obj({{"op", "insert_measures"}, {"before", 2}, {"count", 1}}), enter_at(pos(2), 62), enter_at(pos(3), 64),
+                      json_obj({{"op", "add_spanner"}, {"type", "HairPin"}, {"start", pos(2)}, {"end", pos(3)}})}));
+    const auto window = api.read_music(json_obj({{"document", doc}, {"count", 4}, {"include_ids", true}}));
+    ASSERT_EQ(json_at(window, "ok"), true) << music::dump_json(window);
+    const auto &bars = json_at(window, "measures");
+    EXPECT_EQ(json_at(bars[0], "id"), json_at(original[0], "id"));
+    for (const auto &old : original.as_array()) EXPECT_NE(json_at(bars[1], "id"), json_at(old, "id"));
+    EXPECT_EQ(json_at(bars[2], "id"), json_at(original[1], "id"));
+    EXPECT_EQ(json_at(bars[3], "id"), json_at(original[2], "id"));
     EXPECT_EQ(chord_pitch(bars[1], 1, 1, "0"), 62);
     EXPECT_EQ(chord_pitch(bars[2], 1, 1, "0"), 64);
-    ASSERT_EQ(window.at("spanners").size(), 1u);
-    const auto &hairpin = window.at("spanners")[0];
-    EXPECT_EQ(hairpin.at("type"), "HairPin");
-    EXPECT_EQ(hairpin.at("start").at("measure_id"), bars[1].at("id"));
-    EXPECT_EQ(hairpin.at("end").at("measure_id"), original[1].at("id"));
-    EXPECT_EQ(hairpin.at("end").at("offset"), "0");
+    ASSERT_EQ(json_at(window, "spanners").size(), 1u);
+    const auto &hairpin = json_at(window, "spanners")[0];
+    EXPECT_EQ(json_at(hairpin, "type"), "HairPin");
+    EXPECT_EQ(json_at(json_at(hairpin, "start"), "measure_id"), json_at(bars[1], "id"));
+    EXPECT_EQ(json_at(json_at(hairpin, "end"), "measure_id"), json_at(original[1], "id"));
+    EXPECT_EQ(json_at(json_at(hairpin, "end"), "offset"), "0");
 
     // Bars 2 and 3 are now the inserted bar and original bar 2, so bar 2 afterwards is original bar 3.
-    ok(api, "score_edit", edit_ops(doc, {Json{{"op", "remove_measures"}, {"first", 2}, {"last", 3}}, enter_at(pos(2, "1/4"), 67)}));
-    const auto shortened = api.read_music({{"document", doc}, {"include_ids", true}});
-    ASSERT_EQ(shortened.at("ok"), true) << music::dump_json(shortened);
-    ASSERT_EQ(shortened.at("measures").size(), 2u);
-    EXPECT_EQ(shortened.at("measures")[1].at("id"), original[2].at("id"));
-    EXPECT_EQ(chord_pitch(shortened.at("measures")[1], 1, 1, "1/4"), 67);
-    EXPECT_TRUE(shortened.at("spanners").empty());
+    ok(api, "score_edit", edit_ops(doc, {json_obj({{"op", "remove_measures"}, {"first", 2}, {"last", 3}}), enter_at(pos(2, "1/4"), 67)}));
+    const auto shortened = api.read_music(json_obj({{"document", doc}, {"include_ids", true}}));
+    ASSERT_EQ(json_at(shortened, "ok"), true) << music::dump_json(shortened);
+    ASSERT_EQ(json_at(shortened, "measures").size(), 2u);
+    EXPECT_EQ(json_at(json_at(shortened, "measures")[1], "id"), json_at(original[2], "id"));
+    EXPECT_EQ(chord_pitch(json_at(shortened, "measures")[1], 1, 1, "1/4"), 67);
+    EXPECT_TRUE(json_at(shortened, "spanners").empty());
 }
 
 TEST(HostApi, ScoreEditOffsetsAndOrdinalsResolveAgainstTheLiveScore) {
@@ -664,41 +688,44 @@ TEST(HostApi, ScoreEditOffsetsAndOrdinalsResolveAgainstTheLiveScore) {
     const auto host = HostApi::create({.resources = g_args.front()});
     ASSERT_TRUE(host) << host.error().message.c_str();
     auto &api = **host;
-    const auto first_bar = [&](const Json &doc) { return ok(api, "score_outline", {{"document", doc}}).at("outline").at("measures"); };
+    const auto first_bar = [&](const Json &doc) {
+        return json_at(json_at(ok(api, "score_outline", json_obj({{"document", doc}})), "outline"), "measures");
+    };
 
     const auto widened = short_score(api, 1);
-    ok(api, "score_edit", edit_ops(widened, {Json{{"op", "set_time_sig"}, {"measure", 1}, {"sig", "5/4"}}, enter_at(pos(1, "1/1"), 70)}));
-    EXPECT_EQ(first_bar(widened)[0].at("duration"), "5/4");
-    const auto wide = api.read_music({{"document", widened}});
-    ASSERT_EQ(wide.at("ok"), true) << music::dump_json(wide);
-    EXPECT_EQ(chord_pitch(wide.at("measures")[0], 1, 1, "1/1"), 70);
+    ok(api, "score_edit",
+       edit_ops(widened, {json_obj({{"op", "set_time_sig"}, {"measure", 1}, {"sig", "5/4"}}), enter_at(pos(1, "1/1"), 70)}));
+    EXPECT_EQ(json_at(first_bar(widened)[0], "duration"), "5/4");
+    const auto wide = api.read_music(json_obj({{"document", widened}}));
+    ASSERT_EQ(json_at(wide, "ok"), true) << music::dump_json(wide);
+    EXPECT_EQ(chord_pitch(json_at(wide, "measures")[0], 1, 1, "1/1"), 70);
 
     // Each second step names an onset or bar that exists only before the first step runs.
-    const auto shrink = Json{{"op", "set_time_sig"}, {"measure", 1}, {"sig", "3/4"}};
-    const auto drop = Json{{"op", "remove_measures"}, {"first", 2}, {"last", 2}};
+    const auto shrink = json_obj({{"op", "set_time_sig"}, {"measure", 1}, {"sig", "3/4"}});
+    const auto drop = json_obj({{"op", "remove_measures"}, {"first", 2}, {"last", 2}});
     for (const bool atomic : {true, false}) {
         for (const auto &[first, second, field, bars, before, after] :
              {std::tuple{shrink, enter_at(pos(1, "3/4"), 62), "at:", 1, "1/1", "3/4"},
               std::tuple{drop, enter_at(pos(2), 62), "at:", 2, "2", "1"}}) {
             const auto doc = short_score(api, bars);
-            const auto rev_res = music::api::decode_revision(ok(api, "score_outline", {{"document", doc}}).at("revision"));
+            const auto rev_res = music::api::decode_revision(json_at(ok(api, "score_outline", json_obj({{"document", doc}})), "revision"));
             ASSERT_TRUE(rev_res);
             const auto revision = *rev_res;
             auto request = edit_ops(doc, {first, second});
             request["atomic"] = atomic;
-            const auto rejected = error(api, "score_edit", request, "EditRejected").at("error");
-            EXPECT_EQ(rejected.at("op_index"), 1);
-            const auto msg = music::json_sv(rejected.at("message"));
+            const auto rejected = json_at(error(api, "score_edit", request, "EditRejected"), "error");
+            EXPECT_EQ(json_at(rejected, "op_index"), 1);
+            const auto msg = music::json_sv(json_at(rejected, "message"));
             EXPECT_TRUE(msg.starts_with(field)) << music::to_std_sv(msg);
             EXPECT_FALSE(rejected.contains("poisoned"));
-            EXPECT_EQ(rejected.at("applied"), atomic ? 0 : 1);
-            EXPECT_EQ(rejected.at("revision"), base::format("{}", revision + (atomic ? 0 : 1)));
+            EXPECT_EQ(json_at(rejected, "applied"), atomic ? 0 : 1);
+            EXPECT_EQ(json_at(rejected, "revision"), base::format("{}", revision + (atomic ? 0 : 1)));
             const auto measures = first_bar(doc);
-            const auto shape = bars == 1 ? music::json_string(measures[0].at("duration")) : base::format("{}", measures.size());
+            const auto shape = bars == 1 ? music::json_string(json_at(measures[0], "duration")) : base::format("{}", measures.size());
             EXPECT_EQ(shape, atomic ? before : after);
             ok(api, "score_edit", edit_ops(doc, {enter_at(pos(1, "1/4"), 65)}));
-            const auto window = api.read_music({{"document", doc}, {"count", 1}});
-            EXPECT_EQ(chord_pitch(window.at("measures")[0], 1, 1, "1/4"), 65);
+            const auto window = api.read_music(json_obj({{"document", doc}, {"count", 1}}));
+            EXPECT_EQ(chord_pitch(json_at(window, "measures")[0], 1, 1, "1/4"), 65);
         }
     }
 }
@@ -709,39 +736,40 @@ TEST(HostApi, ScoreEditStaffOrdinalsFollowAddedPartsAndStaves) {
     ASSERT_TRUE(host) << host.error().message.c_str();
     auto &api = **host;
     const auto created = ok(api, "score_create", music::make_object<Json>());
-    const auto doc = created.at("document");
-    const auto part = created.at("outline").at("parts")[0].at("id");
-    const auto staff = created.at("outline").at("parts")[0].at("staves")[0].at("id");
+    const auto doc = json_at(created, "document");
+    const auto part = json_at(json_at(json_at(created, "outline"), "parts")[0], "id");
+    const auto staff = json_at(json_at(json_at(json_at(created, "outline"), "parts")[0], "staves")[0], "id");
     ok(api, "score_edit",
-       edit_ops(doc,
-                {Json{{"op", "add_part"}, {"instrument_id", "violin"}, {"before", part}}, Json{{"op", "add_staff"}, {"part", opref(0, 0)}},
-                 Json{{"op", "set_key_sig"}, {"measure", 1}, {"staff", 3}, {"key", 2}}, enter_at(pos(1, "0", 3), 68),
-                 enter_at(pos(1, "0", 2), 72)}));
+       edit_ops(doc, {json_obj({{"op", "add_part"}, {"instrument_id", "violin"}, {"before", part}}),
+                      json_obj({{"op", "add_staff"}, {"part", opref(0, 0)}}),
+                      json_obj({{"op", "set_key_sig"}, {"measure", 1}, {"staff", 3}, {"key", 2}}), enter_at(pos(1, "0", 3), 68),
+                      enter_at(pos(1, "0", 2), 72)}));
     const auto staff_number = [&](const Json &outline, const Json &id) {
-        for (const auto &p : outline.at("parts").get_array()) {
-            for (const auto &s : p.at("staves").get_array()) {
-                if (s.at("id") == id) return s.at("staff").as<int>();
+        for (const auto &p : json_at(outline, "parts").as_array()) {
+            for (const auto &s : json_at(p, "staves").as_array()) {
+                if (json_at(s, "id") == id) return json_as<int>(json_at(s, "staff"));
             }
         }
         return 0;
     };
-    const auto outline = ok(api, "score_outline", {{"document", doc}}).at("outline");
+    const auto outline = json_at(ok(api, "score_outline", json_obj({{"document", doc}})), "outline");
     EXPECT_EQ(staff_number(outline, staff), 3);
-    const auto &signatures = outline.at("signatures").get_array();
-    EXPECT_EQ(
-        base::count_if(signatures.begin(), signatures.end(), [](const Json &s) { return s.at("type") == "KeySig" && s.at("key") == 2; }),
-        1u);
+    const auto &signatures = json_at(outline, "signatures").as_array();
     EXPECT_EQ(base::count_if(signatures.begin(), signatures.end(),
-                             [](const Json &s) { return s.at("type") == "KeySig" && s.at("key") == 2 && s.at("staff") == 3; }),
+                             [](const Json &s) { return json_at(s, "type") == "KeySig" && json_at(s, "key") == 2; }),
               1u);
-    const auto window = api.read_music({{"document", doc}, {"count", 1}});
-    ASSERT_EQ(window.at("ok"), true) << music::dump_json(window);
-    EXPECT_EQ(chord_pitch(window.at("measures")[0], 3, 1, "0"), 68);
-    EXPECT_EQ(chord_pitch(window.at("measures")[0], 2, 1, "0"), 72);
-    EXPECT_EQ(chord_pitch(window.at("measures")[0], 1, 1, "0"), -1);
+    EXPECT_EQ(
+        base::count_if(signatures.begin(), signatures.end(),
+                       [](const Json &s) { return json_at(s, "type") == "KeySig" && json_at(s, "key") == 2 && json_at(s, "staff") == 3; }),
+        1u);
+    const auto window = api.read_music(json_obj({{"document", doc}, {"count", 1}}));
+    ASSERT_EQ(json_at(window, "ok"), true) << music::dump_json(window);
+    EXPECT_EQ(chord_pitch(json_at(window, "measures")[0], 3, 1, "0"), 68);
+    EXPECT_EQ(chord_pitch(json_at(window, "measures")[0], 2, 1, "0"), 72);
+    EXPECT_EQ(chord_pitch(json_at(window, "measures")[0], 1, 1, "0"), -1);
 
-    ok(api, "score_edit", edit_ops(doc, {Json{{"op", "remove_staff"}, {"staff", 2}}}));
-    EXPECT_EQ(staff_number(ok(api, "score_outline", {{"document", doc}}).at("outline"), staff), 2);
+    ok(api, "score_edit", edit_ops(doc, {json_obj({{"op", "remove_staff"}, {"staff", 2}})}));
+    EXPECT_EQ(staff_number(json_at(ok(api, "score_outline", json_obj({{"document", doc}})), "outline"), staff), 2);
 }
 
 TEST(HostApi, ScoreEditExcerptScopesOrdinalsStylesAndOperands) {
@@ -750,20 +778,20 @@ TEST(HostApi, ScoreEditExcerptScopesOrdinalsStylesAndOperands) {
     ASSERT_TRUE(host) << host.error().message.c_str();
     auto &api = **host;
     const auto created = ok(api, "score_create", music::make_object<Json>());
-    const auto doc = created.at("document");
-    const auto part = created.at("outline").at("parts")[0].at("id");
-    const auto master_bar = created.at("outline").at("measures")[0].at("id");
-    auto setup = edit_ops(doc, {Json{{"op", "add_part"}, {"instrument_id", "violin"}},
-                                Json{{"op", "generate_excerpts"}, {"parts", music::json_array<Json>({opref(0, 0)})}},
-                                Json{{"op", "generate_excerpts"}, {"parts", music::json_array<Json>({part})}}});
+    const auto doc = json_at(created, "document");
+    const auto part = json_at(json_at(json_at(created, "outline"), "parts")[0], "id");
+    const auto master_bar = json_at(json_at(json_at(created, "outline"), "measures")[0], "id");
+    auto setup = edit_ops(doc, {json_obj({{"op", "add_part"}, {"instrument_id", "violin"}}),
+                                json_obj({{"op", "generate_excerpts"}, {"parts", music::json_array<Json>({opref(0, 0)})}}),
+                                json_obj({{"op", "generate_excerpts"}, {"parts", music::json_array<Json>({part})}})});
     setup["detail"] = true;
     const auto generated = ok(api, "score_edit", setup);
-    const auto violin = generated.at("ops")[1].at("created")[0];
-    const auto treble = generated.at("ops")[2].at("created")[0];
-    const auto outline = ok(api, "score_outline", {{"document", doc}}).at("outline");
-    const auto &excerpts = outline.at("excerpts").get_array();
+    const auto violin = json_at(json_at(generated, "ops")[1], "created")[0];
+    const auto treble = json_at(json_at(generated, "ops")[2], "created")[0];
+    const auto outline = json_at(ok(api, "score_outline", json_obj({{"document", doc}})), "outline");
+    const auto &excerpts = json_at(outline, "excerpts").as_array();
     for (const auto &id : {violin, treble}) {
-        EXPECT_EQ(base::count_if(excerpts.begin(), excerpts.end(), [&](const Json &e) { return e.at("id") == id; }), 1u)
+        EXPECT_EQ(base::count_if(excerpts.begin(), excerpts.end(), [&](const Json &e) { return json_at(e, "id") == id; }), 1u)
             << music::dump_json(id);
     }
 
@@ -775,36 +803,36 @@ TEST(HostApi, ScoreEditExcerptScopesOrdinalsStylesAndOperands) {
         return request;
     };
     const auto style = [](base::Optional<Json> excerpt, double width) {
-        Json op{{"op", "set_style"}, {"style", "pageWidth"}, {"value", width}};
+        Json op = json_obj({{"op", "set_style"}, {"style", "pageWidth"}, {"value", width}});
         if (excerpt) op["excerpt"] = *excerpt;
         return op;
     };
     ok(api, "score_edit", scoped({enter_at(pos(1), 69), style({}, 9.0), style(violin, 9.5)}));
-    const auto part_window = api.read_music({{"document", doc}, {"excerpt", violin}, {"count", 1}});
-    ASSERT_EQ(part_window.at("ok"), true) << music::dump_json(part_window);
-    EXPECT_EQ(chord_pitch(part_window.at("measures")[0], 1, 1, "0"), 69);
-    const auto master_window = api.read_music({{"document", doc}, {"count", 1}});
-    EXPECT_EQ(chord_pitch(master_window.at("measures")[0], 1, 1, "0"), -1);
-    EXPECT_EQ(chord_pitch(master_window.at("measures")[0], 2, 1, "0"), 69);
+    const auto part_window = api.read_music(json_obj({{"document", doc}, {"excerpt", violin}, {"count", 1}}));
+    ASSERT_EQ(json_at(part_window, "ok"), true) << music::dump_json(part_window);
+    EXPECT_EQ(chord_pitch(json_at(part_window, "measures")[0], 1, 1, "0"), 69);
+    const auto master_window = api.read_music(json_obj({{"document", doc}, {"count", 1}}));
+    EXPECT_EQ(chord_pitch(json_at(master_window, "measures")[0], 1, 1, "0"), -1);
+    EXPECT_EQ(chord_pitch(json_at(master_window, "measures")[0], 2, 1, "0"), 69);
 
-    const auto revision = ok(api, "score_outline", {{"document", doc}}).at("revision");
+    const auto revision = json_at(ok(api, "score_outline", json_obj({{"document", doc}})), "revision");
     for (const auto &refused : {
              style(treble, 10.0),
-             Json{{"op", "set_layout_break"}, {"measure", master_bar}, {"kind", "line"}, {"on", true}},
-             Json{{"op", "insert_measures"}, {"count", 1}},
-             Json{{"op", "remove_measures"}, {"first", 1}, {"last", 1}},
-             Json{{"op", "add_part"}, {"instrument_id", "violin"}},
-             Json{{"op", "remove_part"}, {"part", part}},
-             Json{{"op", "generate_excerpts"}, {"parts", music::json_array<Json>({part})}},
-             Json{{"op", "set_time_sig"}, {"measure", 1}, {"sig", "3/4"}},
-             Json{{"op", "set_repeat_barlines"}, {"measure", 1}, {"end", true}},
+             json_obj({{"op", "set_layout_break"}, {"measure", master_bar}, {"kind", "line"}, {"on", true}}),
+             json_obj({{"op", "insert_measures"}, {"count", 1}}),
+             json_obj({{"op", "remove_measures"}, {"first", 1}, {"last", 1}}),
+             json_obj({{"op", "add_part"}, {"instrument_id", "violin"}}),
+             json_obj({{"op", "remove_part"}, {"part", part}}),
+             json_obj({{"op", "generate_excerpts"}, {"parts", music::json_array<Json>({part})}}),
+             json_obj({{"op", "set_time_sig"}, {"measure", 1}, {"sig", "3/4"}}),
+             json_obj({{"op", "set_repeat_barlines"}, {"measure", 1}, {"end", true}}),
          }) {
         // Preflight refuses the batch before the valid first operation runs, in either mode.
         for (const bool atomic : {true, false}) {
-            const auto failed = error(api, "score_edit", scoped({style({}, 11.0), refused}, atomic), "InvalidArgument").at("error");
-            EXPECT_EQ(failed.at("op_index"), 1) << music::dump_json(refused);
-            EXPECT_EQ(failed.at("applied"), 0) << music::dump_json(refused);
-            EXPECT_EQ(ok(api, "score_outline", {{"document", doc}}).at("revision"), revision);
+            const auto failed = json_at(error(api, "score_edit", scoped({style({}, 11.0), refused}, atomic), "InvalidArgument"), "error");
+            EXPECT_EQ(json_at(failed, "op_index"), 1) << music::dump_json(refused);
+            EXPECT_EQ(json_at(failed, "applied"), 0) << music::dump_json(refused);
+            EXPECT_EQ(json_at(ok(api, "score_outline", json_obj({{"document", doc}})), "revision"), revision);
         }
     }
     auto not_an_excerpt = edit_ops(doc, {style({}, 9.0)});
@@ -813,7 +841,7 @@ TEST(HostApi, ScoreEditExcerptScopesOrdinalsStylesAndOperands) {
         error(api, "score_edit", not_an_excerpt, "InvalidArgument");
         error(api, "score_edit", edit_ops(doc, {style(selector, 9.0)}), "InvalidArgument");
     }
-    EXPECT_EQ(ok(api, "score_outline", {{"document", doc}}).at("revision"), revision);
+    EXPECT_EQ(json_at(ok(api, "score_outline", json_obj({{"document", doc}})), "revision"), revision);
     ok(api, "score_edit", edit_ops(doc, {style(treble, 9.0)}));
 
     // The scoped batch's last set_style wins on the violin part; the treble part
@@ -831,14 +859,14 @@ TEST(HostApi, ScoreEditBoundaryOperandsAndOneBasedDiagnostics) {
     ASSERT_TRUE(host) << host.error().message.c_str();
     auto &api = **host;
     const auto doc = short_score(api, 2);
-    const auto revision = ok(api, "score_outline", {{"document", doc}}).at("revision");
+    const auto revision = json_at(ok(api, "score_outline", json_obj({{"document", doc}})), "revision");
     const base::i64 int32_max = 2147483647;
     const auto layout_break = [](const Json &measure) {
-        return Json{{"op", "set_layout_break"}, {"measure", measure}, {"kind", "line"}, {"on", true}};
+        return json_obj({{"op", "set_layout_break"}, {"measure", measure}, {"kind", "line"}, {"on", true}});
     };
-    const auto key_sig = [](const Json &staff) { return Json{{"op", "set_key_sig"}, {"measure", 1}, {"staff", staff}, {"key", 1}}; };
+    const auto key_sig = [](const Json &staff) { return json_obj({{"op", "set_key_sig"}, {"measure", 1}, {"staff", staff}, {"key", 1}}); };
     const auto bar_end = [](const Json &end) {
-        return Json{{"op", "add_spanner_to_bar_end"}, {"type", "HairPin"}, {"start", pos(1)}, {"end", end}};
+        return json_obj({{"op", "add_spanner_to_bar_end"}, {"type", "HairPin"}, {"start", pos(1)}, {"end", end}});
     };
     const auto at = [](Json position) { return enter_at(position, 60); };
 
@@ -848,15 +876,15 @@ TEST(HostApi, ScoreEditBoundaryOperandsAndOneBasedDiagnostics) {
         {layout_break(int32_max), "measure: the score has no measure 2147483647 (2 available)"},
         {key_sig(2), "staff: the score has no staff 2 (1 available)"},
         {key_sig(int32_max), "staff: the score has no staff 2147483647 (1 available)"},
-        {at(Json{{"measure", 3}}), "at: the score has no measure 3 (2 available)"},
-        {at(Json{{"measure", 1}, {"staff", 2}}), "at: the score has no staff 2 (1 available)"},
+        {at(json_obj({{"measure", 3}})), "at: the score has no measure 3 (2 available)"},
+        {at(json_obj({{"measure", 1}, {"staff", 2}})), "at: the score has no staff 2 (1 available)"},
         {bar_end(5), "end: the score has no measure 5 (2 available)"},
     };
     for (const auto &[op, message] : out_of_range_cases) {
-        const auto failed = error(api, "score_edit", edit_ops(doc, {op}), "EditRejected").at("error");
-        EXPECT_EQ(failed.at("message"), message) << music::dump_json(op);
-        EXPECT_EQ(failed.at("op_index"), 0) << music::dump_json(op);
-        EXPECT_EQ(failed.at("applied"), 0) << music::dump_json(op);
+        const auto failed = json_at(error(api, "score_edit", edit_ops(doc, {op}), "EditRejected"), "error");
+        EXPECT_EQ(json_at(failed, "message"), message) << music::dump_json(op);
+        EXPECT_EQ(json_at(failed, "op_index"), 0) << music::dump_json(op);
+        EXPECT_EQ(json_at(failed, "applied"), 0) << music::dump_json(op);
     }
 
     // Out-of-domain wire values never reach the engine.
@@ -867,20 +895,20 @@ TEST(HostApi, ScoreEditBoundaryOperandsAndOneBasedDiagnostics) {
         {key_sig(int32_max + 1), "ops[0].staff:"},
         {key_sig(1.5), "ops[0].staff:"},
         {bar_end(int32_max + 1), "ops[0].end:"},
-        {at(Json{{"measure", int32_max + 1}}), "ops[0].at.measure:"},
-        {at(Json{{"measure", 1.5}}), "ops[0].at.measure:"},
-        {at(Json{{"measure", 1}, {"offset", "1/0"}}), "ops[0].at.offset:"},
-        {at(Json{{"measure", 1}, {"extra", true}}), "ops[0].at.extra:"},
+        {at(json_obj({{"measure", int32_max + 1}})), "ops[0].at.measure:"},
+        {at(json_obj({{"measure", 1.5}})), "ops[0].at.measure:"},
+        {at(json_obj({{"measure", 1}, {"offset", "1/0"}})), "ops[0].at.offset:"},
+        {at(json_obj({{"measure", 1}, {"extra", true}})), "ops[0].at.extra:"},
     };
     for (const auto &[op, field] : invalid_domain_cases) {
-        const auto failed = error(api, "score_edit", edit_ops(doc, {op}), "InvalidArgument").at("error");
-        const auto msg = music::json_sv(failed.at("message"));
+        const auto failed = json_at(error(api, "score_edit", edit_ops(doc, {op}), "InvalidArgument"), "error");
+        const auto msg = music::json_sv(json_at(failed, "message"));
         EXPECT_TRUE(msg.starts_with(field)) << music::to_std_sv(msg);
     }
     // A negative offset is well-formed on the wire, so the engine refuses it before the batch runs.
-    const auto negative = error(api, "score_edit", edit_ops(doc, {at(Json{{"measure", 1}, {"offset", "-1/4"}})}), "InvalidArgument");
-    EXPECT_TRUE(music::json_sv(negative.at("error").at("message")).starts_with("at:")) << music::dump_json(negative);
-    EXPECT_EQ(ok(api, "score_outline", {{"document", doc}}).at("revision"), revision);
+    const auto negative = error(api, "score_edit", edit_ops(doc, {at(json_obj({{"measure", 1}, {"offset", "-1/4"}}))}), "InvalidArgument");
+    EXPECT_TRUE(music::json_sv(json_at(json_at(negative, "error"), "message")).starts_with("at:")) << music::dump_json(negative);
+    EXPECT_EQ(json_at(ok(api, "score_outline", json_obj({{"document", doc}})), "revision"), revision);
 }
 
 TEST(HostApi, ScoreEditPositionalAnchorsReachTheirOnsets) {
@@ -889,54 +917,58 @@ TEST(HostApi, ScoreEditPositionalAnchorsReachTheirOnsets) {
     ASSERT_TRUE(host) << host.error().message.c_str();
     auto &api = **host;
     const auto doc = short_score(api, 2);
-    const auto prop = [](const char *name, const char *value) { return music::json_array<Json>({Json{{"name", name}, {"value", value}}}); };
-    auto request =
-        edit_ops(doc, {enter_at(pos(1), 60), enter_at(pos(1, "1/4"), 62),
-                       Json{{"op", "add"}, {"anchor", pos(1)}, {"type", "Articulation"}, {"props", prop("symbol", "articStaccatoAbove")}},
-                       Json{{"op", "add"}, {"anchor", pos(1)}, {"type", "Dynamic"}, {"props", prop("DYNAMIC_TYPE", "ff")}},
-                       Json{{"op", "add"}, {"anchor", pos(1, "1/4")}, {"type", "Fermata"}, {"props", prop("symbol", "fermataAbove")}},
-                       Json{{"op", "add"}, {"anchor", pos(1)}, {"type", "Harmony"}, {"props", prop("text", "Dm")}},
-                       Json{{"op", "add_spanner"}, {"type", "Slur"}, {"start", pos(1)}, {"end", pos(1, "1/4")}},
-                       Json{{"op", "add_spanner"}, {"type", "HairPin"}, {"start", pos(1)}, {"end", pos(1, "1/4")}},
-                       Json{{"op", "insert_measures"}, {"count", 1}},
-                       Json{{"op", "add_spanner_to_bar_end"}, {"type", "TextLine"}, {"start", pos(1)}, {"end", 3}},
-                       Json{{"op", "add_spanner_to_bar_end"}, {"type", "Pedal"}, {"start", pos(1, "1/4")}, {"end", opref(8, 0)}}});
+    const auto prop = [](const char *name, const char *value) {
+        return music::json_array<Json>({json_obj({{"name", name}, {"value", value}})});
+    };
+    auto request = edit_ops(
+        doc, {enter_at(pos(1), 60), enter_at(pos(1, "1/4"), 62),
+              json_obj({{"op", "add"}, {"anchor", pos(1)}, {"type", "Articulation"}, {"props", prop("symbol", "articStaccatoAbove")}}),
+              json_obj({{"op", "add"}, {"anchor", pos(1)}, {"type", "Dynamic"}, {"props", prop("DYNAMIC_TYPE", "ff")}}),
+              json_obj({{"op", "add"}, {"anchor", pos(1, "1/4")}, {"type", "Fermata"}, {"props", prop("symbol", "fermataAbove")}}),
+              json_obj({{"op", "add"}, {"anchor", pos(1)}, {"type", "Harmony"}, {"props", prop("text", "Dm")}}),
+              json_obj({{"op", "add_spanner"}, {"type", "Slur"}, {"start", pos(1)}, {"end", pos(1, "1/4")}}),
+              json_obj({{"op", "add_spanner"}, {"type", "HairPin"}, {"start", pos(1)}, {"end", pos(1, "1/4")}}),
+              json_obj({{"op", "insert_measures"}, {"count", 1}}),
+              json_obj({{"op", "add_spanner_to_bar_end"}, {"type", "TextLine"}, {"start", pos(1)}, {"end", 3}}),
+              json_obj({{"op", "add_spanner_to_bar_end"}, {"type", "Pedal"}, {"start", pos(1, "1/4")}, {"end", opref(8, 0)}})});
     request["detail"] = true;
     const auto edited = ok(api, "score_edit", request);
-    const auto first_chord = edited.at("ops")[0].at("created")[0];
-    const auto appended = edited.at("ops")[8].at("created")[0];
+    const auto first_chord = json_at(json_at(edited, "ops")[0], "created")[0];
+    const auto appended = json_at(json_at(edited, "ops")[8], "created")[0];
 
-    const auto marks = ok(api, "score_query",
-                          {{"document", doc},
-                           {"mode", "elements"},
-                           {"query", {{"types", music::json_array<Json>({"Articulation", "Dynamic", "Fermata", "Harmony"})}}}})
-                           .at("elements")
-                           .get_array();
+    const auto marks =
+        json_at(
+            ok(api, "score_query",
+               json_obj({{"document", doc},
+                         {"mode", "elements"},
+                         {"query", json_obj({{"types", music::json_array<Json>({"Articulation", "Dynamic", "Fermata", "Harmony"})}})}})),
+            "elements")
+            .as_array();
     ASSERT_EQ(marks.size(), 4u);
     const base::Pair<const char *, const char *> mark_cases[] = {
         {"Articulation", "0"}, {"Dynamic", "0"}, {"Fermata", "1/4"}, {"Harmony", "0"}};
     for (const auto &[type, tick] : mark_cases) {
-        const auto found = base::find_if(marks.begin(), marks.end(), [&](const Json &e) { return e.at("type") == type; });
+        const auto found = base::find_if(marks.begin(), marks.end(), [&](const Json &e) { return json_at(e, "type") == type; });
         ASSERT_NE(found, marks.end()) << type;
-        EXPECT_EQ(found->at("measure_number"), 1) << type;
-        EXPECT_EQ(found->at("tick"), tick) << type;
-        EXPECT_EQ(found->at("staff"), 1) << type;
-        if (base::StrView(type) == "Articulation") EXPECT_EQ(found->at("parent"), first_chord);
+        EXPECT_EQ(json_at(*found, "measure_number"), 1) << type;
+        EXPECT_EQ(json_at(*found, "tick"), tick) << type;
+        EXPECT_EQ(json_at(*found, "staff"), 1) << type;
+        if (base::StrView(type) == "Articulation") EXPECT_EQ(json_at(*found, "parent"), first_chord);
     }
 
-    const auto window = api.read_music({{"document", doc}, {"count", 3}, {"include_ids", true}});
-    ASSERT_EQ(window.at("ok"), true) << music::dump_json(window);
-    EXPECT_EQ(window.at("measures")[2].at("id"), appended);
-    const auto &lines = window.at("spanners").get_array();
-    ASSERT_EQ(lines.size(), 4u) << music::dump_json(window.at("spanners"));
+    const auto window = api.read_music(json_obj({{"document", doc}, {"count", 3}, {"include_ids", true}}));
+    ASSERT_EQ(json_at(window, "ok"), true) << music::dump_json(window);
+    EXPECT_EQ(json_at(json_at(window, "measures")[2], "id"), appended);
+    const auto &lines = json_at(window, "spanners").as_array();
+    ASSERT_EQ(lines.size(), 4u) << music::dump_json(json_at(window, "spanners"));
     for (const auto &[type, start, end_measure, end] :
          {std::tuple{"Slur", "0", 1, "1/4"}, {"HairPin", "0", 1, "1/4"}, {"TextLine", "0", 3, "1/1"}, {"Pedal", "1/4", 3, "1/1"}}) {
-        const auto found = base::find_if(lines.begin(), lines.end(), [&](const Json &s) { return s.at("type") == type; });
+        const auto found = base::find_if(lines.begin(), lines.end(), [&](const Json &s) { return json_at(s, "type") == type; });
         ASSERT_NE(found, lines.end()) << type;
-        EXPECT_EQ(found->at("start").at("measure"), 1) << type;
-        EXPECT_EQ(found->at("start").at("offset"), start) << type;
-        EXPECT_EQ(found->at("end").at("measure"), end_measure) << type;
-        EXPECT_EQ(found->at("end").at("offset"), end) << type;
+        EXPECT_EQ(json_at(json_at(*found, "start"), "measure"), 1) << type;
+        EXPECT_EQ(json_at(json_at(*found, "start"), "offset"), start) << type;
+        EXPECT_EQ(json_at(json_at(*found, "end"), "measure"), end_measure) << type;
+        EXPECT_EQ(json_at(json_at(*found, "end"), "offset"), end) << type;
     }
 }
 
@@ -946,48 +978,53 @@ TEST(HostApi, ScoreEditSegmentAddressesMixWithCompactEndpoints) {
     ASSERT_TRUE(host) << host.error().message.c_str();
     auto &api = **host;
     const auto doc = short_score(api, 2);
-    const auto bar = music::json_string(ok(api, "score_outline", {{"document", doc}}).at("outline").at("measures")[0].at("id"));
-    const auto prop = [](const char *name, const char *value) { return music::json_array<Json>({Json{{"name", name}, {"value", value}}}); };
+    const auto bar = music::json_string(
+        json_at(json_at(json_at(ok(api, "score_outline", json_obj({{"document", doc}})), "outline"), "measures")[0], "id"));
+    const auto prop = [](const char *name, const char *value) {
+        return music::json_array<Json>({json_obj({{"name", name}, {"value", value}})});
+    };
     // Segment address ticks are score positions; bar 1 starts at 0, so they equal the bar offsets here.
     auto request = edit_ops(
         doc,
         {enter_at(pos(1), 60), enter_at(pos(1, "1/4"), 62), enter_at(pos(1, "1/2"), 64),
-         Json{{"op", "add"}, {"anchor", address(bar, "0", "1")}, {"type", "Articulation"}, {"props", prop("symbol", "articAccentAbove")}},
-         Json{{"op", "add"}, {"anchor", address(bar, "1", "4")}, {"type", "Dynamic"}, {"props", prop("DYNAMIC_TYPE", "mf")}},
-         Json{{"op", "add_spanner"}, {"type", "Slur"}, {"start", address(bar, "0", "1")}, {"end", pos(1, "1/4")}},
-         Json{{"op", "add_spanner"}, {"type", "HairPin"}, {"start", pos(1, "1/4")}, {"end", address(bar, "1", "2")}},
-         Json{{"op", "add_spanner_to_bar_end"}, {"type", "Pedal"}, {"start", address(bar, "1", "2")}, {"end", 2}}});
+         json_obj(
+             {{"op", "add"}, {"anchor", address(bar, "0", "1")}, {"type", "Articulation"}, {"props", prop("symbol", "articAccentAbove")}}),
+         json_obj({{"op", "add"}, {"anchor", address(bar, "1", "4")}, {"type", "Dynamic"}, {"props", prop("DYNAMIC_TYPE", "mf")}}),
+         json_obj({{"op", "add_spanner"}, {"type", "Slur"}, {"start", address(bar, "0", "1")}, {"end", pos(1, "1/4")}}),
+         json_obj({{"op", "add_spanner"}, {"type", "HairPin"}, {"start", pos(1, "1/4")}, {"end", address(bar, "1", "2")}}),
+         json_obj({{"op", "add_spanner_to_bar_end"}, {"type", "Pedal"}, {"start", address(bar, "1", "2")}, {"end", 2}})});
     request["detail"] = true;
     const auto edited = ok(api, "score_edit", request);
-    const auto first_chord = edited.at("ops")[0].at("created")[0];
+    const auto first_chord = json_at(json_at(edited, "ops")[0], "created")[0];
 
-    const auto marks =
-        ok(api, "score_query",
-           {{"document", doc}, {"mode", "elements"}, {"query", {{"types", music::json_array<Json>({"Articulation", "Dynamic"})}}}})
-            .at("elements")
-            .get_array();
+    const auto marks = json_at(ok(api, "score_query",
+                                  json_obj({{"document", doc},
+                                            {"mode", "elements"},
+                                            {"query", json_obj({{"types", music::json_array<Json>({"Articulation", "Dynamic"})}})}})),
+                               "elements")
+                           .as_array();
     ASSERT_EQ(marks.size(), 2u);
     const base::Pair<const char *, const char *> mark_cases[] = {{"Articulation", "0"}, {"Dynamic", "1/4"}};
     for (const auto &[type, tick] : mark_cases) {
-        const auto found = base::find_if(marks.begin(), marks.end(), [&](const Json &e) { return e.at("type") == type; });
+        const auto found = base::find_if(marks.begin(), marks.end(), [&](const Json &e) { return json_at(e, "type") == type; });
         ASSERT_NE(found, marks.end()) << type;
-        EXPECT_EQ(found->at("measure_number"), 1) << type;
-        EXPECT_EQ(found->at("tick"), tick) << type;
-        EXPECT_EQ(found->at("staff"), 1) << type;
-        if (base::StrView(type) == "Articulation") EXPECT_EQ(found->at("parent"), first_chord);
+        EXPECT_EQ(json_at(*found, "measure_number"), 1) << type;
+        EXPECT_EQ(json_at(*found, "tick"), tick) << type;
+        EXPECT_EQ(json_at(*found, "staff"), 1) << type;
+        if (base::StrView(type) == "Articulation") EXPECT_EQ(json_at(*found, "parent"), first_chord);
     }
 
-    const auto window = api.read_music({{"document", doc}, {"count", 2}});
-    ASSERT_EQ(window.at("ok"), true) << music::dump_json(window);
-    const auto &lines = window.at("spanners").get_array();
-    ASSERT_EQ(lines.size(), 3u) << music::dump_json(window.at("spanners"));
+    const auto window = api.read_music(json_obj({{"document", doc}, {"count", 2}}));
+    ASSERT_EQ(json_at(window, "ok"), true) << music::dump_json(window);
+    const auto &lines = json_at(window, "spanners").as_array();
+    ASSERT_EQ(lines.size(), 3u) << music::dump_json(json_at(window, "spanners"));
     for (const auto &[type, start, end_measure, end] :
          {std::tuple{"Slur", "0", 1, "1/4"}, {"HairPin", "1/4", 1, "1/2"}, {"Pedal", "1/2", 2, "1/1"}}) {
-        const auto found = base::find_if(lines.begin(), lines.end(), [&](const Json &s) { return s.at("type") == type; });
+        const auto found = base::find_if(lines.begin(), lines.end(), [&](const Json &s) { return json_at(s, "type") == type; });
         ASSERT_NE(found, lines.end()) << type;
-        EXPECT_EQ(found->at("start"), (Json{{"measure", 1}, {"offset", start}, {"staff", 1}, {"voice", 1}})) << type;
-        EXPECT_EQ(found->at("end").at("measure"), end_measure) << type;
-        EXPECT_EQ(found->at("end").at("offset"), end) << type;
+        EXPECT_EQ(json_at(*found, "start"), json_obj({{"measure", 1}, {"offset", start}, {"staff", 1}, {"voice", 1}})) << type;
+        EXPECT_EQ(json_at(json_at(*found, "end"), "measure"), end_measure) << type;
+        EXPECT_EQ(json_at(json_at(*found, "end"), "offset"), end) << type;
     }
 }
 
@@ -996,25 +1033,25 @@ TEST(HostApi, ScoreEditRefusesAReversedPositionalSlur) {
     const auto host = HostApi::create({.resources = g_args.front()});
     ASSERT_TRUE(host) << host.error().message.c_str();
     auto &api = **host;
-    const auto reversed = Json{{"op", "add_spanner"}, {"type", "Slur"}, {"start", pos(1, "1/4")}, {"end", pos(1)}};
+    const auto reversed = json_obj({{"op", "add_spanner"}, {"type", "Slur"}, {"start", pos(1, "1/4")}, {"end", pos(1)}});
     for (const bool atomic : {true, false}) {
         SCOPED_TRACE(atomic ? "atomic" : "prefix");
         const auto doc = short_score(api, 2);
         ok(api, "score_edit", edit_ops(doc, {enter_at(pos(1), 60), enter_at(pos(1, "1/4"), 62)}));
-        const auto rev_res = music::api::decode_revision(ok(api, "score_outline", {{"document", doc}}).at("revision"));
+        const auto rev_res = music::api::decode_revision(json_at(ok(api, "score_outline", json_obj({{"document", doc}})), "revision"));
         ASSERT_TRUE(rev_res);
         const auto revision = *rev_res;
         auto request = edit_ops(doc, {enter_at(pos(2), 64), reversed});
         request["atomic"] = atomic;
-        const auto rejected = error(api, "score_edit", request, "EditRejected").at("error");
-        EXPECT_EQ(rejected.at("op_index"), 1);
-        const auto msg = music::json_sv(rejected.at("message"));
+        const auto rejected = json_at(error(api, "score_edit", request, "EditRejected"), "error");
+        EXPECT_EQ(json_at(rejected, "op_index"), 1);
+        const auto msg = music::json_sv(json_at(rejected, "message"));
         EXPECT_TRUE(msg.starts_with("end:")) << music::to_std_sv(msg);
-        EXPECT_EQ(rejected.at("applied"), atomic ? 0 : 1);
-        EXPECT_EQ(rejected.at("revision"), base::format("{}", revision + (atomic ? 0 : 1)));
-        const auto window = api.read_music({{"document", doc}, {"count", 2}});
-        EXPECT_TRUE(window.at("spanners").empty()) << music::dump_json(window.at("spanners"));
-        EXPECT_EQ(chord_pitch(window.at("measures")[1], 1, 1, "0"), atomic ? -1 : 64);
+        EXPECT_EQ(json_at(rejected, "applied"), atomic ? 0 : 1);
+        EXPECT_EQ(json_at(rejected, "revision"), base::format("{}", revision + (atomic ? 0 : 1)));
+        const auto window = api.read_music(json_obj({{"document", doc}, {"count", 2}}));
+        EXPECT_TRUE(json_at(window, "spanners").empty()) << music::dump_json(json_at(window, "spanners"));
+        EXPECT_EQ(chord_pitch(json_at(window, "measures")[1], 1, 1, "0"), atomic ? -1 : 64);
     }
 }
 
@@ -1024,31 +1061,31 @@ TEST(HostApi, EditOperandsRefuseLayoutAddressesThatQueriesAccept) {
     ASSERT_TRUE(host) << host.error().message.c_str();
     auto &api = **host;
     const auto doc = short_score(api, 1);
-    const auto bar = ok(api, "score_outline", {{"document", doc}}).at("outline").at("measures")[0].at("id");
-    const auto revision = ok(api, "score_outline", {{"document", doc}}).at("revision");
-    for (const auto &layout : {Json{{"kind", "page"}, {"index", 0}}, Json{{"kind", "system"}, {"page", 0}, {"index", 0}},
-                               Json{{"kind", "spanner_segment"}, {"spanner", bar}, {"index", 0}}}) {
+    const auto bar = json_at(json_at(json_at(ok(api, "score_outline", json_obj({{"document", doc}})), "outline"), "measures")[0], "id");
+    const auto revision = json_at(ok(api, "score_outline", json_obj({{"document", doc}})), "revision");
+    for (const auto &layout : {json_obj({{"kind", "page"}, {"index", 0}}), json_obj({{"kind", "system"}, {"page", 0}, {"index", 0}}),
+                               json_obj({{"kind", "spanner_segment"}, {"spanner", bar}, {"index", 0}})}) {
         SCOPED_TRACE(music::dump_json(layout));
         const base::Pair<Json, base::StrView> layout_op_cases[] = {
-            {Json{{"op", "set_property"}, {"target", layout}, {"property", "visible"}, {"value", false}}, "ops[0].target.kind:"},
-            {Json{{"op", "remove"}, {"target", layout}}, "ops[0].target.kind:"},
-            {Json{{"op", "add"}, {"anchor", layout}, {"type", "Fermata"}}, "ops[0].anchor.kind:"},
-            {Json{{"op", "add_spanner"}, {"type", "Slur"}, {"start", layout}, {"end", pos(1)}}, "ops[0].start.kind:"},
-            {Json{{"op", "add_spanner"}, {"type", "Slur"}, {"start", pos(1)}, {"end", layout}}, "ops[0].end.kind:"},
+            {json_obj({{"op", "set_property"}, {"target", layout}, {"property", "visible"}, {"value", false}}), "ops[0].target.kind:"},
+            {json_obj({{"op", "remove"}, {"target", layout}}), "ops[0].target.kind:"},
+            {json_obj({{"op", "add"}, {"anchor", layout}, {"type", "Fermata"}}), "ops[0].anchor.kind:"},
+            {json_obj({{"op", "add_spanner"}, {"type", "Slur"}, {"start", layout}, {"end", pos(1)}}), "ops[0].start.kind:"},
+            {json_obj({{"op", "add_spanner"}, {"type", "Slur"}, {"start", pos(1)}, {"end", layout}}), "ops[0].end.kind:"},
             {enter_at(layout, 60), "ops[0].at.kind:"},
-            {Json{{"op", "add_tuplet"}, {"first", layout}, {"last", layout}}, "ops[0].first.kind:"},
-            {Json{{"op", "generate_excerpts"}, {"parts", music::json_array<Json>({layout})}}, "ops[0].parts[0].kind:"},
+            {json_obj({{"op", "add_tuplet"}, {"first", layout}, {"last", layout}}), "ops[0].first.kind:"},
+            {json_obj({{"op", "generate_excerpts"}, {"parts", music::json_array<Json>({layout})}}), "ops[0].parts[0].kind:"},
         };
         for (const auto &[op, field] : layout_op_cases) {
-            const auto failed = error(api, "score_edit", edit_ops(doc, {op}), "InvalidArgument").at("error");
-            const auto msg = music::json_sv(failed.at("message"));
+            const auto failed = json_at(error(api, "score_edit", edit_ops(doc, {op}), "InvalidArgument"), "error");
+            const auto msg = music::json_sv(json_at(failed, "message"));
             EXPECT_TRUE(msg.starts_with(field)) << music::to_std_sv(msg);
         }
         const auto query =
-            music::api::detail::validate_tool("score_query", {{"document", doc}, {"mode", "properties"}, {"target", layout}});
+            music::api::detail::validate_tool("score_query", json_obj({{"document", doc}, {"mode", "properties"}, {"target", layout}}));
         EXPECT_TRUE(query.has_value()) << query.error().message.c_str();
     }
-    EXPECT_EQ(ok(api, "score_outline", {{"document", doc}}).at("revision"), revision);
+    EXPECT_EQ(json_at(ok(api, "score_outline", json_obj({{"document", doc}})), "revision"), revision);
 }
 
 TEST(HostApi, QueryReportsNullCoordinatesForElementsOffTheStaves) {
@@ -1057,25 +1094,27 @@ TEST(HostApi, QueryReportsNullCoordinatesForElementsOffTheStaves) {
     ASSERT_TRUE(host) << host.error().message.c_str();
     auto &api = **host;
     const auto doc = short_score(api, 1);
-    const auto elements =
-        ok(api, "score_query", {{"document", doc}, {"mode", "elements"}, {"query", {{"types", music::json_array<Json>({"Part", "Rest"})}}}})
-            .at("elements")
-            .get_array();
+    const auto elements_json = json_at(
+        ok(api, "score_query",
+           json_obj(
+               {{"document", doc}, {"mode", "elements"}, {"query", json_obj({{"types", music::json_array<Json>({"Part", "Rest"})}})}})),
+        "elements");
+    const auto &elements = elements_json.as_array();
     const auto of_type = [&](const char *type) {
-        const auto found = base::find_if(elements.begin(), elements.end(), [&](const Json &e) { return e.at("type") == type; });
+        const auto found = base::find_if(elements.begin(), elements.end(), [&](const Json &e) { return json_at(e, "type") == type; });
         return found == elements.end() ? Json(nullptr) : *found;
     };
     // A part sits in no measure and on no track.
     const auto part = of_type("Part");
-    ASSERT_FALSE(part.is_null()) << music::dump_json(elements);
-    EXPECT_TRUE(part.at("measure_number").is_null());
-    EXPECT_TRUE(part.at("staff").is_null());
-    EXPECT_TRUE(part.at("voice").is_null());
+    ASSERT_FALSE(part.is_null()) << music::dump_json(elements_json);
+    EXPECT_TRUE(json_at(part, "measure_number").is_null());
+    EXPECT_TRUE(json_at(part, "staff").is_null());
+    EXPECT_TRUE(json_at(part, "voice").is_null());
     const auto rest = of_type("Rest");
-    ASSERT_FALSE(rest.is_null()) << music::dump_json(elements);
-    EXPECT_EQ(rest.at("measure_number"), 1);
-    EXPECT_EQ(rest.at("staff"), 1);
-    EXPECT_EQ(rest.at("voice"), 1);
+    ASSERT_FALSE(rest.is_null()) << music::dump_json(elements_json);
+    EXPECT_EQ(json_at(rest, "measure_number"), 1);
+    EXPECT_EQ(json_at(rest, "staff"), 1);
+    EXPECT_EQ(json_at(rest, "voice"), 1);
 }
 
 TEST(HostApi, NarrowReadSkipsLaterBarsAndClampsOnlyTheDefaultCount) {
@@ -1087,33 +1126,35 @@ TEST(HostApi, NarrowReadSkipsLaterBarsAndClampsOnlyTheDefaultCount) {
     // Engine text handling grows quadratically with one text's length, so the texts stay short.
     base::String words;
     for (int i = 0; i < 1024; ++i) words += "\xe4\xb8\x80";
-    Json ops = music::json_array<Json>({Json{{"op", "insert_measures"}, {"count", 48}}});
+    Json ops = music::json_array<Json>({json_obj({{"op", "insert_measures"}, {"count", 48}})});
     for (int bar = 2; bar <= 49; ++bar) {
-        music::json_push(ops, Json{{"op", "add_text"}, {"at", pos(bar)}, {"style", "tempo"}, {"text", music::to_std_sv(words)}});
+        music::json_push(ops, json_obj({{"op", "add_text"}, {"at", pos(bar)}, {"style", "tempo"}, {"text", words}}));
     }
     // Not through ok(): it would echo the 147 KiB request into the test log.
-    const auto edited = api.edit({{"document", doc}, {"ops", ops}});
-    ASSERT_EQ(edited.at("ok"), true) << music::dump_json(edited.at("error"));
+    const auto edited = api.edit(json_obj({{"document", doc}, {"ops", ops}}));
+    ASSERT_EQ(json_at(edited, "ok"), true) << music::dump_json(json_at(edited, "error"));
 
-    const auto first = api.read_music({{"document", doc}, {"count", 1}});
-    ASSERT_EQ(first.at("ok"), true) << music::dump_json(first.at("error"));
-    ASSERT_EQ(first.at("measures").size(), 1u);
-    EXPECT_EQ(music::json_sv(first.at("summary")).find("\xe4\xb8\x80"), base::StrView::npos);
-    const auto second = api.read_music({{"document", doc}, {"measure", 2}, {"count", 1}});
-    ASSERT_EQ(second.at("ok"), true) << music::dump_json(second.at("error"));
-    EXPECT_NE(music::json_sv(second.at("summary")).find(words), base::StrView::npos);
+    const auto first = api.read_music(json_obj({{"document", doc}, {"count", 1}}));
+    ASSERT_EQ(json_at(first, "ok"), true) << music::dump_json(json_at(first, "error"));
+    ASSERT_EQ(json_at(first, "measures").size(), 1u);
+    EXPECT_EQ(music::json_sv(json_at(first, "summary")).find("\xe4\xb8\x80"), base::StrView::npos);
+    const auto second = api.read_music(json_obj({{"document", doc}, {"measure", 2}, {"count", 1}}));
+    ASSERT_EQ(json_at(second, "ok"), true) << music::dump_json(json_at(second, "error"));
+    EXPECT_NE(music::json_sv(json_at(second, "summary")).find(words), base::StrView::npos);
 
     // Only an omitted count stops at the last bar.
-    const auto last = api.read_music({{"document", doc}, {"measure", 48}});
-    ASSERT_EQ(last.at("ok"), true) << music::dump_json(last.at("error"));
-    ASSERT_EQ(last.at("measures").size(), 2u);
-    EXPECT_EQ(last.at("measures")[1].at("measure"), 49);
-    const auto past = api.read_music({{"document", doc}, {"measure", 48}, {"count", 3}});
-    EXPECT_EQ(past.at("error").at("code"), "InvalidArgument");
-    EXPECT_TRUE(music::json_sv(past.at("error").at("message")).starts_with("count:")) << music::dump_json(past.at("error"));
-    const auto beyond = api.read_music({{"document", doc}, {"measure", 50}});
-    EXPECT_EQ(beyond.at("error").at("code"), "InvalidArgument");
-    EXPECT_TRUE(music::json_sv(beyond.at("error").at("message")).starts_with("measure:")) << music::dump_json(beyond.at("error"));
+    const auto last = api.read_music(json_obj({{"document", doc}, {"measure", 48}}));
+    ASSERT_EQ(json_at(last, "ok"), true) << music::dump_json(json_at(last, "error"));
+    ASSERT_EQ(json_at(last, "measures").size(), 2u);
+    EXPECT_EQ(json_at(json_at(last, "measures")[1], "measure"), 49);
+    const auto past = api.read_music(json_obj({{"document", doc}, {"measure", 48}, {"count", 3}}));
+    EXPECT_EQ(json_at(json_at(past, "error"), "code"), "InvalidArgument");
+    EXPECT_TRUE(music::json_sv(json_at(json_at(past, "error"), "message")).starts_with("count:"))
+        << music::dump_json(json_at(past, "error"));
+    const auto beyond = api.read_music(json_obj({{"document", doc}, {"measure", 50}}));
+    EXPECT_EQ(json_at(json_at(beyond, "error"), "code"), "InvalidArgument");
+    EXPECT_TRUE(music::json_sv(json_at(json_at(beyond, "error"), "message")).starts_with("measure:"))
+        << music::dump_json(json_at(beyond, "error"));
 }
 
 TEST(EditCodec, PositionErrorsCountVoicesFromOne) {
@@ -1128,10 +1169,10 @@ TEST(HostApi, SoundFontSelectorBounds) {
     const base::String selectors[] = {base::String(4096, 'x'), base::String(4097, 'x'), base::String("kit\0.sf3", 8)};
     for (const auto &selector : selectors) {
         const auto request = music::api::decode_export(
-            {{"document", "doc"},
-             {"format", "wav"},
-             {"path", "test.wav"},
-             {"options", {{"tracks", music::json_array<Json>({Json{{"track", 0}, {"soundfont", music::to_std_sv(selector)}}})}}}});
+            json_obj({{"document", "doc"},
+                      {"format", "wav"},
+                      {"path", "test.wav"},
+                      {"options", json_obj({{"tracks", music::json_array<Json>({json_obj({{"track", 0}, {"soundfont", selector}})})}})}}));
         EXPECT_EQ(request.has_value(), selector.size() == 4096) << selector.size();
     }
 }
@@ -1172,8 +1213,7 @@ TEST(Phrase, BadTokensIdentifyTheirLaneAndExpectedSyntax) {
     const engrave::Outline outline{.measure_count = 1,
                                    .measures = base::Vec<engrave::MeasureInfo>::of(engrave::MeasureInfo{{}, 0, {0, 1}, {1, 1}})};
     auto decode = [&](base::StrView content) {
-        return music::api::decode_phrase(music::json_array<Json>({Json{{"measure", 1}, {"content", music::to_std_sv(content)}}}), outline,
-                                         {});
+        return music::api::decode_phrase(music::json_array<Json>({json_obj({{"measure", 1}, {"content", content}})}), outline, {});
     };
     auto rejects = [&](base::StrView content, base::StrView location, base::StrView expected) {
         const auto decoded = decode(content);
@@ -1280,7 +1320,7 @@ TEST(Phrase, AtomicWritesPreserveNotation) {
         ASSERT_TRUE(doc) << doc.error().message.c_str();
         auto outline = (*doc)->outline();
         ASSERT_TRUE(outline);
-        const Json lane = {{"measure", 1}, {"pitch_mode", "written"}, {"content", content}};
+        const Json lane = json_obj({{"measure", 1}, {"pitch_mode", "written"}, {"content", content}});
         auto phrase = music::api::decode_phrase(music::json_array<Json>({lane}), *outline, {});
         ASSERT_TRUE(phrase) << phrase.error().message.c_str();
         auto edit = (*doc)->write_phrase(*phrase, {1, engrave::EditMode::Atomic});
@@ -1289,18 +1329,18 @@ TEST(Phrase, AtomicWritesPreserveNotation) {
         auto read = (*doc)->read_music({.measure_count = outline->measure_count});
         ASSERT_TRUE(read) << read.error().message.c_str();
         auto window = music::api::music_result(*read, false);
-        const auto &note = window.at("measures")[0].at("voices")[0].at("events")[0].at("notes")[0];
+        const auto &note = json_at(json_at(json_at(json_at(window, "measures")[0], "voices")[0], "events")[0], "notes")[0];
         if (drums) {
-            EXPECT_EQ(note.at("drum"), 36);
-            EXPECT_EQ(note.at("kit_name"), "Custom low drum");
+            EXPECT_EQ(json_at(note, "drum"), 36);
+            EXPECT_EQ(json_at(note, "kit_name"), "Custom low drum");
         } else {
-            EXPECT_EQ(note.at("written"), "B#3");
-            EXPECT_NE(note.at("concert"), note.at("written"));
-            EXPECT_EQ(window.at("tuplets").size(), 1u);
-            const auto &principal = window.at("measures")[1].at("voices")[0].at("events")[4];
-            EXPECT_EQ(principal.at("grace_before")[0].at("duration"), "1/8");
-            EXPECT_EQ(principal.at("grace_before")[1].at("duration"), "1/16");
-            EXPECT_EQ(principal.at("grace_after")[0].at("duration"), "1/16");
+            EXPECT_EQ(json_at(note, "written"), "B#3");
+            EXPECT_NE(json_at(note, "concert"), json_at(note, "written"));
+            EXPECT_EQ(json_at(window, "tuplets").size(), 1u);
+            const auto &principal = json_at(json_at(json_at(window, "measures")[1], "voices")[0], "events")[4];
+            EXPECT_EQ(json_at(json_at(principal, "grace_before")[0], "duration"), "1/8");
+            EXPECT_EQ(json_at(json_at(principal, "grace_before")[1], "duration"), "1/16");
+            EXPECT_EQ(json_at(json_at(principal, "grace_after")[0], "duration"), "1/16");
         }
     };
     check_readback(clarinet, "[B#3 Eb4~]:e | [Cb4 Eb4] 3:2(A4:e G4:e F4:e) acciac(D5) grace16(F5) C4 after16(E5)", false);
@@ -1349,9 +1389,9 @@ TEST(MusicWindow, NestedGroupsGapsAndNotation) {
         .voltas = base::Vec<VoltaMusic>::of(VoltaMusic{SpanMusic{volta_id, "Volta", {}, start, end}, base::Vec<int>::of(1, 2), true},
                                             VoltaMusic{SpanMusic{coda_id, "Volta", {}, end, end}, base::Vec<int>::of(3), false})};
     const auto result = music::api::music_result(window, false);
-    EXPECT_EQ(result.at("score"), "excerpt");
-    EXPECT_EQ(result.at("excerpt"), to_string(excerpt));
-    const auto summary = music::json_sv(result.at("summary"));
+    EXPECT_EQ(json_at(result, "score"), "excerpt");
+    EXPECT_EQ(json_at(result, "excerpt"), to_string(excerpt));
+    const auto summary = music::json_sv(json_at(result, "summary"));
     EXPECT_TRUE(summary.starts_with(base::format("Excerpt {}\nBar 1 len=1/1 |:", to_string(excerpt))));
     EXPECT_NE(summary.find("time(s1)=4/4@0 key(s1)=-2@0 tempo=96bpm@1/4"), base::StrView::npos);
     EXPECT_NE(summary.find("s1v1 @1/8 3:2(acciac(D5:1/8) E4~:1/8 after16(D5:1/16) 5:3([d36 d42]:1/8)) "
@@ -1361,23 +1401,23 @@ TEST(MusicWindow, NestedGroupsGapsAndNotation) {
         summary.find("\nSpanners: Slur 1@1/8(s1v1)-1@1/1(s1v1) \xc2\xb7 HairPin(crescendo) 1@1/8(s1v1)-1@1/1(s1v1) text=\"poco a poco\"\n"
                      "Voltas: Volta 1@1/8(s1v1)-1@1/1(s1v1) endings=[1,2] closed \xc2\xb7 Volta 1@1/1(s1v1)-1@1/1(s1v1) endings=[3] open"),
         base::StrView::npos);
-    const auto tagged = music::json_string(music::api::music_result(window, true).at("summary"));
+    const auto tagged = music::json_string(json_at(music::api::music_result(window, true), "summary"));
     for (auto id : {bar_id, first_group, inner_group, event_id, note_id, tie_id, spanner_id, volta_id, hairpin_id, coda_id}) {
         EXPECT_NE(tagged.find(base::format("#{}", to_string(id))), base::String::npos);
     }
 
     window.measures[0].voices[0].events[0].elapsed_duration = {1, 24};
-    const auto stretched = music::json_string(music::api::music_result(window, false).at("summary"));
+    const auto stretched = music::json_string(json_at(music::api::music_result(window, false), "summary"));
     EXPECT_NE(stretched.find("after16(D5:1/16)(elapsed=1/24)"), base::String::npos);
 
     auto &events = window.measures[0].voices[0].events;
     events.reserve(4000);
     while (events.size() < 4000) events.push_back(MusicEvent{{}, {}, {1, 4}, {1, 4}, {}, main});
     const auto truncated = music::api::music_result(window, true);
-    const auto text = music::json_sv(truncated.at("summary"));
+    const auto text = music::json_sv(json_at(truncated, "summary"));
     EXPECT_LE(text.size(), 32768u);
     EXPECT_TRUE(text.ends_with("\n... [truncated]"));
-    EXPECT_EQ(truncated.at("measures")[0].at("voices")[0].at("events").size(), 4000u);
+    EXPECT_EQ(json_at(json_at(json_at(truncated, "measures")[0], "voices")[0], "events").size(), 4000u);
 }
 
 TEST(Phrase, HostTripleAccidentalsAndBarDiagnostics) {
@@ -1385,56 +1425,56 @@ TEST(Phrase, HostTripleAccidentalsAndBarDiagnostics) {
     auto made = HostApi::create({.resources = g_args.front()});
     ASSERT_TRUE(made) << made.error().message.c_str();
     auto &host = **made;
-    const auto document = ok(host, "score_create", music::make_object<Json>()).at("document");
+    const auto document = json_at(ok(host, "score_create", music::make_object<Json>()), "document");
     auto write = [&](base::StrView content, base::StrView offset = "0") {
         return host.write_phrase(
-            {{"document", document},
-             {"lanes", music::json_array<Json>(
-                           {Json{{"measure", 1}, {"offset", music::to_std_sv(offset)}, {"content", music::to_std_sv(content)}}})}});
+            json_obj({{"document", document},
+                      {"lanes", music::json_array<Json>({json_obj({{"measure", 1}, {"offset", offset}, {"content", content}})})}}));
     };
-    const auto legacy =
-        host.write_phrase({{"document", document}, {"lanes", *music::parse_json(R"([{"measure":1,"events":[{"pitches":["C4"]}]}])")}});
-    ASSERT_FALSE(legacy.at("ok").get<bool>());
-    EXPECT_EQ(legacy.at("error").at("code"), "InvalidArgument");
-    EXPECT_TRUE(music::json_sv(legacy.at("error").at("message")).starts_with("lanes[0].events:"));
+    const auto legacy = host.write_phrase(
+        json_obj({{"document", document}, {"lanes", *music::parse_json(R"([{"measure":1,"events":[{"pitches":["C4"]}]}])")}}));
+    ASSERT_FALSE(json_as<bool>(json_at(legacy, "ok")));
+    EXPECT_EQ(json_at(json_at(legacy, "error"), "code"), "InvalidArgument");
+    EXPECT_TRUE(music::json_sv(json_at(json_at(legacy, "error"), "message")).starts_with("lanes[0].events:"));
     const auto bad_token = write("C4 q4");
-    ASSERT_FALSE(bad_token.at("ok").get<bool>());
-    EXPECT_EQ(bad_token.at("error").at("code"), "InvalidArgument");
-    EXPECT_EQ(bad_token.at("error").at("message"),
+    ASSERT_FALSE(json_as<bool>(json_at(bad_token, "ok")));
+    EXPECT_EQ(json_at(json_at(bad_token, "error"), "code"), "InvalidArgument");
+    EXPECT_EQ(json_at(json_at(bad_token, "error"), "message"),
               "lanes[0].content (item 1, token 'q4'): invalid pitch; expected a spelled pitch such as Eb4, drum d36, or rest r");
 
     const auto bad = write("C###4:w | C4:1/3");
-    ASSERT_FALSE(bad.at("ok").get<bool>());
-    EXPECT_TRUE(music::json_sv(bad.at("error").at("message")).starts_with("lane 0, item 2: "));
-    EXPECT_FALSE(bad.at("error").contains("op_index"));
+    ASSERT_FALSE(json_as<bool>(json_at(bad, "ok")));
+    EXPECT_TRUE(music::json_sv(json_at(json_at(bad, "error"), "message")).starts_with("lane 0, item 2: "));
+    EXPECT_FALSE(json_at(bad, "error").contains("op_index"));
     const auto entry = write("C###4");
-    ASSERT_TRUE(entry.at("ok").get<bool>()) << music::dump_json(entry);
+    ASSERT_TRUE(json_as<bool>(json_at(entry, "ok"))) << music::dump_json(entry);
     const auto inside_note = write("F4", "1/8");
-    ASSERT_FALSE(inside_note.at("ok").get<bool>());
-    const auto &rejection = inside_note.at("error");
-    EXPECT_TRUE(music::json_sv(rejection.at("message")).starts_with("lane 0, item 0: "));
-    EXPECT_NE(music::json_sv(rejection.at("message")).find("inside a sounding event"), base::StrView::npos);
+    ASSERT_FALSE(json_as<bool>(json_at(inside_note, "ok")));
+    const auto &rejection = json_at(inside_note, "error");
+    EXPECT_TRUE(music::json_sv(json_at(rejection, "message")).starts_with("lane 0, item 0: "));
+    EXPECT_NE(music::json_sv(json_at(rejection, "message")).find("inside a sounding event"), base::StrView::npos);
     EXPECT_FALSE(rejection.contains("op_index"));
 
     const auto next_entry = write("C###4", "1/4");
-    ASSERT_TRUE(next_entry.at("ok").get<bool>()) << music::dump_json(next_entry);
-    auto read_first = [&] { return host.read_music({{"document", document}, {"count", 1}, {"include_ids", true}}); };
+    ASSERT_TRUE(json_as<bool>(json_at(next_entry, "ok"))) << music::dump_json(next_entry);
+    auto read_first = [&] { return host.read_music(json_obj({{"document", document}, {"count", 1}, {"include_ids", true}})); };
     const auto window = read_first();
-    EXPECT_EQ(window.at("score"), "master");
-    EXPECT_TRUE(window.at("excerpt").is_null());
-    const auto &events = window.at("measures")[0].at("voices")[0].at("events");
-    EXPECT_EQ(events[1].at("notes")[0].at("concert"), "C###4");
-    const auto &note = events[0].at("notes")[0];
-    ASSERT_EQ(note.at("concert"), "C###4");
+    EXPECT_EQ(json_at(window, "score"), "master");
+    EXPECT_TRUE(json_at(window, "excerpt").is_null());
+    const auto &events = json_at(json_at(json_at(window, "measures")[0], "voices")[0], "events");
+    EXPECT_EQ(json_at(json_at(events[1], "notes")[0], "concert"), "C###4");
+    const auto &note = json_at(events[0], "notes")[0];
+    ASSERT_EQ(json_at(note, "concert"), "C###4");
     auto set_pitch = [&](int pitch, int tpc) {
         ok(host, "score_edit",
-           {{"document", document},
-            {"ops", music::json_array<Json>({Json{{"op", "set_pitch"}, {"note", note.at("id")}, {"pitch", pitch}, {"tpc", tpc}}})}});
+           json_obj({{"document", document},
+                     {"ops", music::json_array<Json>(
+                                 {json_obj({{"op", "set_pitch"}, {"note", json_at(note, "id")}, {"pitch", pitch}, {"tpc", tpc}})})}}));
     };
     set_pitch(60, 14);
     set_pitch(63, 35);
     const auto edited = read_first();
-    EXPECT_EQ(edited.at("measures")[0].at("voices")[0].at("events")[0].at("notes")[0].at("concert"), "C###4");
+    EXPECT_EQ(json_at(json_at(json_at(json_at(json_at(edited, "measures")[0], "voices")[0], "events")[0], "notes")[0], "concert"), "C###4");
 }
 
 TEST(MusicWindow, HairpinSubtypesInToolReadback) {
@@ -1442,32 +1482,32 @@ TEST(MusicWindow, HairpinSubtypesInToolReadback) {
     auto made = HostApi::create({.resources = g_args.front()});
     ASSERT_TRUE(made) << made.error().message.c_str();
     auto &host = **made;
-    const auto document = ok(host, "score_create", music::make_object<Json>()).at("document");
-    const auto written =
-        host.write_phrase({{"document", document}, {"lanes", music::json_array<Json>({Json{{"measure", 1}, {"content", "C4 D4 E4"}}})}});
-    ASSERT_TRUE(written.at("ok").get<bool>()) << music::dump_json(written);
-    const Json range = {{"document", document}, {"count", 1}, {"include_ids", true}};
+    const auto document = json_at(ok(host, "score_create", music::make_object<Json>()), "document");
+    const auto written = host.write_phrase(
+        json_obj({{"document", document}, {"lanes", music::json_array<Json>({json_obj({{"measure", 1}, {"content", "C4 D4 E4"}})})}}));
+    ASSERT_TRUE(json_as<bool>(json_at(written, "ok"))) << music::dump_json(written);
+    const Json range = json_obj({{"document", document}, {"count", 1}, {"include_ids", true}});
     const auto source = host.read_music(range);
-    const auto &events = source.at("measures")[0].at("voices")[0].at("events");
+    const auto &events = json_at(json_at(json_at(source, "measures")[0], "voices")[0], "events");
     auto hairpin = [&](int start, int end, int kind) -> Json {
-        return {{"op", "add_spanner"},
-                {"type", "HairPin"},
-                {"start", events[start].at("id")},
-                {"end", events[end].at("id")},
-                {"props", music::json_array<Json>({Json{{"name", "HAIRPIN_TYPE"}, {"value", kind}}})}};
+        return json_obj({{"op", "add_spanner"},
+                         {"type", "HairPin"},
+                         {"start", json_at(events[start], "id")},
+                         {"end", json_at(events[end], "id")},
+                         {"props", music::json_array<Json>({json_obj({{"name", "HAIRPIN_TYPE"}, {"value", kind}})})}});
     };
-    ok(host, "score_edit", {{"document", document}, {"ops", music::json_array<Json>({hairpin(0, 1, 0), hairpin(1, 2, 1)})}});
+    ok(host, "score_edit", json_obj({{"document", document}, {"ops", music::json_array<Json>({hairpin(0, 1, 0), hairpin(1, 2, 1)})}}));
     const auto window = host.read_music(range);
-    ASSERT_TRUE(window.at("ok").get<bool>()) << music::dump_json(window);
-    const auto &spanners = window.at("spanners");
+    ASSERT_TRUE(json_as<bool>(json_at(window, "ok"))) << music::dump_json(window);
+    const auto &spanners = json_at(window, "spanners");
     ASSERT_EQ(spanners.size(), 2u);
-    EXPECT_EQ(spanners[0].at("type"), "HairPin");
-    EXPECT_EQ(spanners[0].at("subtype"), "crescendo");
-    EXPECT_EQ(spanners[1].at("type"), "HairPin");
-    EXPECT_EQ(spanners[1].at("subtype"), "diminuendo");
-    const auto summary = music::json_sv(window.at("summary"));
-    EXPECT_NE(summary.find("HairPin(crescendo)#" + music::json_string(spanners[0].at("id"))), base::StrView::npos);
-    EXPECT_NE(summary.find("HairPin(diminuendo)#" + music::json_string(spanners[1].at("id"))), base::StrView::npos);
+    EXPECT_EQ(json_at(spanners[0], "type"), "HairPin");
+    EXPECT_EQ(json_at(spanners[0], "subtype"), "crescendo");
+    EXPECT_EQ(json_at(spanners[1], "type"), "HairPin");
+    EXPECT_EQ(json_at(spanners[1], "subtype"), "diminuendo");
+    const auto summary = music::json_sv(json_at(window, "summary"));
+    EXPECT_NE(summary.find("HairPin(crescendo)#" + music::json_string(json_at(spanners[0], "id"))), base::StrView::npos);
+    EXPECT_NE(summary.find("HairPin(diminuendo)#" + music::json_string(json_at(spanners[1], "id"))), base::StrView::npos);
 }
 
 TEST(MusicWindow, ExpressiveReadbackAcrossMarkingFamilies) {
@@ -1475,162 +1515,176 @@ TEST(MusicWindow, ExpressiveReadbackAcrossMarkingFamilies) {
     const auto host = HostApi::create({.resources = g_args.front()});
     ASSERT_TRUE(host) << host.error().message.c_str();
     auto &api = **host;
-    const auto doc = ok(api, "score_open", {{"data", b64(expressive_score)}, {"format", "mscx"}}).at("document");
-    const auto plain = api.read_music({{"document", doc}, {"count", 3}});
-    const auto tagged = api.read_music({{"document", doc}, {"count", 3}, {"include_ids", true}});
-    ASSERT_EQ(plain.at("ok"), true) << music::dump_json(plain);
-    ASSERT_EQ(tagged.at("ok"), true) << music::dump_json(tagged);
-    EXPECT_EQ(tagged.at("staves")[0].at("clef"), "G");
+    const auto doc = json_at(ok(api, "score_open", json_obj({{"data", b64(expressive_score)}, {"format", "mscx"}})), "document");
+    const auto plain = api.read_music(json_obj({{"document", doc}, {"count", 3}}));
+    const auto tagged = api.read_music(json_obj({{"document", doc}, {"count", 3}, {"include_ids", true}}));
+    ASSERT_EQ(json_at(plain, "ok"), true) << music::dump_json(plain);
+    ASSERT_EQ(json_at(tagged, "ok"), true) << music::dump_json(tagged);
+    EXPECT_EQ(json_at(json_at(tagged, "staves")[0], "clef"), "G");
 
-    const auto &bar = tagged.at("measures")[0];
-    const auto &second = tagged.at("measures")[1];
+    const auto &bar = json_at(tagged, "measures")[0];
+    const auto &second = json_at(tagged, "measures")[1];
     const auto by = [](const Json &in, const char *key, const char *value) {
         const auto *found = find_marking(in, key, value);
         return found ? *found : Json(nullptr);
     };
     const auto mark = [&](const Json &in, const char *id) { return by(in, "id", id); };
     const auto voice_one = [](Json fields) {
-        music::json_merge(fields, Json{{"scope", "voice"}, {"staff", 1}, {"voice", 1}});
+        music::json_merge(fields, json_obj({{"scope", "voice"}, {"staff", 1}, {"voice", 1}}));
         return fields;
     };
     // Dynamics and expressions default to the whole instrument; their staff is the anchor.
     EXPECT_EQ(mark(bar, "B_J"),
-              (Json{{"offset", "0"}, {"scope", "instrument"}, {"staff", 1}, {"id", "B_J"}, {"type", "dynamic"}, {"value", "p"}}));
-    EXPECT_EQ(mark(bar, "B_X"), (Json{{"offset", "1/4"},
-                                      {"scope", "instrument"},
-                                      {"staff", 1},
-                                      {"id", "B_X"},
-                                      {"type", "dynamic"},
-                                      {"value", "mf"},
-                                      {"custom_text", "mezzoforte"}}));
+              json_obj({{"offset", "0"}, {"scope", "instrument"}, {"staff", 1}, {"id", "B_J"}, {"type", "dynamic"}, {"value", "p"}}));
+    EXPECT_EQ(mark(bar, "B_X"), json_obj({{"offset", "1/4"},
+                                          {"scope", "instrument"},
+                                          {"staff", 1},
+                                          {"id", "B_X"},
+                                          {"type", "dynamic"},
+                                          {"value", "mf"},
+                                          {"custom_text", "mezzoforte"}}));
     EXPECT_EQ(
         mark(bar, "B_b"),
-        (Json{{"offset", "0"}, {"scope", "voice"}, {"staff", 1}, {"voice", 2}, {"id", "B_b"}, {"type", "dynamic"}, {"value", "sfz"}}));
-    EXPECT_EQ(mark(bar, "B_K"),
-              (Json{{"offset", "0"}, {"scope", "staff"}, {"staff", 1}, {"id", "B_K"}, {"type", "fermata"}, {"symbol", "fermataAbove"}}));
+        json_obj({{"offset", "0"}, {"scope", "voice"}, {"staff", 1}, {"voice", 2}, {"id", "B_b"}, {"type", "dynamic"}, {"value", "sfz"}}));
+    EXPECT_EQ(
+        mark(bar, "B_K"),
+        json_obj({{"offset", "0"}, {"scope", "staff"}, {"staff", 1}, {"id", "B_K"}, {"type", "fermata"}, {"symbol", "fermataAbove"}}));
     EXPECT_EQ(mark(bar, "B_I"),
-              (Json{{"offset", "0"}, {"scope", "staff"}, {"staff", 1}, {"id", "B_I"}, {"type", "harmony"}, {"text", "Cm7"}}));
+              json_obj({{"offset", "0"}, {"scope", "staff"}, {"staff", 1}, {"id", "B_I"}, {"type", "harmony"}, {"text", "Cm7"}}));
     EXPECT_EQ(
         mark(bar, "B_E"),
-        (Json{{"offset", "0"}, {"scope", "system"}, {"id", "B_E"}, {"type", "text"}, {"kind", "system_text"}, {"text", "With motion"}}));
+        json_obj(
+            {{"offset", "0"}, {"scope", "system"}, {"id", "B_E"}, {"type", "text"}, {"kind", "system_text"}, {"text", "With motion"}}));
     EXPECT_EQ(mark(bar, "B_F"),
-              (Json{{"offset", "0"}, {"scope", "system"}, {"id", "B_F"}, {"type", "text"}, {"kind", "rehearsal_mark"}, {"text", "A"}}));
-    EXPECT_EQ(mark(bar, "B_G"), (Json{{"offset", "0"},
-                                      {"scope", "staff"},
-                                      {"staff", 1},
-                                      {"id", "B_G"},
-                                      {"type", "text"},
-                                      {"kind", "staff_text"},
-                                      {"text", "leggiero & clear"}}));
-    EXPECT_EQ(mark(bar, "B_H"), (Json{{"offset", "0"},
-                                      {"scope", "instrument"},
-                                      {"staff", 1},
-                                      {"id", "B_H"},
-                                      {"type", "text"},
-                                      {"kind", "expression"},
-                                      {"text", "dolce"}}));
-    EXPECT_EQ(mark(bar, "B_h"), (Json{{"offset", "0"},
-                                      {"scope", "staff"},
-                                      {"staff", 2},
-                                      {"id", "B_h"},
-                                      {"type", "text"},
-                                      {"kind", "staff_text"},
-                                      {"text", "bass only"}}));
+              json_obj({{"offset", "0"}, {"scope", "system"}, {"id", "B_F"}, {"type", "text"}, {"kind", "rehearsal_mark"}, {"text", "A"}}));
+    EXPECT_EQ(mark(bar, "B_G"), json_obj({{"offset", "0"},
+                                          {"scope", "staff"},
+                                          {"staff", 1},
+                                          {"id", "B_G"},
+                                          {"type", "text"},
+                                          {"kind", "staff_text"},
+                                          {"text", "leggiero & clear"}}));
+    EXPECT_EQ(mark(bar, "B_H"), json_obj({{"offset", "0"},
+                                          {"scope", "instrument"},
+                                          {"staff", 1},
+                                          {"id", "B_H"},
+                                          {"type", "text"},
+                                          {"kind", "expression"},
+                                          {"text", "dolce"}}));
+    EXPECT_EQ(mark(bar, "B_h"), json_obj({{"offset", "0"},
+                                          {"scope", "staff"},
+                                          {"staff", 2},
+                                          {"id", "B_h"},
+                                          {"type", "text"},
+                                          {"kind", "staff_text"},
+                                          {"text", "bass only"}}));
     EXPECT_EQ(mark(bar, "B_M"),
-              voice_one({{"offset", "0"},
-                         {"id", "B_M"},
-                         {"attachment", {{"event", "B_P"}, {"grace", {{"side", "before"}, {"ordinal", 1}, {"id", "B_L"}}}}},
-                         {"type", "articulation"},
-                         {"symbol", "articStaccatoAbove"}}));
+              voice_one(json_obj(
+                  {{"offset", "0"},
+                   {"id", "B_M"},
+                   {"attachment", json_obj({{"event", "B_P"}, {"grace", json_obj({{"side", "before"}, {"ordinal", 1}, {"id", "B_L"}})}})},
+                   {"type", "articulation"},
+                   {"symbol", "articStaccatoAbove"}})));
     EXPECT_EQ(mark(bar, "B_O"),
-              voice_one({{"offset", "0"},
-                         {"id", "B_O"},
-                         {"attachment", {{"event", "B_P"}, {"grace", {{"side", "before"}, {"ordinal", 2}, {"id", "B_N"}}}}},
-                         {"type", "articulation"},
-                         {"symbol", "ornamentTurn"},
-                         {"ornament", true}}));
+              voice_one(json_obj(
+                  {{"offset", "0"},
+                   {"id", "B_O"},
+                   {"attachment", json_obj({{"event", "B_P"}, {"grace", json_obj({{"side", "before"}, {"ordinal", 2}, {"id", "B_N"}})}})},
+                   {"type", "articulation"},
+                   {"symbol", "ornamentTurn"},
+                   {"ornament", true}})));
     EXPECT_EQ(mark(bar, "B_j"),
-              voice_one({{"offset", "0"},
-                         {"id", "B_j"},
-                         {"attachment", {{"event", "B_P"}, {"grace", {{"side", "after"}, {"ordinal", 1}, {"id", "B_i"}}}}},
-                         {"type", "articulation"},
-                         {"symbol", "articTenutoAbove"}}));
-    EXPECT_EQ(mark(bar, "B_R"), voice_one({{"offset", "0"},
-                                           {"id", "B_R"},
-                                           {"attachment", {{"event", "B_P"}}},
-                                           {"type", "articulation"},
-                                           {"symbol", "ornamentMordent"},
-                                           {"ornament", true}}));
-    EXPECT_EQ(mark(bar, "B_S"), voice_one({{"offset", "0"},
-                                           {"id", "B_S"},
-                                           {"attachment", {{"event", "B_P"}}},
-                                           {"type", "lyric"},
-                                           {"verse", 1},
-                                           {"text", "glo"},
-                                           {"syllabic", "begin"},
-                                           {"melisma", "1/4"}}));
+              voice_one(json_obj(
+                  {{"offset", "0"},
+                   {"id", "B_j"},
+                   {"attachment", json_obj({{"event", "B_P"}, {"grace", json_obj({{"side", "after"}, {"ordinal", 1}, {"id", "B_i"}})}})},
+                   {"type", "articulation"},
+                   {"symbol", "articTenutoAbove"}})));
+    EXPECT_EQ(mark(bar, "B_R"), voice_one(json_obj({{"offset", "0"},
+                                                    {"id", "B_R"},
+                                                    {"attachment", json_obj({{"event", "B_P"}})},
+                                                    {"type", "articulation"},
+                                                    {"symbol", "ornamentMordent"},
+                                                    {"ornament", true}})));
+    EXPECT_EQ(mark(bar, "B_S"), voice_one(json_obj({{"offset", "0"},
+                                                    {"id", "B_S"},
+                                                    {"attachment", json_obj({{"event", "B_P"}})},
+                                                    {"type", "lyric"},
+                                                    {"verse", 1},
+                                                    {"text", "glo"},
+                                                    {"syllabic", "begin"},
+                                                    {"melisma", "1/4"}})));
+    EXPECT_EQ(mark(bar, "B_T"), voice_one(json_obj({{"offset", "0"},
+                                                    {"id", "B_T"},
+                                                    {"attachment", json_obj({{"event", "B_P"}})},
+                                                    {"type", "lyric"},
+                                                    {"verse", 2},
+                                                    {"text", "light"}})));
+    EXPECT_EQ(json_at(mark(bar, "B_Z"), "syllabic"), "end");
+    EXPECT_EQ(json_at(mark(bar, "B_Z"), "offset"), "1/2");
     EXPECT_EQ(
-        mark(bar, "B_T"),
-        voice_one(
-            {{"offset", "0"}, {"id", "B_T"}, {"attachment", {{"event", "B_P"}}}, {"type", "lyric"}, {"verse", 2}, {"text", "light"}}));
-    EXPECT_EQ(mark(bar, "B_Z").at("syllabic"), "end");
-    EXPECT_EQ(mark(bar, "B_Z").at("offset"), "1/2");
-    EXPECT_EQ(mark(bar, "B_U"),
-              voice_one({{"offset", "0"}, {"id", "B_U"}, {"attachment", {{"event", "B_P"}}}, {"type", "arpeggio"}, {"subtype", "up"}}));
-    EXPECT_EQ(mark(bar, "B_V"),
-              voice_one({{"offset", "0"}, {"id", "B_V"}, {"attachment", {{"event", "B_P"}}}, {"type", "tremolo"}, {"subtype", "r16"}}));
+        mark(bar, "B_U"),
+        voice_one(json_obj(
+            {{"offset", "0"}, {"id", "B_U"}, {"attachment", json_obj({{"event", "B_P"}})}, {"type", "arpeggio"}, {"subtype", "up"}})));
+    EXPECT_EQ(
+        mark(bar, "B_V"),
+        voice_one(json_obj(
+            {{"offset", "0"}, {"id", "B_V"}, {"attachment", json_obj({{"event", "B_P"}})}, {"type", "tremolo"}, {"subtype", "r16"}})));
     // The opening header clef is reported in staves[].clef only; a later clef change remains a marking.
     EXPECT_EQ(mark(bar, "B_A"), Json(nullptr));
     EXPECT_EQ(by(bar, "clef", "G"), Json(nullptr));
     EXPECT_EQ(mark(bar, "B_W"),
-              (Json{{"offset", "1/4"}, {"scope", "staff"}, {"staff", 1}, {"id", "B_W"}, {"type", "clef"}, {"clef", "F"}}));
+              json_obj({{"offset", "1/4"}, {"scope", "staff"}, {"staff", 1}, {"id", "B_W"}, {"type", "clef"}, {"clef", "F"}}));
     EXPECT_EQ(mark(bar, "B_a"),
-              (Json{{"offset", "1/1"}, {"scope", "staff"}, {"staff", 1}, {"id", "B_a"}, {"type", "barline"}, {"subtype", "double"}}));
-    const auto &bar_markings = bar.at("markings").get_array();
-    EXPECT_EQ(base::count_if(bar_markings.begin(), bar_markings.end(), [](const Json &m) { return m.at("type") == "barline"; }), 1u);
+              json_obj({{"offset", "1/1"}, {"scope", "staff"}, {"staff", 1}, {"id", "B_a"}, {"type", "barline"}, {"subtype", "double"}}));
+    const auto &bar_markings = json_at(bar, "markings").as_array();
+    EXPECT_EQ(base::count_if(bar_markings.begin(), bar_markings.end(), [](const Json &m) { return json_at(m, "type") == "barline"; }), 1u);
     EXPECT_EQ(
         mark(second, "B_c"),
-        (Json{{"offset", "0"}, {"scope", "instrument"}, {"staff", 1}, {"id", "B_c"}, {"type", "dynamic"}, {"value", "quasi niente"}}));
-    EXPECT_EQ(mark(second, "B_e"),
-              voice_one({{"offset", "0"},
-                         {"id", "B_e"},
-                         {"attachment", {{"event", "B_d"}}},
-                         {"type", "tremolo"},
-                         {"subtype", "c16"},
-                         {"two_chord", true},
-                         {"end", {{"measure", 2}, {"offset", "1/2"}, {"staff", 1}, {"voice", 1}, {"measure_id", second.at("id")}}},
-                         {"end_event", "B_f"}}));
-    const auto &signatures = bar.at("signature_changes").get_array();
+        json_obj({{"offset", "0"}, {"scope", "instrument"}, {"staff", 1}, {"id", "B_c"}, {"type", "dynamic"}, {"value", "quasi niente"}}));
+    EXPECT_EQ(
+        mark(second, "B_e"),
+        voice_one(json_obj(
+            {{"offset", "0"},
+             {"id", "B_e"},
+             {"attachment", json_obj({{"event", "B_d"}})},
+             {"type", "tremolo"},
+             {"subtype", "c16"},
+             {"two_chord", true},
+             {"end", json_obj({{"measure", 2}, {"offset", "1/2"}, {"staff", 1}, {"voice", 1}, {"measure_id", json_at(second, "id")}})},
+             {"end_event", "B_f"}})));
+    const auto &signatures = json_at(bar, "signature_changes").as_array();
     // A tempo belongs to the whole system, so it has no staff.
     const std::tuple<const char *, const char *, Json> expected_signatures[] = {
         {"TimeSig", "B_B", Json(1)}, {"KeySig", "B_C", Json(1)}, {"Tempo", "B_D", Json(nullptr)}};
-    const auto outline = ok(api, "score_outline", {{"document", doc}}).at("outline").at("signatures").get_array();
+    const auto outline = json_at(json_at(ok(api, "score_outline", json_obj({{"document", doc}})), "outline"), "signatures").as_array();
     for (const auto &[type, id, staff] : expected_signatures) {
-        const auto found = base::find_if(signatures.begin(), signatures.end(), [&](const Json &s) { return s.at("type") == type; });
+        const auto found = base::find_if(signatures.begin(), signatures.end(), [&](const Json &s) { return json_at(s, "type") == type; });
         ASSERT_NE(found, signatures.end()) << type;
-        EXPECT_EQ(found->at("id"), id) << type;
-        EXPECT_EQ(found->at("staff"), staff) << type;
+        EXPECT_EQ(json_at(*found, "id"), id) << type;
+        EXPECT_EQ(json_at(*found, "staff"), staff) << type;
         const auto listed =
-            base::find_if(outline.begin(), outline.end(), [&](const Json &s) { return s.contains("id") && s.at("id") == id; });
+            base::find_if(outline.begin(), outline.end(), [&](const Json &s) { return s.contains("id") && json_at(s, "id") == id; });
         ASSERT_NE(listed, outline.end()) << id;
-        EXPECT_EQ(listed->at("staff"), staff) << id;
+        EXPECT_EQ(json_at(*listed, "staff"), staff) << id;
     }
 
-    const auto &plain_bar = plain.at("measures")[0];
+    const auto &plain_bar = json_at(plain, "measures")[0];
     EXPECT_EQ(by(plain_bar, "symbol", "articAccentAbove"),
-              voice_one({{"offset", "0"}, {"type", "articulation"}, {"symbol", "articAccentAbove"}}));
-    EXPECT_EQ(by(plain_bar, "symbol", "articStaccatoAbove"), voice_one({{"offset", "0"},
-                                                                        {"attachment", {{"grace", {{"side", "before"}, {"ordinal", 1}}}}},
-                                                                        {"type", "articulation"},
-                                                                        {"symbol", "articStaccatoAbove"}}));
-    for (const auto &m : plain.at("measures").get_array()) {
+              voice_one(json_obj({{"offset", "0"}, {"type", "articulation"}, {"symbol", "articAccentAbove"}})));
+    EXPECT_EQ(by(plain_bar, "symbol", "articStaccatoAbove"),
+              voice_one(json_obj({{"offset", "0"},
+                                  {"attachment", json_obj({{"grace", json_obj({{"side", "before"}, {"ordinal", 1}})}})},
+                                  {"type", "articulation"},
+                                  {"symbol", "articStaccatoAbove"}})));
+    for (const auto &m : json_at(plain, "measures").as_array()) {
         if (!m.contains("markings")) continue;
-        for (const auto &row : m.at("markings").get_array()) EXPECT_FALSE(row.contains("id")) << music::dump_json(row);
-        for (const auto &s : m.at("signature_changes").get_array()) EXPECT_FALSE(s.contains("id")) << music::dump_json(s);
+        for (const auto &row : json_at(m, "markings").as_array()) EXPECT_FALSE(row.contains("id")) << music::dump_json(row);
+        for (const auto &s : json_at(m, "signature_changes").as_array()) EXPECT_FALSE(s.contains("id")) << music::dump_json(s);
     }
-    EXPECT_FALSE(plain.at("measures")[2].contains("markings"));
+    EXPECT_FALSE(json_at(plain, "measures")[2].contains("markings"));
 
-    const auto text = music::json_sv(plain.at("summary"));
+    const auto text = music::json_sv(json_at(plain, "summary"));
     EXPECT_TRUE(text.starts_with("Staff 1 Upper clef=G time=4/4 key=-2\n")) << music::to_std_sv(text);
     for (const auto *part : {"time(s1)=4/4@0",
                              "key(s1)=-2@0",
@@ -1666,7 +1720,7 @@ TEST(MusicWindow, ExpressiveReadbackAcrossMarkingFamilies) {
     ASSERT_NE(text.find("Bar 3"), base::StrView::npos) << music::to_std_sv(text);
     EXPECT_EQ(text.find("marks:", text.find("Bar 3")), base::StrView::npos) << music::to_std_sv(text);
 
-    const auto ids = music::json_sv(tagged.at("summary"));
+    const auto ids = music::json_sv(json_at(tagged, "summary"));
     for (const auto *part : {"time(s1)=4/4@0#B_B", "key(s1)=-2@0#B_C", "tempo=\"Andante\" 120bpm@0#B_D", "inst(s1) @0 p#B_J",
                              "s1v1 @0 grace(before:1) artic(articStaccatoAbove)#B_M", "lyric[1] \"glo\" begin melisma=1/4#B_S",
                              "s1v1 @0 tremolo(c16)-2@1/2(s1v1)#B_e", "s1 @1/1 barline(double)#B_a"}) {
@@ -1675,11 +1729,11 @@ TEST(MusicWindow, ExpressiveReadbackAcrossMarkingFamilies) {
 
     const auto props = [](std::initializer_list<base::Pair<const char *, Json>> values) {
         Json list = music::make_array<Json>();
-        for (const auto &[name, value] : values) music::json_push(list, Json{{"name", name}, {"value", value}});
+        for (const auto &[name, value] : values) music::json_push(list, json_obj({{"name", name}, {"value", value}}));
         return list;
     };
     const auto line = [](const char *type, Json values) {
-        return Json{{"op", "add_spanner"}, {"type", type}, {"start", pos(1, "1/4")}, {"end", pos(3)}, {"props", base::move(values)}};
+        return json_obj({{"op", "add_spanner"}, {"type", type}, {"start", pos(1, "1/4")}, {"end", pos(3)}, {"props", base::move(values)}});
     };
     ok(api, "score_edit",
        edit_ops(doc, {line("Slur", props({{"up", "down"}})), line("HairPin", props({{"HAIRPIN_TYPE", 0}, {"hairpinCircledTip", true}})),
@@ -1694,44 +1748,44 @@ TEST(MusicWindow, ExpressiveReadbackAcrossMarkingFamilies) {
                                               {"endText", "ord."},
                                               {"beginHookType", "2"},
                                               {"endHookType", "1"}})),
-                      Json{{"op", "set_property"}, {"target", "B_m"}, {"property", "GLISS_TYPE"}, {"value", "1"}},
-                      Json{{"op", "set_property"}, {"target", "B_m"}, {"property", "GLISS_TEXT"}, {"value", "glide"}}}));
-    const auto crossing = api.read_music({{"document", doc}, {"measure", 2}, {"count", 2}});
-    ASSERT_EQ(crossing.at("ok"), true) << music::dump_json(crossing);
-    const auto &lines = crossing.at("spanners").get_array();
-    ASSERT_EQ(lines.size(), 7u) << music::dump_json(crossing.at("spanners"));
+                      json_obj({{"op", "set_property"}, {"target", "B_m"}, {"property", "GLISS_TYPE"}, {"value", "1"}}),
+                      json_obj({{"op", "set_property"}, {"target", "B_m"}, {"property", "GLISS_TEXT"}, {"value", "glide"}})}));
+    const auto crossing = api.read_music(json_obj({{"document", doc}, {"measure", 2}, {"count", 2}}));
+    ASSERT_EQ(json_at(crossing, "ok"), true) << music::dump_json(crossing);
+    const auto &lines = json_at(crossing, "spanners").as_array();
+    ASSERT_EQ(lines.size(), 7u) << music::dump_json(json_at(crossing, "spanners"));
     const auto span = [&](const char *type) {
-        const auto found = base::find_if(lines.begin(), lines.end(), [&](const Json &s) { return s.at("type") == type; });
+        const auto found = base::find_if(lines.begin(), lines.end(), [&](const Json &s) { return json_at(s, "type") == type; });
         return found == lines.end() ? Json(nullptr) : *found;
     };
-    const Json from = {{"measure", 1}, {"offset", "1/4"}, {"staff", 1}, {"voice", 1}};
-    const Json to = {{"measure", 3}, {"offset", "0"}, {"staff", 1}, {"voice", 1}};
-    EXPECT_EQ(span("Slur"), (Json{{"type", "Slur"}, {"start", from}, {"end", to}, {"direction", "down"}}));
-    EXPECT_EQ(span("HairPin"), (Json{{"type", "HairPin"}, {"subtype", "crescendo"}, {"start", from}, {"end", to}, {"niente", true}}));
-    EXPECT_EQ(span("Ottava"), (Json{{"type", "Ottava"}, {"subtype", "15ma"}, {"start", from}, {"end", to}}));
-    EXPECT_EQ(span("Trill"), (Json{{"type", "Trill"}, {"subtype", "prallprall"}, {"start", from}, {"end", to}}));
-    EXPECT_EQ(span("Pedal"), (Json{{"type", "Pedal"},
-                                   {"start", from},
-                                   {"end", to},
-                                   {"begin_text", "Ped."},
-                                   {"continue_text", "hold"},
-                                   {"end_text", "release"},
-                                   {"begin_hook", "hook_90"},
-                                   {"end_hook", "hook_45"}}));
-    EXPECT_EQ(span("TextLine"), (Json{{"type", "TextLine"},
-                                      {"start", from},
-                                      {"end", to},
-                                      {"begin_text", "sul pont."},
-                                      {"continue_text", "(sul pont.)"},
-                                      {"end_text", "ord."},
-                                      {"begin_hook", "hook_45"},
-                                      {"end_hook", "hook_90"}}));
-    EXPECT_EQ(span("Glissando"), (Json{{"type", "Glissando"},
-                                       {"subtype", "wavy"},
-                                       {"start", {{"measure", 2}, {"offset", "1/2"}, {"staff", 1}, {"voice", 1}}},
+    const Json from = json_obj({{"measure", 1}, {"offset", "1/4"}, {"staff", 1}, {"voice", 1}});
+    const Json to = json_obj({{"measure", 3}, {"offset", "0"}, {"staff", 1}, {"voice", 1}});
+    EXPECT_EQ(span("Slur"), json_obj({{"type", "Slur"}, {"start", from}, {"end", to}, {"direction", "down"}}));
+    EXPECT_EQ(span("HairPin"), json_obj({{"type", "HairPin"}, {"subtype", "crescendo"}, {"start", from}, {"end", to}, {"niente", true}}));
+    EXPECT_EQ(span("Ottava"), json_obj({{"type", "Ottava"}, {"subtype", "15ma"}, {"start", from}, {"end", to}}));
+    EXPECT_EQ(span("Trill"), json_obj({{"type", "Trill"}, {"subtype", "prallprall"}, {"start", from}, {"end", to}}));
+    EXPECT_EQ(span("Pedal"), json_obj({{"type", "Pedal"},
+                                       {"start", from},
                                        {"end", to},
-                                       {"text", "glide"}}));
-    const auto spans = music::json_sv(crossing.at("summary"));
+                                       {"begin_text", "Ped."},
+                                       {"continue_text", "hold"},
+                                       {"end_text", "release"},
+                                       {"begin_hook", "hook_90"},
+                                       {"end_hook", "hook_45"}}));
+    EXPECT_EQ(span("TextLine"), json_obj({{"type", "TextLine"},
+                                          {"start", from},
+                                          {"end", to},
+                                          {"begin_text", "sul pont."},
+                                          {"continue_text", "(sul pont.)"},
+                                          {"end_text", "ord."},
+                                          {"begin_hook", "hook_45"},
+                                          {"end_hook", "hook_90"}}));
+    EXPECT_EQ(span("Glissando"), json_obj({{"type", "Glissando"},
+                                           {"subtype", "wavy"},
+                                           {"start", json_obj({{"measure", 2}, {"offset", "1/2"}, {"staff", 1}, {"voice", 1}})},
+                                           {"end", to},
+                                           {"text", "glide"}}));
+    const auto spans = music::json_sv(json_at(crossing, "summary"));
     for (const auto *part : {" \xe2\x86\x90Slur 1@1/4(s1v1)-3@0(s1v1) down", " \xe2\x86\x90HairPin(crescendo) 1@1/4(s1v1)-3@0(s1v1) niente",
                              " \xe2\x86\x90Ottava(15ma) 1@1/4(s1v1)-3@0(s1v1)",
                              " \xe2\x86\x90Pedal 1@1/4(s1v1)-3@0(s1v1) begin_text=\"Ped.\" continue_text=\"hold\" end_text=\"release\" "
@@ -1739,13 +1793,14 @@ TEST(MusicWindow, ExpressiveReadbackAcrossMarkingFamilies) {
                              " Glissando(wavy) 2@1/2(s1v1)-3@0(s1v1) text=\"glide\""}) {
         EXPECT_NE(spans.find(part), base::StrView::npos) << part << "\n" << music::to_std_sv(spans);
     }
-    const auto tagged_spans = api.read_music({{"document", doc}, {"measure", 2}, {"count", 2}, {"include_ids", true}});
-    const auto &tagged_spanners = tagged_spans.at("spanners").get_array();
+    const auto tagged_spans = api.read_music(json_obj({{"document", doc}, {"measure", 2}, {"count", 2}, {"include_ids", true}}));
+    const auto &tagged_spanners = json_at(tagged_spans, "spanners").as_array();
     const auto slur_id =
-        base::find_if(tagged_spanners.begin(), tagged_spanners.end(), [](const Json &s) { return s.at("type") == "Slur"; });
+        base::find_if(tagged_spanners.begin(), tagged_spanners.end(), [](const Json &s) { return json_at(s, "type") == "Slur"; });
     ASSERT_NE(slur_id, tagged_spanners.end());
-    EXPECT_NE(music::json_sv(tagged_spans.at("summary")).find("\xe2\x86\x90Slur#" + music::json_string(slur_id->at("id")) + " 1@1/4"),
-              base::StrView::npos);
+    EXPECT_NE(
+        music::json_sv(json_at(tagged_spans, "summary")).find("\xe2\x86\x90Slur#" + music::json_string(json_at(*slur_id, "id")) + " 1@1/4"),
+        base::StrView::npos);
 }
 
 TEST(MusicWindow, SummaryEscapesAuthoredTextAndKeepsItsCap) {
@@ -1793,7 +1848,7 @@ TEST(MusicWindow, SummaryEscapesAuthoredTextAndKeepsItsCap) {
                                                                                 "Bar 98"}})};
 
     const auto plain = music::api::music_result(window, false);
-    const auto text = music::json_sv(plain.at("summary"));
+    const auto text = music::json_sv(json_at(plain, "summary"));
     for (base::usize start = 0; start < text.size();) {
         const auto end = base::min(text.find('\n', start), text.size());
         const auto line = text.substr(start, end - start);
@@ -1807,26 +1862,26 @@ TEST(MusicWindow, SummaryEscapesAuthoredTextAndKeepsItsCap) {
           R"(TextLine 1@0(s1v1)-?@0(s1v1) begin_text="a\u2028Bar 98")"}) {
         EXPECT_NE(text.find(part), base::StrView::npos) << part << "\n" << music::to_std_sv(text);
     }
-    const auto &marks = plain.at("measures")[0].at("markings");
-    EXPECT_EQ(marks[0].at("text"), "x\nBar 99 len=4/4");
+    const auto &marks = json_at(json_at(plain, "measures")[0], "markings");
+    EXPECT_EQ(json_at(marks[0], "text"), "x\nBar 99 len=4/4");
     EXPECT_FALSE(marks[0].contains("id"));
-    EXPECT_EQ(marks[1].at("attachment"), (Json{{"grace", {{"side", "after"}, {"ordinal", 2}}}}));
+    EXPECT_EQ(json_at(marks[1], "attachment"), json_obj({{"grace", json_obj({{"side", "after"}, {"ordinal", 2}})}}));
     EXPECT_FALSE(marks[1].contains("syllabic"));
     EXPECT_FALSE(marks[2].contains("attachment"));
-    EXPECT_TRUE(marks[2].at("end").at("measure").is_null());
-    EXPECT_EQ(marks[3], (Json{{"offset", "1/2"}, {"scope", "system"}, {"type", "harmony"}, {"text", "C\x01"}}));
-    EXPECT_FALSE(plain.at("measures")[1].contains("markings"));
-    EXPECT_TRUE(plain.at("spanners")[0].at("end").at("measure").is_null());
-    EXPECT_EQ(plain.at("spanners")[0].at("begin_text"), "a\xe2\x80\xa8"
-                                                        "Bar 98");
+    EXPECT_TRUE(json_at(json_at(marks[2], "end"), "measure").is_null());
+    EXPECT_EQ(marks[3], json_obj({{"offset", "1/2"}, {"scope", "system"}, {"type", "harmony"}, {"text", "C\x01"}}));
+    EXPECT_FALSE(json_at(plain, "measures")[1].contains("markings"));
+    EXPECT_TRUE(json_at(json_at(json_at(plain, "spanners")[0], "end"), "measure").is_null());
+    EXPECT_EQ(json_at(json_at(plain, "spanners")[0], "begin_text"), "a\xe2\x80\xa8"
+                                                                    "Bar 98");
 
     const auto tagged = music::api::music_result(window, true);
-    const auto &tagged_marks = tagged.at("measures")[0].at("markings");
-    EXPECT_EQ(tagged_marks[1].at("attachment"),
-              (Json{{"event", music::to_std_sv(to_string(event_id))},
-                    {"grace", {{"side", "after"}, {"ordinal", 2}, {"id", music::to_std_sv(to_string(grace_id))}}}}));
-    EXPECT_EQ(tagged_marks[2].at("attachment"), (Json{{"event", music::to_std_sv(to_string(event_id))}}));
-    const auto ids = music::json_sv(tagged.at("summary"));
+    const auto &tagged_marks = json_at(json_at(tagged, "measures")[0], "markings");
+    EXPECT_EQ(
+        json_at(tagged_marks[1], "attachment"),
+        json_obj({{"event", to_string(event_id)}, {"grace", json_obj({{"side", "after"}, {"ordinal", 2}, {"id", to_string(grace_id)}})}}));
+    EXPECT_EQ(json_at(tagged_marks[2], "attachment"), json_obj({{"event", to_string(event_id)}}));
+    const auto ids = music::json_sv(json_at(tagged, "summary"));
     EXPECT_NE(ids.find(base::format(R"(staff_text "x\nBar 99 len=4/4"#{})", to_string(mark_id))), base::StrView::npos)
         << music::to_std_sv(ids);
     EXPECT_NE(ids.find(base::format("90bpm@0#{}", to_string(tempo_id))), base::StrView::npos) << music::to_std_sv(ids);
@@ -1838,11 +1893,11 @@ TEST(MusicWindow, SummaryEscapesAuthoredTextAndKeepsItsCap) {
             {}, {0, 1}, MarkScope::STAFF, 0, -1, base::nullopt, TextMark{TextMark::Kind::EXPRESSION, "\xc3\xa9\xc3\xa9\xc3\xa9"}});
     }
     const auto truncated = music::api::music_result(window, false);
-    const auto capped = music::json_sv(truncated.at("summary"));
+    const auto capped = music::json_sv(json_at(truncated, "summary"));
     EXPECT_LE(capped.size(), 32768u);
     EXPECT_TRUE(capped.ends_with("\n... [truncated]"));
     EXPECT_TRUE(music::valid_utf8(capped));
-    EXPECT_EQ(truncated.at("measures")[0].at("markings").size(), 4000u);
+    EXPECT_EQ(json_at(json_at(truncated, "measures")[0], "markings").size(), 4000u);
 }
 
 TEST(MusicWindow, InstrumentDynamicReachesTheOtherPianoStaff) {
@@ -1856,17 +1911,18 @@ TEST(MusicWindow, InstrumentDynamicReachesTheOtherPianoStaff) {
 <Chord><durationType>whole</durationType><Note><pitch>72</pitch><tpc>14</tpc></Note></Chord></voice></Measure></Staff>
 <Staff id="2"><Measure><voice><Rest><durationType>measure</durationType><duration>1/1</duration></Rest></voice></Measure></Staff>
 </Score></museScore>)";
-    const auto doc = ok(api, "score_open", {{"data", b64(grand)}, {"format", "mscx"}}).at("document");
-    const Json expected = {{"offset", "0"}, {"scope", "instrument"}, {"staff", 1}, {"id", "P_A"}, {"type", "dynamic"}, {"value", "mp"}};
+    const auto doc = json_at(ok(api, "score_open", json_obj({{"data", b64(grand)}, {"format", "mscx"}})), "document");
+    const Json expected =
+        json_obj({{"offset", "0"}, {"scope", "instrument"}, {"staff", 1}, {"id", "P_A"}, {"type", "dynamic"}, {"value", "mp"}});
     for (const auto &staves : {music::json_array<Json>({2}), music::json_array<Json>({1, 2})}) {
         SCOPED_TRACE(music::dump_json(staves));
-        const auto window = api.read_music({{"document", doc}, {"staves", staves}, {"include_ids", true}});
-        ASSERT_EQ(window.at("ok"), true) << music::dump_json(window);
-        const auto &bar = window.at("measures")[0];
+        const auto window = api.read_music(json_obj({{"document", doc}, {"staves", staves}, {"include_ids", true}}));
+        ASSERT_EQ(json_at(window, "ok"), true) << music::dump_json(window);
+        const auto &bar = json_at(window, "measures")[0];
         ASSERT_TRUE(bar.contains("markings")) << music::dump_json(window);
-        EXPECT_EQ(bar.at("markings").get_array().size(), 1u) << music::dump_json(bar.at("markings"));
-        EXPECT_EQ(bar.at("markings")[0], expected);
-        const auto summary = music::json_sv(window.at("summary"));
+        EXPECT_EQ(json_at(bar, "markings").as_array().size(), 1u) << music::dump_json(json_at(bar, "markings"));
+        EXPECT_EQ(json_at(bar, "markings")[0], expected);
+        const auto summary = music::json_sv(json_at(window, "summary"));
         EXPECT_NE(summary.find("  marks: inst(s1) @0 mp#P_A"), base::StrView::npos) << music::to_std_sv(summary);
     }
 }
@@ -1890,13 +1946,16 @@ TEST(MusicWindow, TracklessRowsInstrumentScopeAndVoicelessRepeatEnd) {
         .spanners = base::Vec<SpanMusic>::of(SpanMusic{span_id, "TextLine", {}, {bar_id, {0, 1}, -1, -1, 0}, {bar_id, {1, 2}, 1, -1, 0}})};
     const auto result = music::api::music_result(window, false);
 
-    const auto &row = result.at("measures")[0];
-    EXPECT_TRUE(row.at("signature_changes")[0].at("staff").is_null()) << music::dump_json(row);
-    EXPECT_EQ(row.at("markings")[0], (Json{{"offset", "0"}, {"scope", "instrument"}, {"staff", 1}, {"type", "dynamic"}, {"value", "p"}}));
-    EXPECT_EQ(result.at("spanners")[0].at("start"), (Json{{"measure", 1}, {"offset", "0"}, {"staff", nullptr}, {"voice", nullptr}}));
-    EXPECT_EQ(result.at("spanners")[0].at("end"), (Json{{"measure", 1}, {"offset", "1/2"}, {"staff", 2}, {"voice", nullptr}}));
+    const auto &row = json_at(result, "measures")[0];
+    EXPECT_TRUE(json_at(json_at(row, "signature_changes")[0], "staff").is_null()) << music::dump_json(row);
+    EXPECT_EQ(json_at(row, "markings")[0],
+              json_obj({{"offset", "0"}, {"scope", "instrument"}, {"staff", 1}, {"type", "dynamic"}, {"value", "p"}}));
+    EXPECT_EQ(json_at(json_at(result, "spanners")[0], "start"),
+              json_obj({{"measure", 1}, {"offset", "0"}, {"staff", nullptr}, {"voice", nullptr}}));
+    EXPECT_EQ(json_at(json_at(result, "spanners")[0], "end"),
+              json_obj({{"measure", 1}, {"offset", "1/2"}, {"staff", 2}, {"voice", nullptr}}));
 
-    const auto text = music::json_sv(result.at("summary"));
+    const auto text = music::json_sv(json_at(result, "summary"));
     EXPECT_EQ(text, "Staff 2 Piano clef=F time=4/4 key=0\n"
                     "Bar 1 len=1/1 tempo=72bpm@0 :|\n"
                     "  marks: inst(s1) @0 p \xc2\xb7 @1/2 rehearsal_mark \"B\"\n"
@@ -1917,8 +1976,8 @@ TEST(MusicWindow, LastLyricVerseNumbersPastInt32) {
             base::Vec<MarkMusic>::of(MarkMusic{
                 {}, {0, 1}, MarkScope::VOICE, 0, 0, base::nullopt, LyricMark{std::numeric_limits<int>::max(), "la", "single"}})})};
     const auto result = music::api::music_result(window, false);
-    EXPECT_EQ(result.at("measures")[0].at("markings")[0].at("verse"), Json(base::i64{2147483648}));
-    const auto summary = music::json_sv(result.at("summary"));
+    EXPECT_EQ(json_at(json_at(json_at(result, "measures")[0], "markings")[0], "verse"), Json(base::i64{2147483648}));
+    const auto summary = music::json_sv(json_at(result, "summary"));
     EXPECT_NE(summary.find("s1v1 @0 lyric[2147483648] \"la\""), base::StrView::npos) << music::to_std_sv(summary);
 }
 
@@ -1938,10 +1997,10 @@ TEST(MusicWindow, SummaryRepairsInvalidUtf8BeforeItsCap) {
         const auto result = music::api::music_result(window, false);
         const auto wire = music::parse_json(music::dump_json(result));
         ASSERT_TRUE(wire);
-        const auto summary = music::json_sv(wire->at("summary"));
+        const auto summary = music::json_sv(json_at(*wire, "summary"));
         EXPECT_TRUE(music::valid_utf8(summary));
         EXPECT_LE(summary.size(), 32768u);
-        EXPECT_EQ(summary, music::json_sv(result.at("summary")));
+        EXPECT_EQ(summary, music::json_sv(json_at(result, "summary")));
         if (bad.size() < 10) {
             EXPECT_NE(summary.find("system_text \"x\xef\xbf\xbd\xef\xbf\xbdy\""), base::StrView::npos) << music::to_std_sv(summary);
         } else {
@@ -1957,25 +2016,25 @@ TEST(HostApi, PositionalMarkingsEditAndReopenThroughReturnedIds) {
     auto &api = **host;
     const auto doc = short_score(api, 2);
     const auto phrase = api.write_phrase(
-        {{"document", doc}, {"lanes", music::json_array<Json>({Json{{"measure", 1}, {"content", "C4 D4 E4 F4 | G4:w"}}})}});
-    ASSERT_EQ(phrase.at("ok"), true) << music::dump_json(phrase);
+        json_obj({{"document", doc}, {"lanes", music::json_array<Json>({json_obj({{"measure", 1}, {"content", "C4 D4 E4 F4 | G4:w"}})})}}));
+    ASSERT_EQ(json_at(phrase, "ok"), true) << music::dump_json(phrase);
     const auto add = [](const Json &anchor, const char *type, const char *name, const char *value) {
-        return Json{{"op", "add"},
-                    {"anchor", anchor},
-                    {"type", type},
-                    {"props", music::json_array<Json>({Json{{"name", name}, {"value", value}}})}};
+        return json_obj({{"op", "add"},
+                         {"anchor", anchor},
+                         {"type", type},
+                         {"props", music::json_array<Json>({json_obj({{"name", name}, {"value", value}})})}});
     };
     ok(api, "score_edit",
        edit_ops(doc, {add(pos(1), "Dynamic", "DYNAMIC_TYPE", "p"), add(pos(1, "1/4"), "Articulation", "symbol", "articStaccatoAbove"),
                       add(pos(1, "1/2"), "Harmony", "text", "Am"), add(pos(2), "Dynamic", "DYNAMIC_TYPE", "f"),
                       add(pos(2), "Fermata", "symbol", "fermataAbove"),
-                      Json{{"op", "add_text"}, {"at", pos(1, "3/4")}, {"style", "lyrics_odd"}, {"text", "la"}},
-                      Json{{"op", "add_spanner"}, {"type", "Slur"}, {"start", pos(1)}, {"end", pos(1, "3/4")}},
-                      Json{{"op", "add_spanner"}, {"type", "HairPin"}, {"start", pos(1, "1/4")}, {"end", pos(2)}}}));
+                      json_obj({{"op", "add_text"}, {"at", pos(1, "3/4")}, {"style", "lyrics_odd"}, {"text", "la"}}),
+                      json_obj({{"op", "add_spanner"}, {"type", "Slur"}, {"start", pos(1)}, {"end", pos(1, "3/4")}}),
+                      json_obj({{"op", "add_spanner"}, {"type", "HairPin"}, {"start", pos(1, "1/4")}, {"end", pos(2)}})}));
 
-    const auto window = api.read_music({{"document", doc}, {"count", 2}, {"include_ids", true}});
-    ASSERT_EQ(window.at("ok"), true) << music::dump_json(window);
-    const auto &bars = window.at("measures");
+    const auto window = api.read_music(json_obj({{"document", doc}, {"count", 2}, {"include_ids", true}}));
+    ASSERT_EQ(json_at(window, "ok"), true) << music::dump_json(window);
+    const auto &bars = json_at(window, "measures");
     const auto *piano = find_marking(bars[0], "value", "p");
     const auto *staccato = find_marking(bars[0], "symbol", "articStaccatoAbove");
     const auto *harmony = find_marking(bars[0], "text", "Am");
@@ -1986,22 +2045,22 @@ TEST(HostApi, PositionalMarkingsEditAndReopenThroughReturnedIds) {
         ASSERT_NE(found, nullptr) << music::dump_json(window);
         ASSERT_TRUE(found->contains("id")) << music::dump_json(*found);
     }
-    EXPECT_EQ(piano->at("offset"), "0");
-    EXPECT_EQ(staccato->at("offset"), "1/4");
-    EXPECT_EQ(staccato->at("attachment").at("event"), bars[0].at("voices")[0].at("events")[1].at("id"));
-    EXPECT_EQ(harmony->at("offset"), "1/2");
-    EXPECT_EQ(lyric->at("type"), "lyric");
-    EXPECT_EQ(lyric->at("verse"), 1);
-    EXPECT_EQ(lyric->at("offset"), "3/4");
-    EXPECT_EQ(fermata->at("offset"), "0");
-    const auto id_of = [](const Json *found) { return music::json_string(found->at("id")); };
+    EXPECT_EQ(json_at(*piano, "offset"), "0");
+    EXPECT_EQ(json_at(*staccato, "offset"), "1/4");
+    EXPECT_EQ(json_at(json_at(*staccato, "attachment"), "event"), json_at(json_at(json_at(bars[0], "voices")[0], "events")[1], "id"));
+    EXPECT_EQ(json_at(*harmony, "offset"), "1/2");
+    EXPECT_EQ(json_at(*lyric, "type"), "lyric");
+    EXPECT_EQ(json_at(*lyric, "verse"), 1);
+    EXPECT_EQ(json_at(*lyric, "offset"), "3/4");
+    EXPECT_EQ(json_at(*fermata, "offset"), "0");
+    const auto id_of = [](const Json *found) { return music::json_string(json_at(*found, "id")); };
     const auto piano_id = id_of(piano), fermata_id = id_of(fermata);
     const base::Array survivors = {base::Pair{id_of(staccato), "articStaccatoAbove"}, base::Pair{id_of(harmony), "Am"},
                                    base::Pair{id_of(lyric), "la"}, base::Pair{id_of(forte), "f"}};
 
     ok(api, "score_edit",
-       edit_ops(doc, {Json{{"op", "set_property"}, {"target", idref(piano_id)}, {"property", "DYNAMIC_TYPE"}, {"value", "mp"}},
-                      Json{{"op", "remove"}, {"target", idref(fermata_id)}}}));
+       edit_ops(doc, {json_obj({{"op", "set_property"}, {"target", idref(piano_id)}, {"property", "DYNAMIC_TYPE"}, {"value", "mp"}}),
+                      json_obj({{"op", "remove"}, {"target", idref(fermata_id)}})}));
     const base::Pair<engrave::Format, const char *> format_cases[] = {{engrave::Format::MSCX, "mscx"}, {engrave::Format::MSCZ, "mscz"}};
     for (const auto &[format, name] : format_cases) {
         SCOPED_TRACE(name);
@@ -2013,14 +2072,14 @@ TEST(HostApi, PositionalMarkingsEditAndReopenThroughReturnedIds) {
             return {};
         });
         ASSERT_TRUE(saved) << saved.error().message.c_str();
-        const auto reopened = ok(api, "score_open", {{"data", b64(bytes)}, {"format", name}}).at("document");
-        const auto after = api.read_music({{"document", reopened}, {"count", 2}, {"include_ids", true}});
-        ASSERT_EQ(after.at("ok"), true) << music::dump_json(after);
-        const auto &restored = after.at("measures");
+        const auto reopened = json_at(ok(api, "score_open", json_obj({{"data", b64(bytes)}, {"format", name}})), "document");
+        const auto after = api.read_music(json_obj({{"document", reopened}, {"count", 2}, {"include_ids", true}}));
+        ASSERT_EQ(json_at(after, "ok"), true) << music::dump_json(after);
+        const auto &restored = json_at(after, "measures");
         const auto *edited = find_marking(restored[0], "id", piano_id);
         ASSERT_NE(edited, nullptr) << music::dump_json(after);
-        EXPECT_EQ(edited->at("value"), "mp");
-        for (const auto &b : restored.get_array()) {
+        EXPECT_EQ(json_at(*edited, "value"), "mp");
+        for (const auto &b : restored.as_array()) {
             EXPECT_EQ(find_marking(b, "id", fermata_id), nullptr);
             EXPECT_EQ(find_marking(b, "symbol", "fermataAbove"), nullptr);
         }
@@ -2029,12 +2088,12 @@ TEST(HostApi, PositionalMarkingsEditAndReopenThroughReturnedIds) {
             if (!kept) kept = find_marking(restored[1], "id", id);
             ASSERT_NE(kept, nullptr) << id.c_str();
             const auto field = kept->contains("symbol") ? "symbol" : kept->contains("value") ? "value" : "text";
-            EXPECT_EQ(kept->at(field), value) << id.c_str();
+            EXPECT_EQ(json_at(*kept, field), value) << id.c_str();
         }
-        const auto &lines = after.at("spanners").get_array();
-        EXPECT_EQ(base::count_if(lines.begin(), lines.end(), [](const Json &s) { return s.at("type") == "Slur"; }), 1u);
-        EXPECT_EQ(base::count_if(lines.begin(), lines.end(), [](const Json &s) { return s.at("type") == "HairPin"; }), 1u);
-        ok(api, "score_close", {{"document", reopened}});
+        const auto &lines = json_at(after, "spanners").as_array();
+        EXPECT_EQ(base::count_if(lines.begin(), lines.end(), [](const Json &s) { return json_at(s, "type") == "Slur"; }), 1u);
+        EXPECT_EQ(base::count_if(lines.begin(), lines.end(), [](const Json &s) { return json_at(s, "type") == "HairPin"; }), 1u);
+        ok(api, "score_close", json_obj({{"document", reopened}}));
     }
 }
 
@@ -2075,54 +2134,61 @@ TEST(HostApi, EndToEndToolContract) {
     require_fs(engrave::fs::write_file_string(sf_input, "changed"), "overwrite sf_input");
     require(read(initial_font) == font_bytes && read(initial_sf) == sf_bytes, "startup asset changed with caller input");
 
-    auto info = ok(*host, "runtime_info", {{"scope", "templates"}});
-    require(info.at("tool_revision") == "3" && !info.at("templates").empty(), "runtime catalogue is empty");
-    const auto &limits = info.at("limits");
-    require(limits.at("output_bytes") == 234567 && limits.at("deadline_ms") == 3456 && limits.at("transport_request_bytes") == 4194304,
+    auto info = ok(*host, "runtime_info", json_obj({{"scope", "templates"}}));
+    require(json_at(info, "tool_revision") == "3" && !json_at(info, "templates").empty(), "runtime catalogue is empty");
+    const auto &limits = json_at(info, "limits");
+    require(json_at(limits, "output_bytes") == 234567 && json_at(limits, "deadline_ms") == 3456 &&
+                json_at(limits, "transport_request_bytes") == 4194304,
             "runtime limits differ from configuration");
     for (const auto *field : {"title", "subtitle", "composer", "lyricist"}) {
         for (const char *text : {"bad\xef\xbf\xbe", "bad\xef\xbf\xbf", "bad\x01"}) {
-            Json invalid_create = {{"template_id", "Treble_Clef"}, {field, text}};
+            Json invalid_create = json_obj({{"template_id", "Treble_Clef"}, {field, text}});
             error(*host, "score_create", invalid_create, "InvalidArgument");
         }
     }
-    auto created = ok(*host, "score_create", {{"template_id", "Treble_Clef"}, {"title", "Store test"}});
-    auto doc = created.at("document");
-    require(created.at("revision") == "1", "new revision differs from 1");
-    auto outline = ok(*host, "score_outline", {{"document", doc}, {"expected_revision", "1"}});
-    require(outline.at("outline").at("title") == "Store test", "template metadata missing");
-    auto measure = music::json_string(outline.at("outline").at("measures")[0].at("id"));
-    const Json phrase_lane = {{"measure", 1}, {"content", "Eb4"}};
+    auto created = ok(*host, "score_create", json_obj({{"template_id", "Treble_Clef"}, {"title", "Store test"}}));
+    auto doc = json_at(created, "document");
+    require(json_at(created, "revision") == "1", "new revision differs from 1");
+    auto outline = ok(*host, "score_outline", json_obj({{"document", doc}, {"expected_revision", "1"}}));
+    require(json_at(json_at(outline, "outline"), "title") == "Store test", "template metadata missing");
+    auto measure = music::json_string(json_at(json_at(json_at(outline, "outline"), "measures")[0], "id"));
+    const Json phrase_lane = json_obj({{"measure", 1}, {"content", "Eb4"}});
     std::atomic<bool> cancelled{true};
-    auto interrupted = host->write_phrase(Json{{"document", doc}, {"lanes", music::json_array<Json>({phrase_lane})}}, &cancelled);
-    EXPECT_EQ(interrupted.at("error").at("code"), "Cancelled");
-    auto after_cancel = host->read_music(Json{{"document", doc}, {"count", 1}, {"expected_revision", "1"}});
-    EXPECT_TRUE(after_cancel.at("ok").get<bool>());
-    EXPECT_TRUE(after_cancel.at("measures")[0].at("voices")[0].at("events")[0].at("rest").get<bool>());
-    auto foreign = error(*host, "score_outline", {{"document", "doc-foreign-1"}}, "NotFound");
-    require(foreign.at("error").at("document") == "doc-foreign-1", "foreign document omitted");
-    auto conflict = error(*host, "score_outline", {{"document", doc}, {"expected_revision", "2"}}, "RevisionConflict");
-    require(conflict.at("error").at("current_revision") == "1", "read conflict omitted current revision");
-    error(*host, "score_query", {{"document", doc}, {"mode", "elements"}, {"expected_revision", "18446744073709551616"}},
+    auto interrupted = host->write_phrase(json_obj({{"document", doc}, {"lanes", music::json_array<Json>({phrase_lane})}}), &cancelled);
+    EXPECT_EQ(json_at(json_at(interrupted, "error"), "code"), "Cancelled");
+    auto after_cancel = host->read_music(json_obj({{"document", doc}, {"count", 1}, {"expected_revision", "1"}}));
+    EXPECT_TRUE(json_as<bool>(json_at(after_cancel, "ok")));
+    EXPECT_TRUE(json_as<bool>(json_at(json_at(json_at(json_at(after_cancel, "measures")[0], "voices")[0], "events")[0], "rest")));
+    auto foreign = error(*host, "score_outline", json_obj({{"document", "doc-foreign-1"}}), "NotFound");
+    require(json_at(json_at(foreign, "error"), "document") == "doc-foreign-1", "foreign document omitted");
+    auto conflict = error(*host, "score_outline", json_obj({{"document", doc}, {"expected_revision", "2"}}), "RevisionConflict");
+    require(json_at(json_at(conflict, "error"), "current_revision") == "1", "read conflict omitted current revision");
+    error(*host, "score_query", json_obj({{"document", doc}, {"mode", "elements"}, {"expected_revision", "18446744073709551616"}}),
           "InvalidArgument");
-    error(*host, "score_query", {{"document", doc}, {"mode", "elements"}, {"query", {{"unknown", 1}}}}, "InvalidArgument");
-    auto no_op = ok(*host, "score_edit", {{"document", doc}, {"expected_revision", "1"}, {"ops", music::make_array<Json>()}});
-    require(no_op.at("revision") == "1", "empty batch changed the revision");
-    error(*host, "score_edit", {{"document", doc}, {"expected_revision", "0"}, {"ops", music::make_array<Json>()}}, "RevisionConflict");
+    error(*host, "score_query", json_obj({{"document", doc}, {"mode", "elements"}, {"query", json_obj({{"unknown", 1}})}}),
+          "InvalidArgument");
+    auto no_op = ok(*host, "score_edit", json_obj({{"document", doc}, {"expected_revision", "1"}, {"ops", music::make_array<Json>()}}));
+    require(json_at(no_op, "revision") == "1", "empty batch changed the revision");
+    error(*host, "score_edit", json_obj({{"document", doc}, {"expected_revision", "0"}, {"ops", music::make_array<Json>()}}),
+          "RevisionConflict");
 
-    auto elements = ok(*host, "score_query", {{"document", doc}, {"mode", "elements"}, {"query", {{"limit", 1}}}});
-    require(!elements.at("elements").empty(), "element query is empty");
-    require(elements.at("total").get<base::usize>() > 1 && elements.at("next_cursor") == 1, "query did not expose its next page");
-    auto next_page = ok(*host, "score_query",
-                        {{"document", doc}, {"mode", "elements"}, {"expected_revision", "1"}, {"query", {{"limit", 1}, {"cursor", 1}}}});
-    require(next_page.at("elements").size() == 1 && next_page.at("elements")[0].at("id") != elements.at("elements")[0].at("id"),
+    auto elements = ok(*host, "score_query", json_obj({{"document", doc}, {"mode", "elements"}, {"query", json_obj({{"limit", 1}})}}));
+    require(!json_at(elements, "elements").empty(), "element query is empty");
+    require(json_as<base::usize>(json_at(elements, "total")) > 1 && json_at(elements, "next_cursor") == 1,
+            "query did not expose its next page");
+    auto next_page =
+        ok(*host, "score_query",
+           json_obj(
+               {{"document", doc}, {"mode", "elements"}, {"expected_revision", "1"}, {"query", json_obj({{"limit", 1}, {"cursor", 1}})}}));
+    require(json_at(next_page, "elements").size() == 1 &&
+                json_at(json_at(next_page, "elements")[0], "id") != json_at(json_at(elements, "elements")[0], "id"),
             "pagination did not advance");
-    ok(*host, "score_query", {{"document", doc}, {"mode", "properties"}, {"target", idref(measure)}});
-    ok(*host, "score_query", {{"document", doc}, {"mode", "audio_tracks"}});
-    ok(*host, "runtime_info", {{"scope", "types"}});
-    ok(*host, "runtime_info", {{"scope", "type"}, {"type", "Note"}});
-    ok(*host, "runtime_info", {{"scope", "styles"}});
-    error(*host, "runtime_info", {{"scope", "type"}, {"type", "NoSuchType"}}, "NotFound");
+    ok(*host, "score_query", json_obj({{"document", doc}, {"mode", "properties"}, {"target", idref(measure)}}));
+    ok(*host, "score_query", json_obj({{"document", doc}, {"mode", "audio_tracks"}}));
+    ok(*host, "runtime_info", json_obj({{"scope", "types"}}));
+    ok(*host, "runtime_info", json_obj({{"scope", "type"}, {"type", "Note"}}));
+    ok(*host, "runtime_info", json_obj({{"scope", "styles"}}));
+    error(*host, "runtime_info", json_obj({{"scope", "type"}, {"type", "NoSuchType"}}), "NotFound");
     bool visited = false;
     auto visit = host->with_document(music::json_sv(doc), 1, [&](engrave::Document &d) -> music::api::Result<void> {
         visited = d.revision() == 1;
@@ -2130,89 +2196,91 @@ TEST(HostApi, EndToEndToolContract) {
     });
     require(visit && visited, "with_document did not visit owner document");
     auto guarded = host->with_document(music::json_sv(doc), 1, [&](engrave::Document &) -> music::api::Result<void> {
-        error(*host, "score_close", {{"document", doc}}, "InvalidArgument");
+        error(*host, "score_close", json_obj({{"document", doc}}), "InvalidArgument");
         return {};
     });
     require(bool(guarded), "with_document did not guard its document's lifetime");
     require(!host->with_document(music::json_sv(doc), 2, [](engrave::Document &) -> music::api::Result<void> { return {}; }),
             "with_document ignored revision");
     Json wrong_thread;
-    base::Thread other([&] { wrong_thread = host->outline({{"document", doc}}); });
+    base::Thread other([&] { wrong_thread = host->outline(json_obj({{"document", doc}})); });
     other.join();
-    require(wrong_thread.at("error").at("code") == "EngineFailure", "wrong-thread call reached the engine");
+    require(json_at(json_at(wrong_thread, "error"), "code") == "EngineFailure", "wrong-thread call reached the engine");
 
     // This fixture has consecutive quarter-note segments, which are the
     // existing positions the public EnterNotes address API requires.
-    auto editable = ok(*host, "score_open", {{"path", path_text(engrave::fs::join(root, "chordline_path.mscx"))}});
-    doc = editable.at("document");
-    measure = music::json_string(ok(*host, "score_outline", {{"document", doc}}).at("outline").at("measures")[0].at("id"));
+    auto editable = ok(*host, "score_open", json_obj({{"path", path_text(engrave::fs::join(root, "chordline_path.mscx"))}}));
+    doc = json_at(editable, "document");
+    measure = music::json_string(
+        json_at(json_at(json_at(ok(*host, "score_outline", json_obj({{"document", doc}})), "outline"), "measures")[0], "id"));
 
     // Independent examples cover every declared Op variant and strict decoding.
     const Json r = idref(measure), a = address(measure, "0", "1"), f = fraction("1", "4");
     const Json samples = music::json_array<Json>(
-        {{{"op", "set_property"}, {"target", r}, {"property", "color"}, {"value", nullptr}},
-         {{"op", "reset_property"}, {"target", r}, {"property", "color"}},
-         {{"op", "set_style"},
+        {json_obj({{"op", "set_property"}, {"target", r}, {"property", "color"}, {"value", nullptr}}),
+         json_obj({{"op", "reset_property"}, {"target", r}, {"property", "color"}}),
+         json_obj({{"op", "set_style"},
 
-          {"style", "staffDistance"},
-          {"value", 9.0}},
-         {{"op", "enter_notes"}, {"at", a}, {"duration", f}, {"pitches", music::json_array<Json>({Json{{"pitch", 60}}})}},
-         {{"op", "set_pitch"}, {"note", r}, {"pitch", 62}},
-         {{"op", "set_duration"}, {"chord_rest", r}, {"duration", f}},
-         {{"op", "remove"}, {"target", r}},
-         {{"op", "insert_measures"}, {"count", 1}},
-         {{"op", "remove_measures"}, {"first", r}, {"last", r}},
-         {{"op", "set_time_sig"}, {"measure", r}, {"sig", f}},
-         {{"op", "set_key_sig"}, {"measure", r}, {"key", 1}},
-         {{"op", "insert_clef"}, {"at", a}, {"clef", "G"}},
-         {{"op", "set_layout_break"}, {"measure", r}, {"kind", "page"}, {"on", true}},
-         {{"op", "add_part"}, {"instrument_id", "keyboard.piano"}},
-         {{"op", "remove_part"}, {"part", r}},
-         {{"op", "add_staff"}, {"part", r}},
-         {{"op", "remove_staff"}, {"staff", r}},
-         {{"op", "generate_excerpts"}, {"parts", music::json_array<Json>({r})}},
-         {{"op", "add_spanner"}, {"type", "Slur"}, {"start", r}, {"end", r}},
-         {{"op", "add_tie"}, {"note", r}},
-         {{"op", "add_tuplet"}, {"first", r}, {"last", r}},
-         {{"op", "add_text"}, {"at", a}, {"style", "staff"}, {"text", "hello"}},
-         {{"op", "add"}, {"anchor", r}, {"type", "Dynamic"}},
-         {{"op", "add_spanner_to_bar_end"}, {"type", "Pedal"}, {"start", r}, {"end", r}},
-         {{"op", "set_repeat_barlines"}, {"measure", r}, {"start", true}},
-         {{"op", "add_volta"}, {"first_measure", r}, {"last_measure", r}, {"endings", music::json_array<Json>({1})}},
-         {{"op", "add_grace_chord"},
-          {"principal", r},
-          {"kind", "acciac"},
-          {"duration", "1/8"},
-          {"pitches", music::json_array<Json>({Json{{"pitch", 62}}})}},
-         {{"op", "enter_drums"}, {"at", a}, {"duration", f}, {"keys", music::json_array<Json>({36})}}});
+                   {"style", "staffDistance"},
+                   {"value", 9.0}}),
+         json_obj({{"op", "enter_notes"}, {"at", a}, {"duration", f}, {"pitches", music::json_array<Json>({json_obj({{"pitch", 60}})})}}),
+         json_obj({{"op", "set_pitch"}, {"note", r}, {"pitch", 62}}),
+         json_obj({{"op", "set_duration"}, {"chord_rest", r}, {"duration", f}}),
+         json_obj({{"op", "remove"}, {"target", r}}),
+         json_obj({{"op", "insert_measures"}, {"count", 1}}),
+         json_obj({{"op", "remove_measures"}, {"first", r}, {"last", r}}),
+         json_obj({{"op", "set_time_sig"}, {"measure", r}, {"sig", f}}),
+         json_obj({{"op", "set_key_sig"}, {"measure", r}, {"key", 1}}),
+         json_obj({{"op", "insert_clef"}, {"at", a}, {"clef", "G"}}),
+         json_obj({{"op", "set_layout_break"}, {"measure", r}, {"kind", "page"}, {"on", true}}),
+         json_obj({{"op", "add_part"}, {"instrument_id", "keyboard.piano"}}),
+         json_obj({{"op", "remove_part"}, {"part", r}}),
+         json_obj({{"op", "add_staff"}, {"part", r}}),
+         json_obj({{"op", "remove_staff"}, {"staff", r}}),
+         json_obj({{"op", "generate_excerpts"}, {"parts", music::json_array<Json>({r})}}),
+         json_obj({{"op", "add_spanner"}, {"type", "Slur"}, {"start", r}, {"end", r}}),
+         json_obj({{"op", "add_tie"}, {"note", r}}),
+         json_obj({{"op", "add_tuplet"}, {"first", r}, {"last", r}}),
+         json_obj({{"op", "add_text"}, {"at", a}, {"style", "staff"}, {"text", "hello"}}),
+         json_obj({{"op", "add"}, {"anchor", r}, {"type", "Dynamic"}}),
+         json_obj({{"op", "add_spanner_to_bar_end"}, {"type", "Pedal"}, {"start", r}, {"end", r}}),
+         json_obj({{"op", "set_repeat_barlines"}, {"measure", r}, {"start", true}}),
+         json_obj({{"op", "add_volta"}, {"first_measure", r}, {"last_measure", r}, {"endings", music::json_array<Json>({1})}}),
+         json_obj({{"op", "add_grace_chord"},
+                   {"principal", r},
+                   {"kind", "acciac"},
+                   {"duration", "1/8"},
+                   {"pitches", music::json_array<Json>({json_obj({{"pitch", 62}})})}}),
+         json_obj({{"op", "enter_drums"}, {"at", a}, {"duration", f}, {"keys", music::json_array<Json>({36})}})});
     music::api::ValueCatalogue catalogue;
     catalogue.properties["color"] = engrave::ValueKind::COLOR;
     catalogue.styles["staffDistance"] = engrave::ValueKind::REAL;
     require(samples.size() == music::api::operation_names.size(), "operation coverage count differs");
     for (base::usize i = 0; i < samples.size(); ++i) {
         auto decoded = music::api::decode_batch(music::json_array<Json>({samples[i]}), catalogue);
-        require(decoded && samples[i].at("op") == music::api::operation_names[decoded->ops[0].index()],
+        require(decoded && json_at(samples[i], "op") == music::api::operation_names[decoded->ops[0].index()],
                 base::format("operation failed codec coverage: {}", base::StrView(music::dump_json(samples[i]))));
         auto extra = samples[i];
         extra["unknown"] = 1;
         require(!music::api::decode_batch(music::json_array<Json>({extra})), "unknown operation key accepted");
     }
-    require(!music::api::decode_batch(music::json_array<Json>({Json{{"op", "remove"}, {"target", opref(0, 0)}}})),
+    require(!music::api::decode_batch(music::json_array<Json>({json_obj({{"op", "remove"}, {"target", opref(0, 0)}})})),
             "forward OpRef accepted");
     auto bad_fraction = samples[3];
     bad_fraction["duration"] = "9223372036854775808/4";
     require(!music::api::decode_batch(music::json_array<Json>({bad_fraction})), "overflowing int64 accepted");
-    auto malformed = error(*host, "score_edit", {{"document", doc}, {"ops", music::json_array<Json>({bad_fraction})}}, "InvalidArgument");
-    require(malformed.at("error").at("op_index") == 0, "invalid operation omitted its index");
+    auto malformed =
+        error(*host, "score_edit", json_obj({{"document", doc}, {"ops", music::json_array<Json>({bad_fraction})}}), "InvalidArgument");
+    require(json_at(json_at(malformed, "error"), "op_index") == 0, "invalid operation omitted its index");
     const base::Pair<engrave::ValueKind, Json> value_cases[] = {
         {engrave::ValueKind::BOOL, true},
         {engrave::ValueKind::INT, INT64_MIN},
         {engrave::ValueKind::REAL, 1.5},
         {engrave::ValueKind::STRING, "text"},
         {engrave::ValueKind::FRACTION, "-1/4"},
-        {engrave::ValueKind::POINT, Json{{"x", 1.5}, {"y", -2}}},
-        {engrave::ValueKind::SIZE, Json{{"w", 4}, {"h", 5}}},
-        {engrave::ValueKind::COLOR, Json{{"r", 1}, {"g", 2}, {"b", 3}, {"a", 4}}},
+        {engrave::ValueKind::POINT, json_obj({{"x", 1.5}, {"y", -2}})},
+        {engrave::ValueKind::SIZE, json_obj({{"w", 4}, {"h", 5}})},
+        {engrave::ValueKind::COLOR, json_obj({{"r", 1}, {"g", 2}, {"b", 3}, {"a", 4}})},
         {engrave::ValueKind::ENUM, "up"},
         {engrave::ValueKind::INT_LIST, music::json_array<Json>({-1, 0, INT64_MAX})},
     };
@@ -2226,199 +2294,218 @@ TEST(HostApi, EndToEndToolContract) {
                 "native property codec mismatch");
     }
     auto opaque = samples[0];
-    opaque["value"] = Json{{"kind", "opaque"}, {"type", "path"}};
+    opaque["value"] = json_obj({{"kind", "opaque"}, {"type", "path"}});
     require(!music::api::decode_batch(music::json_array<Json>({opaque})), "opaque edit value accepted");
     require(music::api::decode_revision("18446744073709551615").has_value() &&
                 !music::api::decode_revision("18446744073709551616").has_value() && !music::api::decode_revision("01").has_value(),
             "revision decimal bounds not enforced");
     const Json addresses =
-        music::json_array<Json>({a, Json{{"kind", "page"}, {"index", 0}}, Json{{"kind", "system"}, {"page", 0}, {"index", 0}},
-                                 Json{{"kind", "spanner_segment"}, {"spanner", idref(measure)}, {"index", 0}}});
-    for (const auto &addr : addresses.get_array()) {
+        music::json_array<Json>({a, json_obj({{"kind", "page"}, {"index", 0}}), json_obj({{"kind", "system"}, {"page", 0}, {"index", 0}}),
+                                 json_obj({{"kind", "spanner_segment"}, {"spanner", idref(measure)}, {"index", 0}})});
+    for (const auto &addr : addresses.as_array()) {
         require(music::api::decode_ref(addr).has_value(), "address codec rejected a declared address");
     }
     // Exercise every variant through Document::edit, including invalid
     // combinations that the engine must reject with an operation index.
-    auto all_ops_doc = ok(*host, "score_open", {{"path", path_text(engrave::fs::join(root, "chordline_path.mscx"))}}).at("document");
-    for (const auto &operation : samples.get_array()) {
-        auto out = call(*host, "score_edit", {{"document", all_ops_doc}, {"ops", music::json_array<Json>({operation})}});
-        if (!out.at("ok").get<bool>()) {
-            require(music::json_value<int>(out.at("error"), "op_index", -1) == 0 && out.at("error").at("code") != "EngineFailure",
+    auto all_ops_doc =
+        json_at(ok(*host, "score_open", json_obj({{"path", path_text(engrave::fs::join(root, "chordline_path.mscx"))}})), "document");
+    for (const auto &operation : samples.as_array()) {
+        auto out = call(*host, "score_edit", json_obj({{"document", all_ops_doc}, {"ops", music::json_array<Json>({operation})}}));
+        if (!json_as<bool>(json_at(out, "ok"))) {
+            require(music::json_value<int>(json_at(out, "error"), "op_index", -1) == 0 &&
+                        json_at(json_at(out, "error"), "code") != "EngineFailure",
                     base::format("operation did not reach the engine: {} => {}", base::StrView(music::dump_json(operation)),
                                  base::StrView(music::dump_json(out))));
         }
     }
-    ok(*host, "score_close", {{"document", all_ops_doc}});
+    ok(*host, "score_close", json_obj({{"document", all_ops_doc}}));
 
-    Json enter1 = {{"op", "enter_notes"},
-                   {"at", address(measure, "0", "1")},
-                   {"duration", f},
-                   {"pitches", music::json_array<Json>({Json{{"pitch", 60}}})}};
-    auto bad_text =
-        error(*host, "score_edit",
-              {{"document", doc},
-               {"ops", music::json_array<Json>({Json{{"op", "add_text"}, {"at", a}, {"style", "staff"}, {"text", "bad\xef\xbf\xbe"}}})}},
-              "InvalidArgument");
-    require(bad_text.at("error").at("op_index") == 0, "invalid text did not identify its operation");
+    Json enter1 = json_obj({{"op", "enter_notes"},
+                            {"at", address(measure, "0", "1")},
+                            {"duration", f},
+                            {"pitches", music::json_array<Json>({json_obj({{"pitch", 60}})})}});
+    auto bad_text = error(
+        *host, "score_edit",
+        json_obj({{"document", doc},
+                  {"ops",
+                   music::json_array<Json>({json_obj({{"op", "add_text"}, {"at", a}, {"style", "staff"}, {"text", "bad\xef\xbf\xbe"}})})}}),
+        "InvalidArgument");
+    require(json_at(json_at(bad_text, "error"), "op_index") == 0, "invalid text did not identify its operation");
     error(*host, "score_edit",
-          {{"document", doc},
-           {"ops", music::json_array<Json>({Json{{"op", "set_property"}, {"target", r}, {"property", "text"}, {"value", "bad\x01"}}})}},
+          json_obj({{"document", doc},
+                    {"ops", music::json_array<Json>(
+                                {json_obj({{"op", "set_property"}, {"target", r}, {"property", "text"}, {"value", "bad\x01"}})})}}),
           "InvalidArgument");
-    Json enter2 = {{"op", "enter_notes"},
-                   {"at", address(measure, "1", "4")},
-                   {"duration", f},
-                   {"pitches", music::json_array<Json>({Json{{"pitch", 60}}})}};
+    Json enter2 = json_obj({{"op", "enter_notes"},
+                            {"at", address(measure, "1", "4")},
+                            {"duration", f},
+                            {"pitches", music::json_array<Json>({json_obj({{"pitch", 60}})})}});
     auto entered =
         ok(*host, "score_edit",
-           {{"document", doc},
-            {"detail", true},
-            {"ops", music::json_array<Json>({enter1, enter2, Json{{"op", "set_pitch"}, {"note", opref(0, 1)}, {"pitch", 60}}})}});
-    auto first_chord = music::json_string(entered.at("ops")[0].at("created")[0]);
-    auto first_note = music::json_string(entered.at("ops")[0].at("created")[1]);
-    auto second_chord = music::json_string(entered.at("ops")[1].at("created")[0]);
+           json_obj({{"document", doc},
+                     {"detail", true},
+                     {"ops",
+                      music::json_array<Json>({enter1, enter2, json_obj({{"op", "set_pitch"}, {"note", opref(0, 1)}, {"pitch", 60}})})}}));
+    auto first_chord = music::json_string(json_at(json_at(entered, "ops")[0], "created")[0]);
+    auto first_note = music::json_string(json_at(json_at(entered, "ops")[0], "created")[1]);
+    auto second_chord = music::json_string(json_at(json_at(entered, "ops")[1], "created")[0]);
     ok(*host, "score_edit",
-       {{"document", doc}, {"ops", music::json_array<Json>({Json{{"op", "set_pitch"}, {"note", idref(first_note)}, {"pitch", 60}}})}});
+       json_obj({{"document", doc},
+                 {"ops", music::json_array<Json>({json_obj({{"op", "set_pitch"}, {"note", idref(first_note)}, {"pitch", 60}})})}}));
     ok(*host, "score_edit",
-       {{"document", doc},
-        {"ops", music::json_array<Json>(
-                    {Json{{"op", "add_spanner"}, {"type", "Slur"}, {"start", idref(first_chord)}, {"end", idref(second_chord)}}})}});
-    ok(*host, "checkpoint", {{"document", doc}, {"name", "before_stale_opref"}});
+       json_obj({{"document", doc},
+                 {"ops", music::json_array<Json>({json_obj(
+                             {{"op", "add_spanner"}, {"type", "Slur"}, {"start", idref(first_chord)}, {"end", idref(second_chord)}})})}}));
+    ok(*host, "checkpoint", json_obj({{"document", doc}, {"name", "before_stale_opref"}}));
     auto stale_opref = error(*host, "score_edit",
-                             {{"document", doc},
-                              {"atomic", false},
-                              {"ops", music::json_array<Json>({Json{{"op", "add_tie"}, {"note", idref(first_note)}},
-                                                               Json{{"op", "remove"}, {"target", opref(0, 0)}},
-                                                               Json{{"op", "remove"}, {"target", opref(0, 0)}}})}},
+                             json_obj({{"document", doc},
+                                       {"atomic", false},
+                                       {"ops", music::json_array<Json>({json_obj({{"op", "add_tie"}, {"note", idref(first_note)}}),
+                                                                        json_obj({{"op", "remove"}, {"target", opref(0, 0)}}),
+                                                                        json_obj({{"op", "remove"}, {"target", opref(0, 0)}})})}}),
                              "StaleHandle");
-    require(stale_opref.at("error").at("op_index") == 2 && stale_opref.at("error").at("applied") == 2 &&
-                !stale_opref.at("error").contains("poisoned") && stale_opref.at("error").contains("revision") &&
-                stale_opref.at("error").at("created").empty() && stale_opref.at("error").at("removed").empty() &&
-                stale_opref.at("error").at("replaced").empty(),
+    require(json_at(json_at(stale_opref, "error"), "op_index") == 2 && json_at(json_at(stale_opref, "error"), "applied") == 2 &&
+                !json_at(stale_opref, "error").contains("poisoned") && json_at(stale_opref, "error").contains("revision") &&
+                json_at(json_at(stale_opref, "error"), "created").empty() && json_at(json_at(stale_opref, "error"), "removed").empty() &&
+                json_at(json_at(stale_opref, "error"), "replaced").empty(),
             "stale OpRef did not identify the operation, applied count, and prefix diff");
-    ok(*host, "restore_checkpoint", {{"document", doc}, {"name", "before_stale_opref"}});
-    ok(*host, "drop_checkpoint", {{"document", doc}, {"name", "before_stale_opref"}});
+    ok(*host, "restore_checkpoint", json_obj({{"document", doc}, {"name", "before_stale_opref"}}));
+    ok(*host, "drop_checkpoint", json_obj({{"document", doc}, {"name", "before_stale_opref"}}));
     auto ephemeral_tie = ok(*host, "score_edit",
-                            {{"document", doc},
-                             {"detail", true},
-                             {"ops", music::json_array<Json>({Json{{"op", "add_tie"}, {"note", idref(first_note)}},
-                                                              Json{{"op", "remove"}, {"target", opref(0, 0)}}})}});
-    require(ephemeral_tie.at("ops")[0].at("created").size() == 1 && ephemeral_tie.at("ops")[0].at("created")[0].is_null() &&
-                ephemeral_tie.at("created").empty() && ephemeral_tie.at("removed").empty(),
+                            json_obj({{"document", doc},
+                                      {"detail", true},
+                                      {"ops", music::json_array<Json>({json_obj({{"op", "add_tie"}, {"note", idref(first_note)}}),
+                                                                       json_obj({{"op", "remove"}, {"target", opref(0, 0)}})})}}));
+    require(json_at(json_at(ephemeral_tie, "ops")[0], "created").size() == 1 &&
+                json_at(json_at(ephemeral_tie, "ops")[0], "created")[0].is_null() && json_at(ephemeral_tie, "created").empty() &&
+                json_at(ephemeral_tie, "removed").empty(),
             "in-batch removal did not yield a null created slot");
-    auto tie =
-        ok(*host, "score_edit",
-           {{"document", doc}, {"detail", true}, {"ops", music::json_array<Json>({Json{{"op", "add_tie"}, {"note", idref(first_note)}}})}});
-    require(tie.at("ops")[0].at("created").size() == 1 && tie.at("ops")[0].at("created")[0].is_string(),
+    auto tie = ok(*host, "score_edit",
+                  json_obj({{"document", doc},
+                            {"detail", true},
+                            {"ops", music::json_array<Json>({json_obj({{"op", "add_tie"}, {"note", idref(first_note)}})})}}));
+    require(json_at(json_at(tie, "ops")[0], "created").size() == 1 && json_at(json_at(tie, "ops")[0], "created")[0].is_string(),
             "tie did not return a persisted created ID");
-    const auto tie_id = music::json_string(tie.at("ops")[0].at("created")[0]);
+    const auto tie_id = music::json_string(json_at(json_at(tie, "ops")[0], "created")[0]);
     auto queried_ties =
-        ok(*host, "score_query", {{"document", doc}, {"mode", "elements"}, {"query", {{"types", music::json_array<Json>({"Tie"})}}}});
+        ok(*host, "score_query",
+           json_obj({{"document", doc}, {"mode", "elements"}, {"query", json_obj({{"types", music::json_array<Json>({"Tie"})}})}}));
     bool found_tie = false;
-    for (const auto &element : queried_ties.at("elements").get_array()) {
-        if (element.at("id") == tie_id) {
+    for (const auto &element : json_at(queried_ties, "elements").as_array()) {
+        if (json_at(element, "id") == tie_id) {
             found_tie = true;
             break;
         }
     }
     require(found_tie, "queried ties did not include created tie ID");
-    const auto pitch_rejection =
-        error(*host, "score_edit",
-              {{"document", doc},
-               {"atomic", false},
-               {"ops", music::json_array<Json>({Json{{"op", "set_pitch"}, {"note", idref(first_note)}, {"pitch", 62}, {"tpc", 16}},
-                                                Json{{"op", "add_tie"}, {"note", idref(first_note)}}})}},
-              "EditRejected");
-    const auto &pitch_error = pitch_rejection.at("error");
-    EXPECT_EQ(pitch_error.at("applied"), 1);
-    EXPECT_EQ(pitch_error.at("op_index"), 1);
-    const auto &pitch_diagnostics = pitch_error.at("diagnostics");
+    const auto pitch_rejection = error(
+        *host, "score_edit",
+        json_obj({{"document", doc},
+                  {"atomic", false},
+                  {"ops", music::json_array<Json>({json_obj({{"op", "set_pitch"}, {"note", idref(first_note)}, {"pitch", 62}, {"tpc", 16}}),
+                                                   json_obj({{"op", "add_tie"}, {"note", idref(first_note)}})})}}),
+        "EditRejected");
+    const auto &pitch_error = json_at(pitch_rejection, "error");
+    EXPECT_EQ(json_at(pitch_error, "applied"), 1);
+    EXPECT_EQ(json_at(pitch_error, "op_index"), 1);
+    const auto &pitch_diagnostics = json_at(pitch_error, "diagnostics");
     ASSERT_EQ(pitch_diagnostics.size(), 1u);
-    EXPECT_EQ(pitch_diagnostics[0].at("severity"), "warning");
-    const auto warning = music::json_sv(pitch_diagnostics[0].at("message"));
+    EXPECT_EQ(json_at(pitch_diagnostics[0], "severity"), "warning");
+    const auto warning = music::json_sv(json_at(pitch_diagnostics[0], "message"));
     EXPECT_TRUE(warning.contains(tie_id) && warning.contains("different pitches")) << music::to_std_sv(warning);
     ok(*host, "score_edit",
-       {{"document", doc}, {"ops", music::json_array<Json>({Json{{"op", "add_text"}, {"at", a}, {"style", "staff"}, {"text", "hello"}}})}});
+       json_obj({{"document", doc},
+                 {"ops", music::json_array<Json>({json_obj({{"op", "add_text"}, {"at", a}, {"style", "staff"}, {"text", "hello"}})})}}));
     ok(*host, "score_edit",
-       {{"document", doc},
-        {"ops", music::json_array<Json>({Json{{"op", "set_style"},
+       json_obj({{"document", doc},
+                 {"ops", music::json_array<Json>({json_obj({{"op", "set_style"},
 
-                                              {"style", "staffDistance"},
-                                              {"value", 9.0}}})}});
-    ok(*host, "score_edit", {{"document", doc}, {"ops", music::json_array<Json>({Json{{"op", "insert_measures"}, {"count", 1}}})}});
-    ok(*host, "score_edit", {{"document", doc}, {"ops", music::json_array<Json>({Json{{"op", "add_part"}, {"instrument_id", "piano"}}})}});
+                                                            {"style", "staffDistance"},
+                                                            {"value", 9.0}})})}}));
+    ok(*host, "score_edit",
+       json_obj({{"document", doc}, {"ops", music::json_array<Json>({json_obj({{"op", "insert_measures"}, {"count", 1}})})}}));
+    ok(*host, "score_edit",
+       json_obj({{"document", doc}, {"ops", music::json_array<Json>({json_obj({{"op", "add_part"}, {"instrument_id", "piano"}})})}}));
 
-    auto linked = ok(*host, "score_open", {{"path", path_text(input)}});
-    const auto linked_doc = linked.at("document");
-    const auto excerpt = linked.at("outline").at("excerpts")[0].at("id");
-    const auto part_window = host->read_music({{"document", linked_doc}, {"excerpt", excerpt}, {"count", 1}, {"include_ids", true}});
-    ASSERT_TRUE(part_window.at("ok").get<bool>()) << music::dump_json(part_window);
-    EXPECT_EQ(part_window.at("score"), "excerpt");
-    EXPECT_EQ(part_window.at("excerpt"), excerpt);
-    EXPECT_TRUE(music::json_sv(part_window.at("summary")).starts_with("Excerpt " + music::json_string(excerpt) + "\n"));
-    Json part_query{{"document", linked_doc}, {"mode", "elements"}, {"query", {{"types", music::json_array<Json>({"Note"})}}}};
+    auto linked = ok(*host, "score_open", json_obj({{"path", path_text(input)}}));
+    const auto linked_doc = json_at(linked, "document");
+    const auto excerpt = json_at(json_at(json_at(linked, "outline"), "excerpts")[0], "id");
+    const auto part_window =
+        host->read_music(json_obj({{"document", linked_doc}, {"excerpt", excerpt}, {"count", 1}, {"include_ids", true}}));
+    ASSERT_TRUE(json_as<bool>(json_at(part_window, "ok"))) << music::dump_json(part_window);
+    EXPECT_EQ(json_at(part_window, "score"), "excerpt");
+    EXPECT_EQ(json_at(part_window, "excerpt"), excerpt);
+    EXPECT_TRUE(music::json_sv(json_at(part_window, "summary")).starts_with("Excerpt " + music::json_string(excerpt) + "\n"));
+    Json part_query =
+        json_obj({{"document", linked_doc}, {"mode", "elements"}, {"query", json_obj({{"types", music::json_array<Json>({"Note"})}})}});
     part_query["query"]["excerpt"] = excerpt;
     const auto nested = ok(*host, "score_query", part_query);
-    ASSERT_FALSE(nested.at("elements").empty());
-    EXPECT_EQ(nested.at("elements")[0].at("score").at("excerpt"), excerpt);
+    ASSERT_FALSE(json_at(nested, "elements").empty());
+    EXPECT_EQ(json_at(json_at(json_at(nested, "elements")[0], "score"), "excerpt"), excerpt);
     part_query["excerpt"] = excerpt;
     EXPECT_EQ(ok(*host, "score_query", part_query), nested);
-    part_query["query"] = Json{{"types", music::json_array<Json>({"Note"})}};
+    part_query["query"] = json_obj({{"types", music::json_array<Json>({"Note"})}});
     EXPECT_EQ(ok(*host, "score_query", part_query), nested);
-    const auto bar_id = linked.at("outline").at("measures")[0].at("id");
+    const auto bar_id = json_at(json_at(json_at(linked, "outline"), "measures")[0], "id");
     part_query["query"]["excerpt"] = bar_id;
     error(*host, "score_query", part_query, "InvalidArgument");
-    const auto invalid_read = host->read_music({{"document", linked_doc}, {"excerpt", bar_id}});
+    const auto invalid_read = host->read_music(json_obj({{"document", linked_doc}, {"excerpt", bar_id}}));
     const auto invalid_write =
-        host->write_phrase({{"document", linked_doc}, {"excerpt", bar_id}, {"lanes", music::json_array<Json>({phrase_lane})}});
-    EXPECT_EQ(invalid_read.at("error").at("document"), linked_doc);
-    EXPECT_EQ(invalid_write.at("error").at("document"), linked_doc);
-    auto notes = ok(*host, "score_query",
-                    {{"document", linked_doc}, {"mode", "elements"}, {"query", {{"types", music::json_array<Json>({"Note"})}}}});
+        host->write_phrase(json_obj({{"document", linked_doc}, {"excerpt", bar_id}, {"lanes", music::json_array<Json>({phrase_lane})}}));
+    EXPECT_EQ(json_at(json_at(invalid_read, "error"), "document"), linked_doc);
+    EXPECT_EQ(json_at(json_at(invalid_write, "error"), "document"), linked_doc);
+    auto notes =
+        ok(*host, "score_query",
+           json_obj({{"document", linked_doc}, {"mode", "elements"}, {"query", json_obj({{"types", music::json_array<Json>({"Note"})}})}}));
     Json target;
-    for (const auto &note : notes.at("elements").get_array()) {
-        if (note.at("links").size() > 1) {
+    for (const auto &note : json_at(notes, "elements").as_array()) {
+        if (json_at(note, "links").size() > 1) {
             target = note;
             break;
         }
     }
     require(target.is_object(), "fixture has no linked note");
-    const auto note = music::json_string(target.at("id")), copy = music::json_string(target.at("links")[1]);
+    const auto note = music::json_string(json_at(target, "id")), copy = music::json_string(json_at(target, "links")[1]);
     auto initial_note_props = ok(*host, "score_query",
-                                 {{"document", linked_doc},
-                                  {"mode", "properties"},
-                                  {"target", idref(note)},
-                                  {"props", music::json_array<Json>({"color", "pitch"})}});
-    const Json initial_color = initial_note_props.at("properties")[0].at("value");
-    const Json initial_pitch = initial_note_props.at("properties")[1].at("value");
+                                 json_obj({{"document", linked_doc},
+                                           {"mode", "properties"},
+                                           {"target", idref(note)},
+                                           {"props", music::json_array<Json>({"color", "pitch"})}}));
+    const Json initial_color = json_at(json_at(initial_note_props, "properties")[0], "value");
+    const Json initial_pitch = json_at(json_at(initial_note_props, "properties")[1], "value");
     require(initial_pitch != Json(74), "fixture note already at test pitch");
 
-    ok(*host, "checkpoint", {{"document", linked_doc}, {"name", "initial"}});
-    Json color = {{"r", 12}, {"g", 34}, {"b", 56}, {"a", 255}};
+    ok(*host, "checkpoint", json_obj({{"document", linked_doc}, {"name", "initial"}}));
+    Json color = json_obj({{"r", 12}, {"g", 34}, {"b", 56}, {"a", 255}});
     ok(*host, "score_edit",
-       {{"document", linked_doc},
-        {"ops",
-         music::json_array<Json>({Json{{"op", "set_property"}, {"target", idref(note)}, {"property", "color"}, {"value", color}}})}});
+       json_obj({{"document", linked_doc},
+                 {"ops", music::json_array<Json>(
+                             {json_obj({{"op", "set_property"}, {"target", idref(note)}, {"property", "color"}, {"value", color}})})}}));
     ok(*host, "score_edit",
-       {{"document", linked_doc}, {"ops", music::json_array<Json>({Json{{"op", "set_pitch"}, {"note", idref(note)}, {"pitch", 74}}})}});
+       json_obj({{"document", linked_doc},
+                 {"ops", music::json_array<Json>({json_obj({{"op", "set_pitch"}, {"note", idref(note)}, {"pitch", 74}})})}}));
     auto linked_prop =
         ok(*host, "score_query",
-           {{"document", linked_doc}, {"mode", "properties"}, {"target", idref(copy)}, {"props", music::json_array<Json>({"pitch"})}});
-    require(linked_prop.at("properties")[0].at("value") == Json(74), "linked pitch did not propagate");
+           json_obj(
+               {{"document", linked_doc}, {"mode", "properties"}, {"target", idref(copy)}, {"props", music::json_array<Json>({"pitch"})}}));
+    require(json_at(json_at(linked_prop, "properties")[0], "value") == Json(74), "linked pitch did not propagate");
 
-    auto restored = ok(*host, "restore_checkpoint", {{"document", linked_doc}, {"name", "initial"}});
-    require(restored.at("revision") != linked_prop.at("revision"), "restore_checkpoint did not advance revision");
+    auto restored = ok(*host, "restore_checkpoint", json_obj({{"document", linked_doc}, {"name", "initial"}}));
+    require(json_at(restored, "revision") != json_at(linked_prop, "revision"), "restore_checkpoint did not advance revision");
     auto after_restore = ok(*host, "score_query",
-                            {{"document", linked_doc},
-                             {"mode", "properties"},
-                             {"target", idref(note)},
-                             {"props", music::json_array<Json>({"color", "pitch"})}});
-    require(after_restore.at("properties")[0].at("value") == initial_color &&
-                after_restore.at("properties")[1].at("value") == initial_pitch,
+                            json_obj({{"document", linked_doc},
+                                      {"mode", "properties"},
+                                      {"target", idref(note)},
+                                      {"props", music::json_array<Json>({"color", "pitch"})}}));
+    require(json_at(json_at(after_restore, "properties")[0], "value") == initial_color &&
+                json_at(json_at(after_restore, "properties")[1], "value") == initial_pitch,
             "restore_checkpoint did not revert note edits");
     auto copy_after_restore =
         ok(*host, "score_query",
-           {{"document", linked_doc}, {"mode", "properties"}, {"target", idref(copy)}, {"props", music::json_array<Json>({"pitch"})}});
-    require(copy_after_restore.at("properties")[0].at("value") == initial_pitch, "restore_checkpoint did not revert linked copy pitch");
+           json_obj(
+               {{"document", linked_doc}, {"mode", "properties"}, {"target", idref(copy)}, {"props", music::json_array<Json>({"pitch"})}}));
+    require(json_at(json_at(copy_after_restore, "properties")[0], "value") == initial_pitch,
+            "restore_checkpoint did not revert linked copy pitch");
 
     auto export_mscx = [&](const Json &token) {
         base::Vec<base::u8> out;
@@ -2434,150 +2521,165 @@ TEST(HostApi, EndToEndToolContract) {
     const auto mscx_before = export_mscx(linked_doc);
 
     // Preflight failures change nothing and leave the document unpoisoned.
-    Json blue = {{"r", 0}, {"g", 0}, {"b", 255}, {"a", 255}};
-    const auto before_preflight_rev = after_restore.at("revision");
-    auto preflight_fail = error(
-        *host, "score_edit",
-        {{"document", linked_doc},
-         {"ops", music::json_array<Json>({Json{{"op", "set_property"}, {"target", idref(note)}, {"property", "color"}, {"value", blue}},
-                                          Json{{"op", "set_property"},
-                                               {"target", idref(music::json_sv(target.at("measure")))},
+    Json blue = json_obj({{"r", 0}, {"g", 0}, {"b", 255}, {"a", 255}});
+    const auto before_preflight_rev = json_at(after_restore, "revision");
+    auto preflight_fail =
+        error(*host, "score_edit",
+              json_obj({{"document", linked_doc},
+                        {"ops", music::json_array<Json>(
+                                    {json_obj({{"op", "set_property"}, {"target", idref(note)}, {"property", "color"}, {"value", blue}}),
+                                     json_obj({{"op", "set_property"},
+                                               {"target", idref(music::json_sv(json_at(target, "measure")))},
                                                {"property", "pitch"},
-                                               {"value", 72}}})}},
-        "InvalidArgument");
-    require(preflight_fail.at("error").at("op_index") == 1 && !preflight_fail.at("error").contains("poisoned") &&
-                preflight_fail.at("error").at("applied") == 0,
+                                               {"value", 72}})})}}),
+              "InvalidArgument");
+    require(json_at(json_at(preflight_fail, "error"), "op_index") == 1 && !json_at(preflight_fail, "error").contains("poisoned") &&
+                json_at(json_at(preflight_fail, "error"), "applied") == 0,
             "preflight failure reported wrong state");
     auto after_preflight =
         ok(*host, "score_query",
-           {{"document", linked_doc}, {"mode", "properties"}, {"target", idref(note)}, {"props", music::json_array<Json>({"color"})}});
-    require(after_preflight.at("revision") == before_preflight_rev && after_preflight.at("properties")[0].at("value") == initial_color,
+           json_obj(
+               {{"document", linked_doc}, {"mode", "properties"}, {"target", idref(note)}, {"props", music::json_array<Json>({"color"})}}));
+    require(json_at(after_preflight, "revision") == before_preflight_rev &&
+                json_at(json_at(after_preflight, "properties")[0], "value") == initial_color,
             "preflight failure altered document");
 
     // Mid-batch rejection keeps prefix ops applied without poisoning the document.
-    auto mid_fail = error(*host, "score_edit",
-                          {{"document", linked_doc},
-                           {"atomic", false},
-                           {"ops", music::json_array<Json>(
-                                       {Json{{"op", "set_property"}, {"target", idref(note)}, {"property", "color"}, {"value", blue}},
-                                        Json{{"op", "set_pitch"}, {"note", idref(music::json_sv(target.at("measure")))}, {"pitch", 72}}})}},
-                          "InvalidArgument");
-    require(mid_fail.at("error").at("op_index") == 1 && mid_fail.at("error").at("applied") == 1 &&
-                !mid_fail.at("error").contains("poisoned") && mid_fail.at("error").at("created").empty() &&
-                mid_fail.at("error").at("removed").empty() && mid_fail.at("error").at("replaced").empty(),
+    auto mid_fail = error(
+        *host, "score_edit",
+        json_obj(
+            {{"document", linked_doc},
+             {"atomic", false},
+             {"ops", music::json_array<Json>(
+                         {json_obj({{"op", "set_property"}, {"target", idref(note)}, {"property", "color"}, {"value", blue}}),
+                          json_obj({{"op", "set_pitch"}, {"note", idref(music::json_sv(json_at(target, "measure")))}, {"pitch", 72}})})}}),
+        "InvalidArgument");
+    require(json_at(json_at(mid_fail, "error"), "op_index") == 1 && json_at(json_at(mid_fail, "error"), "applied") == 1 &&
+                !json_at(mid_fail, "error").contains("poisoned") && json_at(json_at(mid_fail, "error"), "created").empty() &&
+                json_at(json_at(mid_fail, "error"), "removed").empty() && json_at(json_at(mid_fail, "error"), "replaced").empty(),
             "mid-batch failure did not report op_index, applied count, and unpoisoned prefix diff");
     auto after_mid =
         ok(*host, "score_query",
-           {{"document", linked_doc}, {"mode", "properties"}, {"target", idref(note)}, {"props", music::json_array<Json>({"color"})}});
-    require(after_mid.at("revision") != before_preflight_rev && mid_fail.at("error").at("revision") == after_mid.at("revision") &&
-                after_mid.at("properties")[0].at("value") == blue,
+           json_obj(
+               {{"document", linked_doc}, {"mode", "properties"}, {"target", idref(note)}, {"props", music::json_array<Json>({"color"})}}));
+    require(json_at(after_mid, "revision") != before_preflight_rev &&
+                json_at(json_at(mid_fail, "error"), "revision") == json_at(after_mid, "revision") &&
+                json_at(json_at(after_mid, "properties")[0], "value") == blue,
             "mid-batch failure did not retain completed prefix op");
     require(export_mscx(linked_doc) != mscx_before, "mid-batch edit did not change native export");
     ok(*host, "score_edit",
-       {{"document", linked_doc},
-        {"expected_revision", mid_fail.at("error").at("revision")},
-        {"ops", music::json_array<Json>({Json{{"op", "set_pitch"}, {"note", idref(note)}, {"pitch", 75}}})}});
+       json_obj({{"document", linked_doc},
+                 {"expected_revision", json_at(json_at(mid_fail, "error"), "revision")},
+                 {"ops", music::json_array<Json>({json_obj({{"op", "set_pitch"}, {"note", idref(note)}, {"pitch", 75}})})}}));
     auto after_followup =
         ok(*host, "score_query",
-           {{"document", linked_doc}, {"mode", "properties"}, {"target", idref(note)}, {"props", music::json_array<Json>({"pitch"})}});
-    require(after_followup.at("properties")[0].at("value") == Json(75), "follow-up edit after mid-batch rejection failed");
+           json_obj(
+               {{"document", linked_doc}, {"mode", "properties"}, {"target", idref(note)}, {"props", music::json_array<Json>({"pitch"})}}));
+    require(json_at(json_at(after_followup, "properties")[0], "value") == Json(75), "follow-up edit after mid-batch rejection failed");
 
-    ok(*host, "restore_checkpoint", {{"document", linked_doc}, {"name", "initial"}});
+    ok(*host, "restore_checkpoint", json_obj({{"document", linked_doc}, {"name", "initial"}}));
     require(export_mscx(linked_doc) == mscx_before, "restore_checkpoint did not restore original native export bytes");
 
     // Execution-time rejection after an op creates IDs exposes those IDs on the error for follow-up edits.
-    const auto prefix_doc = ok(*host, "score_create", {{"template_id", "Treble_Clef"}, {"title", "Prefix test"}}).at("document");
-    const auto prefix_m0 =
-        music::json_string(ok(*host, "score_outline", {{"document", prefix_doc}}).at("outline").at("measures")[0].at("id"));
-    auto prefix_rests = ok(*host, "score_query",
-                           {{"document", prefix_doc},
-                            {"mode", "elements"},
-                            {"query", {{"types", music::json_array<Json>({"Rest"})}, {"first_measure", 1}, {"measure_count", 1}}}});
-    require(prefix_rests.at("elements").size() == 1, "expected one initial rest in template measure");
-    const auto prefix_rest = music::json_string(prefix_rests.at("elements")[0].at("id"));
-    auto prefix_fail = error(*host, "score_edit",
-                             {{"document", prefix_doc},
-                              {"expected_revision", "1"},
-                              {"atomic", false},
-                              {"ops", music::json_array<Json>({Json{{"op", "enter_notes"},
-                                                                    {"at", address(prefix_m0, "0", "1")},
-                                                                    {"duration", fraction("1", "4")},
-                                                                    {"pitches", music::json_array<Json>({Json{{"pitch", 60}}})}},
-                                                               Json{{"op", "remove"}, {"target", idref(prefix_rest)}}})}},
-                             "StaleHandle");
-    const auto &prefix_err = prefix_fail.at("error");
-    require(prefix_err.at("op_index") == 1 && prefix_err.at("applied") == 1 && !prefix_err.contains("poisoned") &&
-                prefix_err.at("revision") == "2" && prefix_err.at("created").size() == 4 && prefix_err.at("removed").empty() &&
-                prefix_err.at("replaced") == music::json_array(prefix_rest),
+    const auto prefix_doc =
+        json_at(ok(*host, "score_create", json_obj({{"template_id", "Treble_Clef"}, {"title", "Prefix test"}})), "document");
+    const auto prefix_m0 = music::json_string(
+        json_at(json_at(json_at(ok(*host, "score_outline", json_obj({{"document", prefix_doc}})), "outline"), "measures")[0], "id"));
+    auto prefix_rests =
+        ok(*host, "score_query",
+           json_obj({{"document", prefix_doc},
+                     {"mode", "elements"},
+                     {"query", json_obj({{"types", music::json_array<Json>({"Rest"})}, {"first_measure", 1}, {"measure_count", 1}})}}));
+    require(json_at(prefix_rests, "elements").size() == 1, "expected one initial rest in template measure");
+    const auto prefix_rest = music::json_string(json_at(json_at(prefix_rests, "elements")[0], "id"));
+    auto prefix_fail =
+        error(*host, "score_edit",
+              json_obj({{"document", prefix_doc},
+                        {"expected_revision", "1"},
+                        {"atomic", false},
+                        {"ops", music::json_array<Json>({json_obj({{"op", "enter_notes"},
+                                                                   {"at", address(prefix_m0, "0", "1")},
+                                                                   {"duration", fraction("1", "4")},
+                                                                   {"pitches", music::json_array<Json>({json_obj({{"pitch", 60}})})}}),
+                                                         json_obj({{"op", "remove"}, {"target", idref(prefix_rest)}})})}}),
+              "StaleHandle");
+    const auto &prefix_err = json_at(prefix_fail, "error");
+    require(json_at(prefix_err, "op_index") == 1 && json_at(prefix_err, "applied") == 1 && !prefix_err.contains("poisoned") &&
+                json_at(prefix_err, "revision") == "2" && json_at(prefix_err, "created").size() == 4 &&
+                json_at(prefix_err, "removed").empty() && json_at(prefix_err, "replaced") == music::json_array(prefix_rest),
             "prefix rejection returned unexpected error metadata");
-    auto prefix_notes = ok(*host, "score_query",
-                           {{"document", prefix_doc},
-                            {"mode", "elements"},
-                            {"query", {{"types", music::json_array<Json>({"Note"})}, {"props", music::json_array<Json>({"pitch"})}}}});
-    require(prefix_notes.at("elements").size() == 1, "expected one created note in score");
-    const auto created_note = music::json_string(prefix_notes.at("elements")[0].at("id"));
-    const auto &created_ids = prefix_err.at("created").get_array();
-    require(prefix_notes.at("elements")[0].at("props")[0].at("value") == Json(60) &&
+    auto prefix_notes =
+        ok(*host, "score_query",
+           json_obj({{"document", prefix_doc},
+                     {"mode", "elements"},
+                     {"query", json_obj({{"types", music::json_array<Json>({"Note"})}, {"props", music::json_array<Json>({"pitch"})}})}}));
+    require(json_at(prefix_notes, "elements").size() == 1, "expected one created note in score");
+    const auto created_note = music::json_string(json_at(json_at(prefix_notes, "elements")[0], "id"));
+    const auto &created_ids = json_at(prefix_err, "created").as_array();
+    require(json_at(json_at(json_at(prefix_notes, "elements")[0], "props")[0], "value") == Json(60) &&
                 base::find(created_ids.begin(), created_ids.end(), idref(created_note)) != created_ids.end(),
             "created note ID or pitch missing from score after prefix rejection");
     ok(*host, "score_edit",
-       {{"document", prefix_doc},
-        {"expected_revision", prefix_err.at("revision")},
-        {"ops", music::json_array<Json>({Json{{"op", "set_pitch"}, {"note", idref(created_note)}, {"pitch", 67}}})}});
-    auto pitched_notes = ok(*host, "score_query",
-                            {{"document", prefix_doc},
-                             {"mode", "elements"},
-                             {"query", {{"types", music::json_array<Json>({"Note"})}, {"props", music::json_array<Json>({"pitch"})}}}});
-    require(pitched_notes.at("elements").size() == 1 && pitched_notes.at("elements")[0].at("props")[0].at("value") == Json(67),
+       json_obj({{"document", prefix_doc},
+                 {"expected_revision", json_at(prefix_err, "revision")},
+                 {"ops", music::json_array<Json>({json_obj({{"op", "set_pitch"}, {"note", idref(created_note)}, {"pitch", 67}})})}}));
+    auto pitched_notes =
+        ok(*host, "score_query",
+           json_obj({{"document", prefix_doc},
+                     {"mode", "elements"},
+                     {"query", json_obj({{"types", music::json_array<Json>({"Note"})}, {"props", music::json_array<Json>({"pitch"})}})}}));
+    require(json_at(pitched_notes, "elements").size() == 1 &&
+                json_at(json_at(json_at(pitched_notes, "elements")[0], "props")[0], "value") == Json(67),
             "follow-up edit using prefix-created note ID did not update score");
-    ok(*host, "score_close", {{"document", prefix_doc}});
+    ok(*host, "score_close", json_obj({{"document", prefix_doc}}));
     auto recovered_props = ok(*host, "score_query",
-                              {{"document", linked_doc},
-                               {"mode", "properties"},
-                               {"target", idref(note)},
-                               {"props", music::json_array<Json>({"color", "pitch"})}});
-    require(recovered_props.at("properties")[0].at("value") == initial_color &&
-                recovered_props.at("properties")[1].at("value") == initial_pitch,
+                              json_obj({{"document", linked_doc},
+                                        {"mode", "properties"},
+                                        {"target", idref(note)},
+                                        {"props", music::json_array<Json>({"color", "pitch"})}}));
+    require(json_at(json_at(recovered_props, "properties")[0], "value") == initial_color &&
+                json_at(json_at(recovered_props, "properties")[1], "value") == initial_pitch,
             "restore_checkpoint did not clear mid-batch edit");
     ok(*host, "score_edit",
-       {{"document", linked_doc}, {"ops", music::json_array<Json>({Json{{"op", "set_pitch"}, {"note", idref(note)}, {"pitch", 76}}})}});
+       json_obj({{"document", linked_doc},
+                 {"ops", music::json_array<Json>({json_obj({{"op", "set_pitch"}, {"note", idref(note)}, {"pitch", 76}})})}}));
 
-    error(*host, "restore_checkpoint", {{"document", linked_doc}, {"name", "missing"}}, "NotFound");
-    error(*host, "drop_checkpoint", {{"document", linked_doc}, {"name", "missing"}}, "NotFound");
-    ok(*host, "drop_checkpoint", {{"document", linked_doc}, {"name", "initial"}});
-    error(*host, "restore_checkpoint", {{"document", linked_doc}, {"name", "initial"}}, "NotFound");
+    error(*host, "restore_checkpoint", json_obj({{"document", linked_doc}, {"name", "missing"}}), "NotFound");
+    error(*host, "drop_checkpoint", json_obj({{"document", linked_doc}, {"name", "missing"}}), "NotFound");
+    ok(*host, "drop_checkpoint", json_obj({{"document", linked_doc}, {"name", "initial"}}));
+    error(*host, "restore_checkpoint", json_obj({{"document", linked_doc}, {"name", "initial"}}), "NotFound");
 
     auto bytes = read(input);
-    auto opened_bytes = ok(*host, "score_open", {{"data", b64(bytes)}, {"format", "mscx"}});
-    ok(*host, "score_close", {{"document", opened_bytes.at("document")}});
+    auto opened_bytes = ok(*host, "score_open", json_obj({{"data", b64(bytes)}, {"format", "mscx"}}));
+    ok(*host, "score_close", json_obj({{"document", json_at(opened_bytes, "document")}}));
     const auto pos = bytes.find("version=\"4.70\"");
     require(pos != base::String::npos, "fixture version missing");
     const auto old = bytes.substr(0, pos) + "version=\"4.50\"" + bytes.substr(pos + 14);
-    error(*host, "score_open", {{"data", b64(old)}, {"format", "mscx"}}, "Unsupported");
+    error(*host, "score_open", json_obj({{"data", b64(old)}, {"format", "mscx"}}), "Unsupported");
     const auto old_path = engrave::fs::join(scratch, "old.mscx");
     require_fs(engrave::fs::write_file_string(old_path, old), "write old_path");
-    error(*host, "score_open", {{"path", path_text(old_path)}}, "Unsupported");
-    ok(*host, "score_close", {{"document", linked_doc}});
-    error(*host, "score_outline", {{"document", linked_doc}}, "NotFound");
-    auto by_template_path = ok(*host, "score_create", {{"template_path", info.at("templates")[0].at("path")}});
-    require(by_template_path.at("document") != linked_doc, "closed token was reused");
-    ok(*host, "score_close", {{"document", by_template_path.at("document")}});
+    error(*host, "score_open", json_obj({{"path", path_text(old_path)}}), "Unsupported");
+    ok(*host, "score_close", json_obj({{"document", linked_doc}}));
+    error(*host, "score_outline", json_obj({{"document", linked_doc}}), "NotFound");
+    auto by_template_path = ok(*host, "score_create", json_obj({{"template_path", json_at(json_at(info, "templates")[0], "path")}}));
+    require(json_at(by_template_path, "document") != linked_doc, "closed token was reused");
+    ok(*host, "score_close", json_obj({{"document", json_at(by_template_path, "document")}}));
 
     // Reject a genuinely corrupt score without damaging another open document.
     const auto corrupt_path = engrave::fs::join(scratch, "corrupt.mscx");
     require_fs(engrave::fs::write_file_string(corrupt_path, "not a MuseScore score"), "write corrupt_path");
-    error(*host, "score_open", {{"path", path_text(corrupt_path)}}, "InvalidInput");
-    ok(*host, "score_outline", {{"document", doc}});
+    error(*host, "score_open", json_obj({{"path", path_text(corrupt_path)}}), "InvalidInput");
+    ok(*host, "score_outline", json_obj({{"document", doc}}));
 
     // A public callback failure exercises the host's recovery probe and
     // lifetime guard without access to the engine's private edit hooks.
-    auto recovery = ok(*host, "score_open", {{"path", path_text(input)}});
-    const auto recovery_doc = recovery.at("document");
+    auto recovery = ok(*host, "score_open", json_obj({{"path", path_text(input)}}));
+    const auto recovery_doc = json_at(recovery, "document");
     auto failed = host->with_document(music::json_sv(recovery_doc), {}, [](engrave::Document &) -> music::api::Result<void> {
         throw std::runtime_error("callback failure");
     });
     require(!failed && failed.error().code == "EngineFailure", "callback failure was not reported");
-    ok(*host, "score_query", {{"document", recovery_doc}, {"mode", "audio_tracks"}});
+    ok(*host, "score_query", json_obj({{"document", recovery_doc}, {"mode", "audio_tracks"}}));
     bool reached = false;
     require(bool(host->with_document(music::json_sv(recovery_doc), {},
                                      [&](engrave::Document &) -> music::api::Result<void> {
@@ -2586,46 +2688,49 @@ TEST(HostApi, EndToEndToolContract) {
                                      })) &&
                 reached,
             "healthy document was not recovered after callback failure");
-    const Json style = {{"op", "set_style"},
+    const Json style = json_obj({{"op", "set_style"},
 
-                        {"style", "staffDistance"},
-                        {"value", 9.0}};
-    ok(*host, "score_edit", {{"document", recovery_doc}, {"ops", music::json_array<Json>({style})}});
-    ok(*host, "score_close", {{"document", recovery_doc}});
+                                 {"style", "staffDistance"},
+                                 {"value", 9.0}});
+    ok(*host, "score_edit", json_obj({{"document", recovery_doc}, {"ops", music::json_array<Json>({style})}}));
+    ok(*host, "score_close", json_obj({{"document", recovery_doc}}));
     require_fs(engrave::fs::remove(corrupt_path), "remove corrupt_path");
 
-    const auto revision_before_assets = ok(*host, "score_outline", {{"document", doc}}).at("revision");
+    const auto revision_before_assets = json_at(ok(*host, "score_outline", json_obj({{"document", doc}})), "revision");
     error(*host, "runtime_configure",
-          {{"add_font", path_text(add_font_input)}, {"soundfonts", music::json_array<Json>({path_text(invalid_sf)})}}, "InvalidInput");
+          json_obj({{"add_font", path_text(add_font_input)}, {"soundfonts", music::json_array<Json>({path_text(invalid_sf)})}}),
+          "InvalidInput");
     ASSERT_EQ(host->runtime_options()->fonts.size(), 1u);
-    ok(*host, "runtime_configure", {{"add_font", path_text(add_font_input)}});
+    ok(*host, "runtime_configure", json_obj({{"add_font", path_text(add_font_input)}}));
     auto font_info = ok(*host, "runtime_info", music::make_object<Json>());
-    require(font_info.at("fonts").size() == 2, "runtime font missing");
-    ok(*host, "runtime_configure", {{"add_font", path_text(add_font_input)}});
+    require(json_at(font_info, "fonts").size() == 2, "runtime font missing");
+    ok(*host, "runtime_configure", json_obj({{"add_font", path_text(add_font_input)}}));
     auto duplicate_font = ok(*host, "runtime_info", music::make_object<Json>());
-    require(duplicate_font.at("fonts") == font_info.at("fonts"), "duplicate font was not idempotent");
+    require(json_at(duplicate_font, "fonts") == json_at(font_info, "fonts"), "duplicate font was not idempotent");
     auto font_capture = host->runtime_options();
     require(bool(font_capture), "font capture failed");
     const auto new_font = font_capture->fonts[1];
     const auto new_font_bytes = read(new_font);
     require_fs(engrave::fs::write_file_string(add_font_input, "changed"), "overwrite add_font_input");
     require(read(new_font) == new_font_bytes && initial->fonts.size() == 1, "font snapshot changed");
-    error(*host, "runtime_configure", {{"add_font", path_text(add_font_input)}}, "InvalidInput");
+    error(*host, "runtime_configure", json_obj({{"add_font", path_text(add_font_input)}}), "InvalidInput");
     require(host->runtime_options()->fonts.size() == 2, "failed font change altered the selection");
-    ok(*host, "runtime_configure", {{"soundfonts", music::json_array<Json>({path_text(replacement_sf)})}});
+    ok(*host, "runtime_configure", json_obj({{"soundfonts", music::json_array<Json>({path_text(replacement_sf)})}}));
     auto replacement = host->runtime_options();
     require(bool(replacement), "soundfont capture failed");
     const auto selected_path = replacement->soundfonts[0].copy;
     require(read(selected_path) == read(replacement_sf), "selected SoundFont bytes differ");
-    error(*host, "runtime_configure", {{"soundfonts", music::json_array<Json>({path_text(invalid_sf)})}}, "InvalidInput");
+    error(*host, "runtime_configure", json_obj({{"soundfonts", music::json_array<Json>({path_text(invalid_sf)})}}), "InvalidInput");
     auto retained = host->runtime_options();
     require(retained && retained->soundfonts[0].copy == selected_path, "failed SoundFont change replaced selection");
-    error(*host, "runtime_configure", {{"add_font", path_text(add_font_input)}, {"soundfonts", music::make_array<Json>()}}, "InvalidInput");
+    error(*host, "runtime_configure", json_obj({{"add_font", path_text(add_font_input)}, {"soundfonts", music::make_array<Json>()}}),
+          "InvalidInput");
     ASSERT_EQ(host->runtime_options()->soundfonts[0].copy, selected_path);
     ASSERT_EQ(host->runtime_options()->fonts.size(), 2u);
 
-    const auto export_doc = ok(*host, "score_create", music::make_object<Json>()).at("document");
-    ASSERT_TRUE(host->write_phrase({{"document", export_doc}, {"lanes", music::json_array<Json>({phrase_lane})}}).at("ok").get<bool>());
+    const auto export_doc = json_at(ok(*host, "score_create", music::make_object<Json>()), "document");
+    ASSERT_TRUE(json_as<bool>(
+        json_at(host->write_phrase(json_obj({{"document", export_doc}, {"lanes", music::json_array<Json>({phrase_lane})}})), "ok")));
     base::Vec<base::String> selectors = base::Vec<base::String>::of(
         replacement_sf, engrave::fs::join(engrave::fs::parent_path(replacement_sf), ".", engrave::fs::filename(replacement_sf)),
         selected_path, base::String(engrave::fs::filename(replacement_sf)), base::String(engrave::fs::stem(replacement_sf)));
@@ -2637,10 +2742,11 @@ TEST(HostApi, EndToEndToolContract) {
     for (const auto &selector : selectors) {
         auto target = engrave::fs::join(scratch, "soundfont-selection.wav");
         auto request = music::api::decode_export(
-            {{"document", export_doc},
-             {"format", "wav"},
-             {"path", path_text(target)},
-             {"options", {{"tracks", music::json_array<Json>({Json{{"track", 0}, {"soundfont", path_text(selector)}}})}}}});
+            json_obj({{"document", export_doc},
+                      {"format", "wav"},
+                      {"path", path_text(target)},
+                      {"options",
+                       json_obj({{"tracks", music::json_array<Json>({json_obj({{"track", 0}, {"soundfont", path_text(selector)}})})}})}}));
         ASSERT_TRUE(request) << request.error().message.c_str();
         const auto rendered =
             host->with_document(music::json_sv(export_doc), {}, [&](engrave::Document &document) -> music::api::Result<void> {
@@ -2659,7 +2765,8 @@ TEST(HostApi, EndToEndToolContract) {
     // status even when request_cancel has not yet flipped to true.
     {
         const auto cancel_target = engrave::fs::join(scratch, "gate-cancel.pdf");
-        auto cancel_req = music::api::decode_export({{"document", export_doc}, {"format", "pdf"}, {"path", path_text(cancel_target)}});
+        auto cancel_req =
+            music::api::decode_export(json_obj({{"document", export_doc}, {"format", "pdf"}, {"path", path_text(cancel_target)}}));
         ASSERT_TRUE(cancel_req) << cancel_req.error().message.c_str();
         const auto res = host->with_document(music::json_sv(export_doc), {}, [&](engrave::Document &document) -> music::api::Result<void> {
             music::api::ExportTiming timing("test", cancel_target);
@@ -2674,7 +2781,8 @@ TEST(HostApi, EndToEndToolContract) {
         EXPECT_FALSE(engrave::fs::exists(cancel_target));
 
         const auto deadline_target = engrave::fs::join(scratch, "gate-deadline.pdf");
-        auto deadline_req = music::api::decode_export({{"document", export_doc}, {"format", "pdf"}, {"path", path_text(deadline_target)}});
+        auto deadline_req =
+            music::api::decode_export(json_obj({{"document", export_doc}, {"format", "pdf"}, {"path", path_text(deadline_target)}}));
         ASSERT_TRUE(deadline_req) << deadline_req.error().message.c_str();
         const auto dl_res =
             host->with_document(music::json_sv(export_doc), {}, [&](engrave::Document &document) -> music::api::Result<void> {
@@ -2691,7 +2799,8 @@ TEST(HostApi, EndToEndToolContract) {
     }
     {
         const auto midi_target = engrave::fs::join(scratch, "bounded-export.mid");
-        auto midi_req = music::api::decode_export({{"document", export_doc}, {"format", "midi"}, {"path", path_text(midi_target)}});
+        auto midi_req =
+            music::api::decode_export(json_obj({{"document", export_doc}, {"format", "midi"}, {"path", path_text(midi_target)}}));
         ASSERT_TRUE(midi_req) << midi_req.error().message.c_str();
         const auto midi_res =
             host->with_document(music::json_sv(export_doc), {}, [&](engrave::Document &document) -> music::api::Result<void> {
@@ -2707,7 +2816,7 @@ TEST(HostApi, EndToEndToolContract) {
 
         const auto midi_cancel_target = engrave::fs::join(scratch, "cancelled-export.mid");
         auto midi_cancel_req =
-            music::api::decode_export({{"document", export_doc}, {"format", "midi"}, {"path", path_text(midi_cancel_target)}});
+            music::api::decode_export(json_obj({{"document", export_doc}, {"format", "midi"}, {"path", path_text(midi_cancel_target)}}));
         ASSERT_TRUE(midi_cancel_req) << midi_cancel_req.error().message.c_str();
         const auto cancel_res =
             host->with_document(music::json_sv(export_doc), {}, [&](engrave::Document &document) -> music::api::Result<void> {
@@ -2723,7 +2832,7 @@ TEST(HostApi, EndToEndToolContract) {
 
         const auto midi_limit_target = engrave::fs::join(scratch, "over-limit-export.mid");
         auto midi_limit_req =
-            music::api::decode_export({{"document", export_doc}, {"format", "midi"}, {"path", path_text(midi_limit_target)}});
+            music::api::decode_export(json_obj({{"document", export_doc}, {"format", "midi"}, {"path", path_text(midi_limit_target)}}));
         ASSERT_TRUE(midi_limit_req) << midi_limit_req.error().message.c_str();
         music::api::ExportLimits tiny;
         tiny.output_bytes = 1;
@@ -2739,11 +2848,11 @@ TEST(HostApi, EndToEndToolContract) {
         ASSERT_TRUE(limit_res) << limit_res.error().code.c_str() << ": " << limit_res.error().message.c_str();
         EXPECT_FALSE(engrave::fs::exists(midi_limit_target));
     }
-    ok(*host, "score_close", {{"document", export_doc}});
-    ok(*host, "runtime_configure", {{"soundfonts", music::make_array<Json>()}});
+    ok(*host, "score_close", json_obj({{"document", export_doc}}));
+    ok(*host, "runtime_configure", json_obj({{"soundfonts", music::make_array<Json>()}}));
     require(!engrave::fs::exists(initial_sf) && !engrave::fs::exists(selected_path), "replaced assets survived selection removal");
-    auto still_open = ok(*host, "score_outline", {{"document", doc}});
-    require(still_open.at("revision") == revision_before_assets, "runtime assets changed document revision");
+    auto still_open = ok(*host, "score_outline", json_obj({{"document", doc}}));
+    require(json_at(still_open, "revision") == revision_before_assets, "runtime assets changed document revision");
     // Keep a document open: HostApi's destructor must close it before Engine.
     host.reset();
     require(!engrave::fs::exists(initial_font) && !engrave::fs::exists(initial_sf) && !engrave::fs::exists(new_font) &&

@@ -42,7 +42,6 @@ class StaticNoticeTests(unittest.TestCase):
                 "deps/cairo/COPYING-MPL-1.1",
                 "deps/dyn/LICENSE",
                 "deps/fluidsynth/LICENSE",
-                "deps/glaze/LICENSE",
                 "deps/gtl/LICENSE",
                 "deps/gtl/NOTICE",
                 "deps/harfbuzz/COPYING",

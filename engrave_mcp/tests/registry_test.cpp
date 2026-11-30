@@ -38,10 +38,10 @@ TEST(Registry, SyntheticPublicationBoundary) {
     // Synthetic artifact lists cross the real 16 MiB budget without
     // rendering thousands of pages or relying on host path-length limits.
     constexpr base::usize limit = 16u * 1024u * 1024u;
-    Json payload{
-        {"ok", true}, {"source_revision", "1"}, {"artifacts", music::make_array<Json>()}, {"export_warnings", music::make_array<Json>()}};
+    Json payload = music::json_obj(
+        {{"ok", true}, {"source_revision", "1"}, {"artifacts", music::make_array<Json>()}, {"export_warnings", music::make_array<Json>()}});
     const base::String path = "/" + base::String(3000, '"') + "/page.svg";
-    const Json artifact{{"mime", "image/svg+xml"}, {"path", music::to_std_sv(path)}, {"size", "1"}};
+    const Json artifact = music::json_obj({{"mime", "image/svg+xml"}, {"path", path}, {"size", "1"}});
     auto report = [&](int count) {
         payload["artifacts"] = music::make_array<Json>();
         for (int page = 0; page < count; ++page) music::json_push(payload["artifacts"], artifact);
@@ -61,56 +61,59 @@ TEST(Registry, SyntheticPublicationBoundary) {
     EXPECT_LE(under, limit);
     EXPECT_GT(over, limit);
     const base::String id(transport_request_limit - 256, 'x');
-    Json legacy_response{{"jsonrpc", "2.0"}, {"id", music::to_std_sv(id)}, {"result", music::make_tool_result(payload)}};
+    Json legacy_response = music::json_obj({{"jsonrpc", "2.0"}, {"id", id}, {"result", music::make_tool_result(payload)}});
     EXPECT_LE(music::dump_json(legacy_response).size() + 1, limit);
     Json modern_response = legacy_response;
-    music::add_modern_result_fields(modern_response.at("result"));
+    music::add_modern_result_fields(music::json_at(modern_response, "result"));
     EXPECT_LE(music::dump_json(modern_response).size() + 1, limit);
 
     Json paths = music::make_array<Json>();
-    for (const auto &entry : payload.at("artifacts").get_array()) music::json_push(paths, entry.at("path"));
-    Json fallback_result = music::make_tool_result(
-        Json{{"ok", false},
-             {"error",
-              {{"code", "EngineFailure"}, {"message", "Completed export wrapper failed"}, {"published_artifacts", base::move(paths)}}}});
+    for (const auto &entry : music::json_at(payload, "artifacts").as_array()) music::json_push(paths, music::json_at(entry, "path"));
+    Json fallback_result =
+        music::make_tool_result(music::json_obj({{"ok", false},
+                                                 {"error", music::json_obj({{"code", "EngineFailure"},
+                                                                            {"message", "Completed export wrapper failed"},
+                                                                            {"published_artifacts", base::move(paths)}})}}));
     music::add_modern_result_fields(fallback_result);
-    Json fallback_response{{"jsonrpc", "2.0"}, {"id", music::to_std_sv(id)}, {"result", base::move(fallback_result)}};
+    Json fallback_response = music::json_obj({{"jsonrpc", "2.0"}, {"id", id}, {"result", base::move(fallback_result)}});
     EXPECT_LE(music::dump_json(fallback_response).size() + 1, limit);
 
-    const Json small{{"ok", true},
-                     {"source_revision", "1"},
-                     {"artifacts", music::json_array<Json>({artifact})},
-                     {"export_warnings", music::make_array<Json>()}};
+    const Json small = music::json_obj({{"ok", true},
+                                        {"source_revision", "1"},
+                                        {"artifacts", music::json_array<Json>({artifact})},
+                                        {"export_warnings", music::make_array<Json>()}});
     Json small_result = music::make_tool_result(small);
     music::add_modern_result_fields(small_result);
-    Json small_response{{"jsonrpc", "2.0"}, {"id", music::to_std_sv(id)}, {"result", base::move(small_result)}};
+    Json small_response = music::json_obj({{"jsonrpc", "2.0"}, {"id", id}, {"result", base::move(small_result)}});
     EXPECT_LE(music::dump_json(small_response).size() + 1, music::export_report_bound(small));
 }
 
 TEST(Registry, MusicSummaryAndTypedEvents) {
-    Json bar{{"measure", 1}, {"duration", "3/4"}};
-    const Json payload{{"ok", true}, {"revision", "2"}, {"summary", "Bar 1  s1v1 Eb4:3/4"}, {"measures", music::json_array<Json>({bar})}};
+    Json bar = music::json_obj({{"measure", 1}, {"duration", "3/4"}});
+    const Json payload = music::json_obj(
+        {{"ok", true}, {"revision", "2"}, {"summary", "Bar 1  s1v1 Eb4:3/4"}, {"measures", music::json_array<Json>({bar})}});
     auto result = music::make_tool_result(payload);
-    EXPECT_EQ(result.at("content")[0].at("text"), "Bar 1  s1v1 Eb4:3/4");
-    EXPECT_EQ(result.at("structuredContent").at("measures")[0], bar);
-    EXPECT_FALSE(result.at("structuredContent").contains("summary"));
-    const Json large{{"ok", true}, {"types", music::json_array(base::String(300u * 1024u, 'x'))}};
+    EXPECT_EQ(music::json_at(music::json_at(result, "content")[0], "text"), "Bar 1  s1v1 Eb4:3/4");
+    EXPECT_EQ(music::json_at(music::json_at(result, "structuredContent"), "measures")[0], bar);
+    EXPECT_FALSE(music::json_at(result, "structuredContent").contains("summary"));
+    const Json large = music::json_obj({{"ok", true}, {"types", music::json_array(base::String(300u * 1024u, 'x'))}});
     const auto large_structured = music::make_tool_result(large);
-    EXPECT_LT(music::json_sv(large_structured.at("content")[0].at("text")).size(), 1024u);
-    EXPECT_EQ(large_structured.at("structuredContent"), large);
+    EXPECT_LT(music::json_sv(music::json_at(music::json_at(large_structured, "content")[0], "text")).size(), 1024u);
+    EXPECT_EQ(music::json_at(large_structured, "structuredContent"), large);
 }
 
 TEST(Registry, DslSchemaDescribesItsEntryGrammar) {
     const auto tools = declared_tools();
-    for (const auto &tool : tools.get_array()) {
-        if (tool.at("name") != "score_write_phrase") continue;
-        EXPECT_TRUE(tool.at("annotations").at("destructiveHint").get<bool>());
-        const auto &lane = tool.at("inputSchema").at("properties").at("lanes").at("items");
-        EXPECT_EQ(lane.at("required"), music::json_array<Json>({"measure", "content"}));
-        EXPECT_FALSE(lane.at("properties").contains("events"));
-        const auto &content = lane.at("properties").at("content");
-        EXPECT_EQ(content.at("maxLength"), 65536);
-        const auto description = music::json_sv(content.at("description"));
+    for (const auto &tool : tools.as_array()) {
+        if (music::json_at(tool, "name") != "score_write_phrase") continue;
+        EXPECT_TRUE(music::json_as<bool>(music::json_at(music::json_at(tool, "annotations"), "destructiveHint")));
+        const auto &lane =
+            music::json_at(music::json_at(music::json_at(music::json_at(tool, "inputSchema"), "properties"), "lanes"), "items");
+        EXPECT_EQ(music::json_at(lane, "required"), music::json_array<Json>({"measure", "content"}));
+        EXPECT_FALSE(music::json_at(lane, "properties").contains("events"));
+        const auto &content = music::json_at(music::json_at(lane, "properties"), "content");
+        EXPECT_EQ(music::json_at(content, "maxLength"), 65536);
+        const auto description = music::json_sv(music::json_at(content, "description"));
         for (auto token : {"Eb4", "F#5", "C###4", "d36", "[C4~ E4]", ":h..", ":3/8", "3:2(A4:e G4:e F4:e)", "|", "acciac(D5)", "appog(E5)",
                            "grace4(F5)", "grace16(G5)", "grace32(A5)", "after8(D5)", "after16(E5)", "after32(F5)"}) {
             EXPECT_NE(description.find(token), base::StrView::npos) << token;
@@ -129,12 +132,12 @@ TEST(Registry, InvalidUtf8Replacement) {
     EXPECT_FALSE(music::valid_utf8(invalid));
     EXPECT_TRUE(music::valid_utf8(replaced));
 
-    const music::Json payload{{"ok", true}, {"text", music::to_std_sv(invalid)}};
+    const music::Json payload = music::json_obj({{"ok", true}, {"text", invalid}});
     const auto text = music::dump_json(payload);
     EXPECT_TRUE(music::valid_utf8(text));
-    const auto parsed = music::parse_json<music::Json>(text);
+    const auto parsed = music::parse_json(text);
     ASSERT_TRUE(parsed.has_value());
-    EXPECT_EQ(music::json_string(parsed->at("text")), replaced);
+    EXPECT_EQ(music::json_string(music::json_at(*parsed, "text")), replaced);
     const auto wrapped = music::dump_json(music::make_tool_result(payload));
     EXPECT_TRUE(music::valid_utf8(wrapped));
 
@@ -146,43 +149,38 @@ TEST(Registry, InvalidUtf8Replacement) {
     const base::String inner_bad = base::String("inner_") + "\xF0\x90\x80";
     const base::String inner_fixed = base::String("inner_") + "\xEF\xBF\xBD";
 
-    const music::Json nested_invalid{
-        {music::to_std_sv(bad_key), music::to_std_sv(invalid)},
-        {"nested_array",
-         music::json_array<music::Json>({
-             "caf\xC3\xA9",
-             music::to_std_sv(truncated_val),
-             music::Json{{music::to_std_sv(inner_bad), music::json_array<music::Json>({music::to_std_sv(invalid), 42, true, nullptr})}},
-         })},
-        {"valid_subtree", music::Json{{"clef", "G"}, {"glyph", "\xF0\x9F\x8E\xBC"}}},
-    };
-    const music::Json expected_repaired{
-        {music::to_std_sv(fixed_key), music::to_std_sv(replaced)},
-        {"nested_array",
-         music::json_array<music::Json>({
-             "caf\xC3\xA9",
-             music::to_std_sv(fixed_val),
-             music::Json{{music::to_std_sv(inner_fixed), music::json_array<music::Json>({music::to_std_sv(replaced), 42, true, nullptr})}},
-         })},
-        {"valid_subtree", music::Json{{"clef", "G"}, {"glyph", "\xF0\x9F\x8E\xBC"}}},
-    };
+    const music::Json nested_invalid =
+        music::json_obj({{bad_key, invalid},
+                         {"nested_array", music::json_array<music::Json>({
+                                              "caf\xC3\xA9",
+                                              truncated_val,
+                                              music::json_obj({{inner_bad, music::json_array<music::Json>({invalid, 42, true, nullptr})}}),
+                                          })},
+                         {"valid_subtree", music::json_obj({{"clef", "G"}, {"glyph", "\xF0\x9F\x8E\xBC"}})}});
+    const music::Json expected_repaired = music::json_obj(
+        {{fixed_key, replaced},
+         {"nested_array", music::json_array<music::Json>({
+                              "caf\xC3\xA9",
+                              fixed_val,
+                              music::json_obj({{inner_fixed, music::json_array<music::Json>({replaced, 42, true, nullptr})}}),
+                          })},
+         {"valid_subtree", music::json_obj({{"clef", "G"}, {"glyph", "\xF0\x9F\x8E\xBC"}})}});
     for (int indent : {-1, 2}) {
         const auto repaired_dump = music::dump_json(nested_invalid, indent);
         EXPECT_TRUE(music::valid_utf8(repaired_dump));
         EXPECT_EQ(repaired_dump, music::dump_json(expected_repaired, indent));
-        const auto reparsed = music::parse_json<music::Json>(repaired_dump);
+        const auto reparsed = music::parse_json(repaired_dump);
         ASSERT_TRUE(reparsed.has_value());
         EXPECT_EQ(*reparsed, expected_repaired);
     }
 
-    const music::Json valid_tree{
-        {"title", "caf\xC3\xA9 \xF0\x9F\x8E\xBC"},
-        {"items", music::json_array<music::Json>({1, false, nullptr, music::Json{{"key_\xC3\xBC", "val"}}})},
-    };
+    const music::Json valid_tree =
+        music::json_obj({{"title", "caf\xC3\xA9 \xF0\x9F\x8E\xBC"},
+                         {"items", music::json_array<music::Json>({1, false, nullptr, music::json_obj({{"key_\xC3\xBC", "val"}})})}});
     for (int indent : {-1, 0, 2}) {
         const auto dumped = music::dump_json(valid_tree, indent);
         EXPECT_TRUE(music::valid_utf8(dumped));
-        const auto reparsed = music::parse_json<music::Json>(dumped);
+        const auto reparsed = music::parse_json(dumped);
         ASSERT_TRUE(reparsed.has_value());
         EXPECT_EQ(*reparsed, valid_tree);
     }
@@ -702,15 +700,18 @@ TEST(Vocabulary, HashContainersTransparentStringLookup) {
     EXPECT_FALSE(sset.contains(std::string_view("seg-2")));
 }
 
-TEST(Vocabulary, SortedJsonBTreeMap) {
-    static_assert(base::is_nothrow_move_constructible_v<music::SortedJsonMap<music::Json>>);
-    static_assert(base::is_nothrow_move_assignable_v<music::SortedJsonMap<music::Json>>);
+TEST(Vocabulary, SortedJsonObject) {
+    static_assert(sizeof(music::Json) == 32);
+    static_assert(base::is_nothrow_move_constructible_v<music::Json>);
+    static_assert(base::is_nothrow_move_assignable_v<music::Json>);
+    static_assert(base::is_nothrow_move_constructible_v<base::JsonObject>);
+    static_assert(base::is_nothrow_move_assignable_v<base::JsonObject>);
 
     music::Json empty = music::make_object<music::Json>();
     EXPECT_TRUE(empty.empty());
     EXPECT_EQ(empty.size(), 0u);
-    EXPECT_EQ(empty.get_object().begin(), empty.get_object().end());
-    EXPECT_EQ(empty.get_object().find(std::string_view("missing")), empty.get_object().end());
+    EXPECT_EQ(empty.as_object().begin(), empty.as_object().end());
+    EXPECT_EQ(empty.as_object().find(std::string_view("missing")), empty.as_object().end());
     EXPECT_EQ(music::dump_json(empty), "{}");
 
     music::Json obj = music::make_object<music::Json>();
@@ -731,7 +732,7 @@ TEST(Vocabulary, SortedJsonBTreeMap) {
     EXPECT_EQ(music::dump_json(obj), R"({"alpha":1,"zeta":3})");
     EXPECT_EQ(music::dump_json(copy), R"({"alpha":1,"beta":4,"zeta":3})");
 
-    const auto parsed = music::parse_json<music::Json>(R"({"b":2,"a":1,"nested":{"y":true,"x":null}})");
+    const auto parsed = music::parse_json(R"({"b":2,"a":1,"nested":{"y":true,"x":null}})");
     ASSERT_TRUE(parsed.has_value());
     EXPECT_EQ(music::dump_json(*parsed), R"({"a":1,"b":2,"nested":{"x":null,"y":true}})");
 
@@ -744,7 +745,7 @@ TEST(Vocabulary, SortedJsonBTreeMap) {
     copied_nested = copied_nested["nested"];
     EXPECT_EQ(music::dump_json(copied_nested), R"({"x":null,"y":true})");
 
-    music::Json empty_child_owner{{"child", music::make_object<music::Json>()}, {"keep", 1}};
+    music::Json empty_child_owner = music::json_obj({{"child", music::make_object<music::Json>()}, {"keep", 1}});
     empty_child_owner = empty_child_owner["child"];
     EXPECT_EQ(music::dump_json(empty_child_owner), "{}");
 }
