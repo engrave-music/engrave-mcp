@@ -668,7 +668,7 @@ const char *default_op_field_doc(OpFieldKind kind) {
         case OpFieldKind::NAMED_PROPS: return "array of {name, value}";
     }
     assert(false);
-    std::unreachable();
+    base::unreachable();
 }
 
 Json operation_catalogue(base::StrView requested) {

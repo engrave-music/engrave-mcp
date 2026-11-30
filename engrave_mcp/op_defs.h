@@ -1,6 +1,5 @@
 #pragma once
 
-#include <cstddef>
 #include <tuple>
 #include <variant>
 
@@ -8,6 +7,7 @@
 #include <base/span.h>
 #include <base/str_view.h>
 #include <base/traits.h>
+#include <base/utility.h>
 #include <engrave/edit.h>
 
 #include "json.h"
@@ -389,42 +389,42 @@ using WireOpOrder = std::tuple<engrave::SetProperty, engrave::ResetProperty, eng
 
 namespace detail {
 
-template <class Tuple, std::size_t... I>
-consteval auto extract_field_specs(const Tuple &bindings, std::index_sequence<I...>) {
+template <class Tuple, base::usize... I>
+consteval auto extract_field_specs(const Tuple &bindings, base::IndexSeq<I...>) {
     return base::Array<OpFieldSpec, sizeof...(I)>{std::get<I>(bindings).spec...};
 }
 
 template <class OpT>
 inline constexpr auto op_fields_storage =
-    extract_field_specs(OpTraits<OpT>::bindings, std::make_index_sequence<std::tuple_size_v<decltype(OpTraits<OpT>::bindings)>>{});
+    extract_field_specs(OpTraits<OpT>::bindings, base::MakeIndexSeq<std::tuple_size_v<decltype(OpTraits<OpT>::bindings)>>{});
 
 template <class... Ops>
 consteval auto build_wire_op_specs(std::tuple<Ops...> *) {
     return base::Array<OpSpec, sizeof...(Ops)>{OpSpec{OpTraits<Ops>::name, op_fields_storage<Ops>, &OpTraits<Ops>::example}...};
 }
 
-template <class T, class Tuple, std::size_t... I>
-consteval std::size_t tuple_count(std::index_sequence<I...>) {
+template <class T, class Tuple, base::usize... I>
+consteval base::usize tuple_count(base::IndexSeq<I...>) {
     return ((base::is_same_v<T, std::tuple_element_t<I, Tuple>> ? 1u : 0u) + ...);
 }
 
-template <std::size_t... I>
-consteval bool verify_op_bijection(std::index_sequence<I...>) {
-    constexpr auto wire_indices = std::make_index_sequence<std::tuple_size_v<WireOpOrder>>{};
+template <base::usize... I>
+consteval bool verify_op_bijection(base::IndexSeq<I...>) {
+    constexpr auto wire_indices = base::MakeIndexSeq<std::tuple_size_v<WireOpOrder>>{};
     if (std::tuple_size_v<WireOpOrder> != std::variant_size_v<engrave::Op>) return false;
     const bool all_present_once = ((tuple_count<std::variant_alternative_t<I, engrave::Op>, WireOpOrder>(wire_indices) == 1) && ...);
     if (!all_present_once) return false;
     constexpr auto specs = build_wire_op_specs(static_cast<WireOpOrder *>(nullptr));
-    for (std::size_t i = 0; i < specs.size(); ++i) {
+    for (base::usize i = 0; i < specs.size(); ++i) {
         if (specs[i].name.empty()) return false;
-        for (std::size_t j = i + 1; j < specs.size(); ++j) {
+        for (base::usize j = i + 1; j < specs.size(); ++j) {
             if (specs[i].name == specs[j].name) return false;
         }
     }
     return true;
 }
 
-static_assert(verify_op_bijection(std::make_index_sequence<std::variant_size_v<engrave::Op>>{}));
+static_assert(verify_op_bijection(base::MakeIndexSeq<std::variant_size_v<engrave::Op>>{}));
 
 } // namespace detail
 
@@ -432,8 +432,8 @@ inline constexpr auto wire_op_specs = detail::build_wire_op_specs(static_cast<Wi
 
 constexpr base::Span<const OpSpec> op_specs() noexcept { return wire_op_specs; }
 
-consteval std::size_t max_op_fields() noexcept {
-    std::size_t max_count = 0;
+consteval base::usize max_op_fields() noexcept {
+    base::usize max_count = 0;
     for (const auto &spec : wire_op_specs) {
         if (spec.fields.size() > max_count) max_count = spec.fields.size();
     }

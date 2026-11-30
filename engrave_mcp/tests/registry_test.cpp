@@ -1,15 +1,17 @@
 #include "registry.h"
 
-#include <array>
-#include <cstdint>
 #include <functional>
-#include <memory>
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <type_traits>
-#include <utility>
 
+#include <base/array.h>
+#include <base/box.h>
+#include <base/fmt.h>
+#include <base/str_view.h>
+#include <base/string.h>
+#include <base/traits.h>
+#include <base/utility.h>
 #include <engrave/fn.h>
 #include <gtest/gtest.h>
 
@@ -22,24 +24,24 @@
 namespace {
 using namespace music::api;
 
-template <std::size_t I>
+template <base::usize I>
 Json mock_handler(void *, const Json &) {
     return I;
 }
 
-template <std::size_t... I>
-constexpr HandlerTable handlers(std::index_sequence<I...>) {
+template <base::usize... I>
+constexpr HandlerTable handlers(base::IndexSeq<I...>) {
     return {&mock_handler<I>...};
 }
 
 TEST(Registry, SyntheticPublicationBoundary) {
     // Synthetic artifact lists cross the real 16 MiB budget without
     // rendering thousands of pages or relying on host path-length limits.
-    constexpr std::size_t limit = 16u * 1024u * 1024u;
+    constexpr base::usize limit = 16u * 1024u * 1024u;
     Json payload{
         {"ok", true}, {"source_revision", "1"}, {"artifacts", music::make_array<Json>()}, {"export_warnings", music::make_array<Json>()}};
-    const std::string path = "/" + std::string(3000, '"') + "/page.svg";
-    const Json artifact{{"mime", "image/svg+xml"}, {"path", path}, {"size", "1"}};
+    const base::String path = "/" + base::String(3000, '"') + "/page.svg";
+    const Json artifact{{"mime", "image/svg+xml"}, {"path", music::to_std_sv(path)}, {"size", "1"}};
     auto report = [&](int count) {
         payload["artifacts"] = music::make_array<Json>();
         for (int page = 0; page < count; ++page) music::json_push(payload["artifacts"], artifact);
@@ -58,8 +60,8 @@ TEST(Registry, SyntheticPublicationBoundary) {
     const auto over = report(high), under = report(low);
     EXPECT_LE(under, limit);
     EXPECT_GT(over, limit);
-    const std::string id(transport_request_limit - 256, 'x');
-    Json legacy_response{{"jsonrpc", "2.0"}, {"id", id}, {"result", music::make_tool_result(payload)}};
+    const base::String id(transport_request_limit - 256, 'x');
+    Json legacy_response{{"jsonrpc", "2.0"}, {"id", music::to_std_sv(id)}, {"result", music::make_tool_result(payload)}};
     EXPECT_LE(music::dump_json(legacy_response).size() + 1, limit);
     Json modern_response = legacy_response;
     music::add_modern_result_fields(modern_response.at("result"));
@@ -67,11 +69,12 @@ TEST(Registry, SyntheticPublicationBoundary) {
 
     Json paths = music::make_array<Json>();
     for (const auto &entry : payload.at("artifacts").get_array()) music::json_push(paths, entry.at("path"));
-    Json fallback_result = music::make_tool_result(Json{
-        {"ok", false},
-        {"error", {{"code", "EngineFailure"}, {"message", "Completed export wrapper failed"}, {"published_artifacts", std::move(paths)}}}});
+    Json fallback_result = music::make_tool_result(
+        Json{{"ok", false},
+             {"error",
+              {{"code", "EngineFailure"}, {"message", "Completed export wrapper failed"}, {"published_artifacts", base::move(paths)}}}});
     music::add_modern_result_fields(fallback_result);
-    Json fallback_response{{"jsonrpc", "2.0"}, {"id", id}, {"result", std::move(fallback_result)}};
+    Json fallback_response{{"jsonrpc", "2.0"}, {"id", music::to_std_sv(id)}, {"result", base::move(fallback_result)}};
     EXPECT_LE(music::dump_json(fallback_response).size() + 1, limit);
 
     const Json small{{"ok", true},
@@ -80,7 +83,7 @@ TEST(Registry, SyntheticPublicationBoundary) {
                      {"export_warnings", music::make_array<Json>()}};
     Json small_result = music::make_tool_result(small);
     music::add_modern_result_fields(small_result);
-    Json small_response{{"jsonrpc", "2.0"}, {"id", id}, {"result", std::move(small_result)}};
+    Json small_response{{"jsonrpc", "2.0"}, {"id", music::to_std_sv(id)}, {"result", base::move(small_result)}};
     EXPECT_LE(music::dump_json(small_response).size() + 1, music::export_report_bound(small));
 }
 
@@ -91,9 +94,9 @@ TEST(Registry, MusicSummaryAndTypedEvents) {
     EXPECT_EQ(result.at("content")[0].at("text"), "Bar 1  s1v1 Eb4:3/4");
     EXPECT_EQ(result.at("structuredContent").at("measures")[0], bar);
     EXPECT_FALSE(result.at("structuredContent").contains("summary"));
-    const Json large{{"ok", true}, {"types", music::json_array<Json>({std::string(300u * 1024u, 'x')})}};
+    const Json large{{"ok", true}, {"types", music::json_array(base::String(300u * 1024u, 'x'))}};
     const auto large_structured = music::make_tool_result(large);
-    EXPECT_LT(large_structured.at("content")[0].at("text").get<std::string>().size(), 1024u);
+    EXPECT_LT(music::json_sv(large_structured.at("content")[0].at("text")).size(), 1024u);
     EXPECT_EQ(large_structured.at("structuredContent"), large);
 }
 
@@ -107,10 +110,10 @@ TEST(Registry, DslSchemaDescribesItsEntryGrammar) {
         EXPECT_FALSE(lane.at("properties").contains("events"));
         const auto &content = lane.at("properties").at("content");
         EXPECT_EQ(content.at("maxLength"), 65536);
-        const auto &description = content.at("description").get<std::string>();
+        const auto description = music::json_sv(content.at("description"));
         for (auto token : {"Eb4", "F#5", "C###4", "d36", "[C4~ E4]", ":h..", ":3/8", "3:2(A4:e G4:e F4:e)", "|", "acciac(D5)", "appog(E5)",
                            "grace4(F5)", "grace16(G5)", "grace32(A5)", "after8(D5)", "after16(E5)", "after32(F5)"}) {
-            EXPECT_NE(description.find(token), std::string::npos) << token;
+            EXPECT_NE(description.find(token), base::StrView::npos) << token;
         }
         return;
     }
@@ -127,12 +130,12 @@ TEST(Registry, InvalidUtf8Replacement) {
     EXPECT_TRUE(music::valid_utf8(replaced));
 
     const music::Json payload{{"ok", true}, {"text", music::to_std_sv(invalid)}};
-    const std::string text = music::dump_json(payload);
+    const auto text = music::dump_json(payload);
     EXPECT_TRUE(music::valid_utf8(text));
     const auto parsed = music::parse_json<music::Json>(text);
     ASSERT_TRUE(parsed.has_value());
     EXPECT_EQ(music::json_string(parsed->at("text")), replaced);
-    const std::string wrapped = music::dump_json(music::make_tool_result(payload));
+    const auto wrapped = music::dump_json(music::make_tool_result(payload));
     EXPECT_TRUE(music::valid_utf8(wrapped));
 
     const base::String bad_key = base::String("k") + "\x80" + "y";
@@ -140,29 +143,31 @@ TEST(Registry, InvalidUtf8Replacement) {
     EXPECT_EQ(fixed_key, base::String("k") + "\xEF\xBF\xBD" + "y");
     const base::String truncated_val = "x\xE2\x82";
     const base::String fixed_val = music::replace_invalid_utf8(truncated_val);
+    const base::String inner_bad = base::String("inner_") + "\xF0\x90\x80";
+    const base::String inner_fixed = base::String("inner_") + "\xEF\xBF\xBD";
 
     const music::Json nested_invalid{
         {music::to_std_sv(bad_key), music::to_std_sv(invalid)},
-        {"nested_array", music::json_array<music::Json>({
-                             "caf\xC3\xA9",
-                             music::to_std_sv(truncated_val),
-                             music::Json{{std::string("inner_") + "\xF0\x90\x80",
-                                          music::json_array<music::Json>({music::to_std_sv(invalid), 42, true, nullptr})}},
-                         })},
+        {"nested_array",
+         music::json_array<music::Json>({
+             "caf\xC3\xA9",
+             music::to_std_sv(truncated_val),
+             music::Json{{music::to_std_sv(inner_bad), music::json_array<music::Json>({music::to_std_sv(invalid), 42, true, nullptr})}},
+         })},
         {"valid_subtree", music::Json{{"clef", "G"}, {"glyph", "\xF0\x9F\x8E\xBC"}}},
     };
     const music::Json expected_repaired{
         {music::to_std_sv(fixed_key), music::to_std_sv(replaced)},
-        {"nested_array", music::json_array<music::Json>({
-                             "caf\xC3\xA9",
-                             music::to_std_sv(fixed_val),
-                             music::Json{{std::string("inner_") + "\xEF\xBF\xBD",
-                                          music::json_array<music::Json>({music::to_std_sv(replaced), 42, true, nullptr})}},
-                         })},
+        {"nested_array",
+         music::json_array<music::Json>({
+             "caf\xC3\xA9",
+             music::to_std_sv(fixed_val),
+             music::Json{{music::to_std_sv(inner_fixed), music::json_array<music::Json>({music::to_std_sv(replaced), 42, true, nullptr})}},
+         })},
         {"valid_subtree", music::Json{{"clef", "G"}, {"glyph", "\xF0\x9F\x8E\xBC"}}},
     };
     for (int indent : {-1, 2}) {
-        const std::string repaired_dump = music::dump_json(nested_invalid, indent);
+        const auto repaired_dump = music::dump_json(nested_invalid, indent);
         EXPECT_TRUE(music::valid_utf8(repaired_dump));
         EXPECT_EQ(repaired_dump, music::dump_json(expected_repaired, indent));
         const auto reparsed = music::parse_json<music::Json>(repaired_dump);
@@ -175,7 +180,7 @@ TEST(Registry, InvalidUtf8Replacement) {
         {"items", music::json_array<music::Json>({1, false, nullptr, music::Json{{"key_\xC3\xBC", "val"}}})},
     };
     for (int indent : {-1, 0, 2}) {
-        const std::string dumped = music::dump_json(valid_tree, indent);
+        const auto dumped = music::dump_json(valid_tree, indent);
         EXPECT_TRUE(music::valid_utf8(dumped));
         const auto reparsed = music::parse_json<music::Json>(dumped);
         ASSERT_TRUE(reparsed.has_value());
@@ -185,9 +190,9 @@ TEST(Registry, InvalidUtf8Replacement) {
 
 TEST(Registry, Handlers) {
     EXPECT_NO_THROW(validate_registry());
-    auto bound = handlers(std::make_index_sequence<static_cast<std::size_t>(HandlerId::COUNT)>{});
+    auto bound = handlers(base::MakeIndexSeq<static_cast<base::usize>(HandlerId::COUNT)>{});
     EXPECT_NO_THROW(validate_handlers(bound));
-    for (std::size_t i = 0; i < bound.size(); ++i) {
+    for (base::usize i = 0; i < bound.size(); ++i) {
         auto missing = bound;
         missing[i] = nullptr;
         EXPECT_THROW(validate_handlers(missing), std::logic_error);
@@ -207,14 +212,14 @@ int add_two(int x) noexcept { return x + 2; }
 
 TEST(Vocabulary, FnRefAndUniqueFn) {
     static_assert(sizeof(music::FnRef<int(int)>) == 2 * sizeof(void *));
-    static_assert(std::is_trivially_copyable_v<music::FnRef<int(int)>>);
-    static_assert(!std::is_assignable_v<music::FnRef<int(int)> &, decltype(&add_two)>);
-    static_assert(!std::is_constructible_v<music::FnRef<const int &(int)>, decltype(&add_two)>);
-    static_assert(std::is_constructible_v<music::FnRef<int(int)>, music::FnRef<int(int) const noexcept>>);
-    static_assert(!std::is_constructible_v<music::FnRef<int(int) const>, music::FnRef<int(int)>>);
-    static_assert(!std::is_constructible_v<music::UniqueFn<int(int)>, music::FnRef<int(int)>>);
-    static_assert(!std::is_constructible_v<music::UniqueFn<int(int) const>, music::FnRef<int(int)>>);
-    static_assert(!std::is_assignable_v<music::UniqueFn<int(int)> &, music::FnRef<int(int)>>);
+    static_assert(base::is_trivially_copyable_v<music::FnRef<int(int)>>);
+    static_assert(!base::is_assignable_v<music::FnRef<int(int)> &, decltype(&add_two)>);
+    static_assert(!base::is_constructible_v<music::FnRef<const int &(int)>, decltype(&add_two)>);
+    static_assert(base::is_constructible_v<music::FnRef<int(int)>, music::FnRef<int(int) const noexcept>>);
+    static_assert(!base::is_constructible_v<music::FnRef<int(int) const>, music::FnRef<int(int)>>);
+    static_assert(!base::is_constructible_v<music::UniqueFn<int(int)>, music::FnRef<int(int)>>);
+    static_assert(!base::is_constructible_v<music::UniqueFn<int(int) const>, music::FnRef<int(int)>>);
+    static_assert(!base::is_assignable_v<music::UniqueFn<int(int)> &, music::FnRef<int(int)>>);
 
     music::FnRef<int(int)> empty_ref;
     EXPECT_FALSE(static_cast<bool>(empty_ref));
@@ -246,7 +251,7 @@ TEST(Vocabulary, FnRefAndUniqueFn) {
     const music::UniqueFn<int(NonMovableArg) const noexcept> read_arg = [](NonMovableArg &&arg) noexcept { return arg.value; };
     EXPECT_EQ(read_arg(NonMovableArg{29}), 29);
 
-    music::UniqueFn<int(int)> owned = [bias = std::make_unique<int>(10)](int x) mutable {
+    music::UniqueFn<int(int)> owned = [bias = base::make_box<int>(10)](int x) mutable {
         *bias += x;
         return *bias;
     };
@@ -302,7 +307,7 @@ TEST(Vocabulary, FnRefAndUniqueFn) {
 
     // Non-empty wrapper conversion and const/noexcept qualification dispatch and rejection.
     music::UniqueFn<int(int) const> strict_unique = [](int x) { return x * 5; };
-    music::UniqueFn<int(int)> widened_unique = std::move(strict_unique);
+    music::UniqueFn<int(int)> widened_unique = base::move(strict_unique);
     EXPECT_FALSE(static_cast<bool>(strict_unique));
     ASSERT_TRUE(static_cast<bool>(widened_unique));
     EXPECT_EQ(widened_unique(4), 20);
@@ -320,8 +325,8 @@ TEST(Vocabulary, FnRefAndUniqueFn) {
 
     auto mutable_only = [n = 0]() mutable { return ++n; };
     auto throwing_fn = []() { return 1; };
-    static_assert(!std::is_constructible_v<music::UniqueFn<int() const>, decltype(mutable_only)>);
-    static_assert(!std::is_constructible_v<music::UniqueFn<int() noexcept>, decltype(throwing_fn)>);
+    static_assert(!base::is_constructible_v<music::UniqueFn<int() const>, decltype(mutable_only)>);
+    static_assert(!base::is_constructible_v<music::UniqueFn<int() noexcept>, decltype(throwing_fn)>);
 
     int acc = 5;
     auto bump = [&acc](int delta) {
@@ -333,8 +338,8 @@ TEST(Vocabulary, FnRefAndUniqueFn) {
     EXPECT_EQ(acc, 9);
 
     static_assert(sizeof(engrave::FnRef<bool()>) == 2 * sizeof(void *));
-    static_assert(std::is_trivially_copyable_v<engrave::FnRef<bool()>>);
-    static_assert(!std::is_assignable_v<engrave::FnRef<bool()> &, decltype(bump)>);
+    static_assert(base::is_trivially_copyable_v<engrave::FnRef<bool()>>);
+    static_assert(!base::is_assignable_v<engrave::FnRef<bool()> &, decltype(bump)>);
     engrave::FnRef<int(int)> public_ref(bump);
     ASSERT_TRUE(static_cast<bool>(public_ref));
     EXPECT_EQ(public_ref(2), 11);
@@ -362,9 +367,9 @@ TEST(Vocabulary, FnRefAndUniqueFn) {
         int bump(int x) const { return value + x; }
     };
 
-    static_assert(!std::is_constructible_v<music::FnRef<int(const MemberProbe &, int)>, decltype(&MemberProbe::bump)>);
-    static_assert(!std::is_constructible_v<engrave::FnRef<int(const MemberProbe &)>, decltype(&MemberProbe::value)>);
-    static_assert(std::is_constructible_v<music::FnRef<int(const MemberProbe &, int)>, music::NontypeT<&MemberProbe::bump>>);
+    static_assert(!base::is_constructible_v<music::FnRef<int(const MemberProbe &, int)>, decltype(&MemberProbe::bump)>);
+    static_assert(!base::is_constructible_v<engrave::FnRef<int(const MemberProbe &)>, decltype(&MemberProbe::value)>);
+    static_assert(base::is_constructible_v<music::FnRef<int(const MemberProbe &, int)>, music::NontypeT<&MemberProbe::bump>>);
 
     const music::Json empty_json = "";
     const char *null_cstr = nullptr;
@@ -375,23 +380,23 @@ TEST(Vocabulary, FnRefAndUniqueFn) {
 }
 
 TEST(Vocabulary, UniqueFnStorage) {
-    using AddressFn = music::UniqueFn<std::uintptr_t() const noexcept>;
+    using AddressFn = music::UniqueFn<base::uptr() const noexcept>;
     static_assert(sizeof(AddressFn) == 4 * sizeof(void *));
     static_assert(alignof(AddressFn) == alignof(void *));
-    static_assert(std::is_nothrow_move_constructible_v<AddressFn>);
-    static_assert(std::is_nothrow_move_assignable_v<AddressFn>);
+    static_assert(base::is_nothrow_move_constructible_v<AddressFn>);
+    static_assert(base::is_nothrow_move_assignable_v<AddressFn>);
 
-    AddressFn small = [value = 17]() noexcept { return reinterpret_cast<std::uintptr_t>(&value); };
+    AddressFn small = [value = 17]() noexcept { return reinterpret_cast<base::uptr>(&value); };
     const auto small_address = small();
-    AddressFn moved_small = std::move(small);
+    AddressFn moved_small = base::move(small);
     EXPECT_FALSE(small);
     EXPECT_NE(moved_small(), small_address);
 
-    music::UniqueFn<int()> move_only = [value = std::make_unique<int>(19)] { return *value; };
-    auto moved_only = std::move(move_only);
+    music::UniqueFn<int()> move_only = [value = base::make_box<int>(19)] { return *value; };
+    auto moved_only = base::move(move_only);
     EXPECT_FALSE(move_only);
     auto &same = moved_only;
-    moved_only = std::move(same);
+    moved_only = base::move(same);
     ASSERT_TRUE(moved_only);
     EXPECT_EQ(moved_only(), 19);
 
@@ -402,11 +407,11 @@ TEST(Vocabulary, UniqueFnStorage) {
     };
 
     struct LargeTarget {
-        std::array<int, 32> values;
-        std::unique_ptr<Lifetime> lifetime;
+        base::Array<int, 32> values;
+        base::Box<Lifetime> lifetime;
 
-        int operator()(std::uintptr_t &address) const {
-            address = reinterpret_cast<std::uintptr_t>(this);
+        int operator()(base::uptr &address) const {
+            address = reinterpret_cast<base::uptr>(this);
             return values.front();
         }
     };
@@ -415,12 +420,12 @@ TEST(Vocabulary, UniqueFnStorage) {
 
     int destructions = 0;
     {
-        music::UniqueFn<int(std::uintptr_t &) const> large = LargeTarget{{23}, std::make_unique<Lifetime>(destructions)};
-        std::uintptr_t address = 0;
+        music::UniqueFn<int(base::uptr &) const> large = LargeTarget{{23}, base::make_box<Lifetime>(destructions)};
+        base::uptr address = 0;
         EXPECT_EQ(large(address), 23);
-        auto moved_large = std::move(large);
+        auto moved_large = base::move(large);
         EXPECT_FALSE(large);
-        std::uintptr_t moved_address = 0;
+        base::uptr moved_address = 0;
         EXPECT_EQ(moved_large(moved_address), 23);
         EXPECT_EQ(moved_address, address);
         EXPECT_EQ(destructions, 0);
@@ -429,36 +434,36 @@ TEST(Vocabulary, UniqueFnStorage) {
 
     // Over-aligned target with sizeof <= SBO size still falls back to aligned global heap allocation.
     struct alignas(16) SmallAlignedTarget {
-        std::uint64_t a = 1;
-        std::uint64_t b = 2;
+        base::u64 a = 1;
+        base::u64 b = 2;
 
-        std::uintptr_t operator()() const noexcept { return reinterpret_cast<std::uintptr_t>(this); }
+        base::uptr operator()() const noexcept { return reinterpret_cast<base::uptr>(this); }
     };
 
     static_assert(sizeof(SmallAlignedTarget) <= 3 * sizeof(void *));
     AddressFn small_aligned = SmallAlignedTarget{};
     const auto small_aligned_addr = small_aligned();
     EXPECT_EQ(small_aligned_addr % 16, 0u);
-    AddressFn moved_small_aligned = std::move(small_aligned);
+    AddressFn moved_small_aligned = base::move(small_aligned);
     EXPECT_FALSE(small_aligned);
     EXPECT_EQ(moved_small_aligned(), small_aligned_addr);
 
     struct alignas(64) AlignedTarget {
-        std::uintptr_t operator()() const noexcept { return reinterpret_cast<std::uintptr_t>(this); }
+        base::uptr operator()() const noexcept { return reinterpret_cast<base::uptr>(this); }
     };
 
     AddressFn aligned = AlignedTarget{};
     const auto aligned_address = aligned();
     EXPECT_EQ(aligned_address % 64, 0u);
-    AddressFn moved_aligned = std::move(aligned);
+    AddressFn moved_aligned = base::move(aligned);
     EXPECT_FALSE(aligned);
     EXPECT_EQ(moved_aligned(), aligned_address);
 
     // Heap allocation uses ::new / ::delete and ignores class-specific operator new overrides.
     struct NullClassNewTarget {
-        std::array<int, 16> pad{};
+        base::Array<int, 16> pad{};
 
-        static void *operator new(std::size_t) noexcept { return nullptr; }
+        static void *operator new(base::usize) noexcept { return nullptr; }
 
         static void operator delete(void *) noexcept {}
 
@@ -466,9 +471,9 @@ TEST(Vocabulary, UniqueFnStorage) {
     };
 
     struct DeletedClassNewTarget {
-        std::array<int, 16> pad{};
+        base::Array<int, 16> pad{};
 
-        static void *operator new(std::size_t) = delete;
+        static void *operator new(base::usize) = delete;
         static void operator delete(void *) = delete;
 
         int operator()() const { return 79; }
@@ -500,14 +505,14 @@ TEST(Vocabulary, UniqueFnFailedReplacement) {
     };
 
     using Fn = music::UniqueFn<int() noexcept>;
-    static_assert(std::is_nothrow_move_constructible_v<Fn>);
-    static_assert(std::is_nothrow_move_assignable_v<Fn>);
+    static_assert(base::is_nothrow_move_constructible_v<Fn>);
+    static_assert(base::is_nothrow_move_assignable_v<Fn>);
 
     ThrowingTarget source;
     Fn original = source;
-    Fn moved = std::move(original);
+    Fn moved = base::move(original);
     EXPECT_FALSE(original);
-    original = std::move(moved);
+    original = base::move(moved);
     EXPECT_FALSE(moved);
     ASSERT_TRUE(original);
     EXPECT_EQ(original(), 31);
@@ -529,7 +534,7 @@ TEST(Vocabulary, UniqueFnReentrantReplacement) {
         OnDestroy(Fn &fn, int &count, void (*action)(Fn &)) : owner(&fn), destructions(&count), callback(action) {}
 
         OnDestroy(OnDestroy &&other) noexcept
-            : owner(std::exchange(other.owner, nullptr)), destructions(std::exchange(other.destructions, nullptr)),
+            : owner(base::exchange(other.owner, nullptr)), destructions(base::exchange(other.destructions, nullptr)),
               callback(other.callback) {}
 
         ~OnDestroy() {
@@ -564,7 +569,7 @@ TEST(Vocabulary, UniqueFnReentrantReplacement) {
         owner = [] { return 43; };
     });
     Fn incoming = [] { return 41; };
-    fn = std::move(incoming);
+    fn = base::move(incoming);
     EXPECT_FALSE(incoming);
     EXPECT_EQ(assign_destructions, 1);
     ASSERT_TRUE(fn);
@@ -572,11 +577,11 @@ TEST(Vocabulary, UniqueFnReentrantReplacement) {
 
     // A non-trivially-destructible target with defaulted move ctor must neither double-destroy nor corrupt storage on move-assign.
     struct ReentrantDefaultedMove {
-        std::unique_ptr<int> live;
+        base::Box<int> live;
         Fn *owner;
         int *destructions;
 
-        ReentrantDefaultedMove(std::unique_ptr<int> v, Fn *o, int *d) noexcept : live(std::move(v)), owner(o), destructions(d) {}
+        ReentrantDefaultedMove(base::Box<int> v, Fn *o, int *d) noexcept : live(base::move(v)), owner(o), destructions(d) {}
 
         ReentrantDefaultedMove(ReentrantDefaultedMove &&) noexcept = default;
 
@@ -588,7 +593,7 @@ TEST(Vocabulary, UniqueFnReentrantReplacement) {
                 if (owner) {
                     EXPECT_TRUE(*owner);
                     EXPECT_EQ((*owner)(), 61);
-                    *owner = [p = std::make_unique<int>(67)] { return *p; };
+                    *owner = [p = base::make_box<int>(67)] { return *p; };
                 }
             }
         }
@@ -597,9 +602,9 @@ TEST(Vocabulary, UniqueFnReentrantReplacement) {
     };
 
     int defaulted_destructions = 0;
-    fn = ReentrantDefaultedMove(std::make_unique<int>(59), &fn, &defaulted_destructions);
+    fn = ReentrantDefaultedMove(base::make_box<int>(59), &fn, &defaulted_destructions);
     Fn rhs = [] { return 61; };
-    fn = std::move(rhs);
+    fn = base::move(rhs);
     EXPECT_FALSE(rhs);
     EXPECT_EQ(defaulted_destructions, 1);
     ASSERT_TRUE(fn);
@@ -619,7 +624,7 @@ TEST(Vocabulary, UniqueFnReentrantReplacement) {
             ScopeInstall(Fn *o, int *outer, int *inner) noexcept : owner(o), outer_count(outer), inner_count(inner) {}
 
             ScopeInstall(ScopeInstall &&other) noexcept
-                : owner(std::exchange(other.owner, nullptr)), outer_count(std::exchange(other.outer_count, nullptr)),
+                : owner(base::exchange(other.owner, nullptr)), outer_count(base::exchange(other.outer_count, nullptr)),
                   inner_count(other.inner_count) {}
 
             ~ScopeInstall() {
@@ -628,7 +633,7 @@ TEST(Vocabulary, UniqueFnReentrantReplacement) {
                 }
                 if (owner) {
                     int *count = inner_count;
-                    *owner = [guard = std::shared_ptr<int>(nullptr, [count](int *) { ++(*count); })] { return guard ? 1 : 0; };
+                    *owner = [guard = base::make_defer([count] { ++(*count); })] { return guard.active() ? 1 : 0; };
                 }
             }
 
@@ -688,7 +693,7 @@ TEST(Vocabulary, HashContainersTransparentStringLookup) {
     music::SegmentedHashMap<std::string, int> smap;
     smap.emplace("one", 11);
     auto &ref = smap.at("one");
-    for (int i = 0; i < 64; ++i) smap.emplace("k" + std::to_string(i), i);
+    for (int i = 0; i < 64; ++i) smap.emplace(music::to_std_string(base::format("k{}", i)), i);
     EXPECT_EQ(&smap.find(std::string_view("one"))->second, &ref);
 
     music::SegmentedHashSet<std::string> sset;
@@ -698,8 +703,8 @@ TEST(Vocabulary, HashContainersTransparentStringLookup) {
 }
 
 TEST(Vocabulary, SortedJsonBTreeMap) {
-    static_assert(std::is_nothrow_move_constructible_v<music::SortedJsonMap<music::Json>>);
-    static_assert(std::is_nothrow_move_assignable_v<music::SortedJsonMap<music::Json>>);
+    static_assert(base::is_nothrow_move_constructible_v<music::SortedJsonMap<music::Json>>);
+    static_assert(base::is_nothrow_move_assignable_v<music::SortedJsonMap<music::Json>>);
 
     music::Json empty = music::make_object<music::Json>();
     EXPECT_TRUE(empty.empty());
@@ -732,7 +737,7 @@ TEST(Vocabulary, SortedJsonBTreeMap) {
 
     // Nested sub-object self-assignment must survive destroying the outer map.
     music::Json moved_nested = *parsed;
-    moved_nested = std::move(moved_nested["nested"]);
+    moved_nested = base::move(moved_nested["nested"]);
     EXPECT_EQ(music::dump_json(moved_nested), R"({"x":null,"y":true})");
 
     music::Json copied_nested = *parsed;

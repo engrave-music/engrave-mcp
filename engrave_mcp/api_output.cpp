@@ -134,36 +134,36 @@ Result<base::Vec<u8>> position_json(const engrave::Positions &positions, const e
     };
 
     std::string item;
-    if (auto ok = append("{\"elements\":["); !ok) return base::Unexpected(std::move(ok.error()));
+    if (auto ok = append("{\"elements\":["); !ok) return base::Unexpected(base::move(ok.error()));
     bool first = true;
     for (const auto &e : positions.elements) {
         if (!first) {
-            if (auto ok = append(","); !ok) return base::Unexpected(std::move(ok.error()));
+            if (auto ok = append(","); !ok) return base::Unexpected(base::move(ok.error()));
         }
         first = false;
         item.clear();
         const PositionElementWire wire{.id = e.id, .page = e.page, .sx = e.sx, .sy = e.sy, .x = e.x, .y = e.y};
         if (glz::write_json(wire, item)) return base::Unexpected(HostError{"EngineFailure", "cannot serialize position element"});
-        if (auto ok = append(item); !ok) return base::Unexpected(std::move(ok.error()));
+        if (auto ok = append(item); !ok) return base::Unexpected(base::move(ok.error()));
     }
-    if (auto ok = append("],\"events\":["); !ok) return base::Unexpected(std::move(ok.error()));
+    if (auto ok = append("],\"events\":["); !ok) return base::Unexpected(base::move(ok.error()));
     first = true;
     for (const auto &e : positions.events) {
         if (!first) {
-            if (auto ok = append(","); !ok) return base::Unexpected(std::move(ok.error()));
+            if (auto ok = append(","); !ok) return base::Unexpected(base::move(ok.error()));
         }
         first = false;
         item.clear();
         const PositionEventWire wire{.elid = e.elid, .position = e.position};
         if (glz::write_json(wire, item)) return base::Unexpected(HostError{"EngineFailure", "cannot serialize position event"});
-        if (auto ok = append(item); !ok) return base::Unexpected(std::move(ok.error()));
+        if (auto ok = append(item); !ok) return base::Unexpected(base::move(ok.error()));
     }
     item.clear();
     const PositionPageSizeWire page_size{.height = positions.page_height, .width = positions.page_width};
     if (glz::write_json(page_size, item)) return base::Unexpected(HostError{"EngineFailure", "cannot serialize page size"});
-    if (auto ok = append("],\"page_size\":"); !ok) return base::Unexpected(std::move(ok.error()));
-    if (auto ok = append(item); !ok) return base::Unexpected(std::move(ok.error()));
-    if (auto ok = append("}"); !ok) return base::Unexpected(std::move(ok.error()));
+    if (auto ok = append("],\"page_size\":"); !ok) return base::Unexpected(base::move(ok.error()));
+    if (auto ok = append(item); !ok) return base::Unexpected(base::move(ok.error()));
+    if (auto ok = append("}"); !ok) return base::Unexpected(base::move(ok.error()));
     return result;
 }
 
@@ -236,7 +236,7 @@ Result<engrave::AudioOptions> effective_mix(engrave::Document &document, const E
             return base::Unexpected(invalid_error("audio track is out of range"));
         }
     }
-    auto overrides = std::move(result.tracks);
+    auto overrides = base::move(result.tracks);
     result.tracks.clear();
     result.tracks.reserve(defaults.tracks.size());
     for (const auto &track : defaults.tracks) {
@@ -253,11 +253,11 @@ Result<engrave::AudioOptions> effective_mix(engrave::Document &document, const E
             if (found->mute) effective.mute = found->mute;
             if (found->solo) effective.solo = found->solo;
             auto sf = resolve_soundfont(found->soundfont, runtime);
-            if (!sf) return base::Unexpected(std::move(sf.error()));
-            effective.soundfont = std::move(*sf);
+            if (!sf) return base::Unexpected(base::move(sf.error()));
+            effective.soundfont = base::move(*sf);
             effective.preset = found->preset;
         }
-        result.tracks.push_back(std::move(effective));
+        result.tracks.push_back(base::move(effective));
     }
     return result;
 }
@@ -268,21 +268,21 @@ Result<ExportRequest> decode_export(const Json &j) {
         if (j.contains("path") && j.at("path").is_string()) {
             error.message = destination_message(json_sv(j.at("path")), error.message);
         }
-        return base::Unexpected(std::move(error));
+        return base::Unexpected(base::move(error));
     };
-    if (auto ok = detail::validate_tool("score_export", j); !ok) return destination_error(std::move(ok.error()));
+    if (auto ok = detail::validate_tool("score_export", j); !ok) return destination_error(base::move(ok.error()));
     ExportRequest result;
     result.document = json_string(j.at("document"));
     if (j.contains("expected_revision")) {
         auto revision = decode_revision(j.at("expected_revision"));
-        if (!revision) return base::Unexpected(std::move(revision.error()));
+        if (!revision) return base::Unexpected(base::move(revision.error()));
         result.expected_revision = *revision;
     }
     const auto format = json_sv(j.at("format"));
     result.destination.directory = format == "png" || format == "svg";
     auto dest_path = detail::path(j.at("path"));
-    if (!dest_path) return destination_error(std::move(dest_path.error()));
-    result.destination.path = std::move(*dest_path);
+    if (!dest_path) return destination_error(base::move(dest_path.error()));
+    result.destination.path = base::move(*dest_path);
     result.destination.requested_path = json_string(j.at("path"));
     if (result.destination.path.empty()) return destination_error(invalid_error("destination path is empty"));
     const auto options = json_value<Json>(j, "options", make_object<Json>());
@@ -309,7 +309,7 @@ Result<ExportRequest> decode_export(const Json &j) {
     engrave::ScoreSel selection{};
     if (j.contains("excerpt")) {
         auto sel = detail::score(j);
-        if (!sel) return destination_error(std::move(sel.error()));
+        if (!sel) return destination_error(base::move(sel.error()));
         selection = *sel;
     }
     if (auto score_fmt = score_format(format)) {
@@ -362,7 +362,7 @@ Result<ExportRequest> decode_export(const Json &j) {
                     track.soundfont =
                         sf.is_string() ? engrave::SoundFontSelection(json_string(sf)) : engrave::SoundFontSelection(sf.as<i32>());
                 }
-                o.tracks.push_back(std::move(track));
+                o.tracks.push_back(base::move(track));
             }
         }
     } else {
@@ -451,17 +451,17 @@ struct ExportContext {
             throw std::runtime_error("Injected error report construction failure");
         }
         if (error.code == "Io") {
-            error = with_destination(std::move(error), request.destination.requested_path);
+            error = with_destination(base::move(error), request.destination.requested_path);
         } else {
             error.message.resize(utf8_prefix(error.message, k_diagnostic_limit));
         }
         if (error.code == "Cancelled" && !cancelled()) error = HostError{"DeadlineExceeded", "export deadline exceeded"};
-        return with_artifacts(std::move(error));
+        return with_artifacts(base::move(error));
     }
 
     base::Unexpected<HostError> with_artifacts(HostError error) const {
         for (const auto &a : artifacts) error.published_artifacts.push_back(detail::path_text(a.path));
-        return base::Unexpected(std::move(error));
+        return base::Unexpected(base::move(error));
     }
 
     base::Unexpected<HostError> invalid_destination(base::StrView reason, FnRef<bool()> cancelled) {
@@ -488,7 +488,7 @@ struct ExportContext {
 
     Result<void> validate_report_path(base::StrView path) const {
         auto text = report_path_text(path);
-        if (!text) return base::Unexpected(std::move(text.error()));
+        if (!text) return base::Unexpected(base::move(text.error()));
         if (!valid_utf8(*text)) return base::Unexpected(invalid_resolved_error());
         return {};
     }
@@ -496,7 +496,7 @@ struct ExportContext {
     // Validates the destination and creates the staging directory. Errors are
     // already passed through fail().
     Result<void> stage(FnRef<bool()> cancelled) {
-        if (auto ok = check(cancelled); !ok) return fail(std::move(ok.error()), cancelled);
+        if (auto ok = check(cancelled); !ok) return fail(base::move(ok.error()), cancelled);
         if (auto ok = validate_output_path_syntax(request.destination.path); !ok) return invalid_destination(ok.error(), cancelled);
         // Resolve existing prefixes and check their encoding before creating directories.
         if (request.destination.directory) {
@@ -513,13 +513,13 @@ struct ExportContext {
                 if (resolved.error().code == std::errc::illegal_byte_sequence) return fail(invalid_resolved_error(), cancelled);
                 throw std::system_error(resolved.error().code, resolved.error().message.c_str());
             }
-            destination = std::move(*resolved);
+            destination = base::move(*resolved);
         } else {
             auto path = normalize_output_path(request.destination.path);
             if (!path) return invalid_destination(path.error(), cancelled);
-            destination = std::move(*path);
+            destination = base::move(*path);
         }
-        if (auto ok = validate_report_path(destination); !ok) return fail(std::move(ok.error()), cancelled);
+        if (auto ok = validate_report_path(destination); !ok) return fail(base::move(ok.error()), cancelled);
         if (auto ok = validate_output_path_syntax(destination); !ok) return invalid_destination(ok.error(), cancelled);
         if (!request.destination.directory) {
             const auto status = output_path_status(destination);
@@ -536,7 +536,7 @@ struct ExportContext {
     }
 
     Result<void> write(base::StrView name, base::StrView mime, base::Span<const u8> bytes, FnRef<bool()> cancelled, ExportTiming &timing) {
-        if (auto ok = check(cancelled); !ok) return base::Unexpected(std::move(ok.error()));
+        if (auto ok = check(cancelled); !ok) return base::Unexpected(base::move(ok.error()));
         auto start = ExportTiming::Clock::now();
         if (bytes.empty()) return base::Unexpected(HostError{"EngineFailure", "export produced an empty artifact"});
         if (bytes.size() > limits.output_bytes - total) {
@@ -544,7 +544,7 @@ struct ExportContext {
         }
         const auto target = request.destination.directory ? engrave::fs::join(destination, name) : destination;
         auto dest_text = report_path_text(target);
-        if (!dest_text) return base::Unexpected(std::move(dest_text.error()));
+        if (!dest_text) return base::Unexpected(base::move(dest_text.error()));
         if (dest_text->size() > 4096) {
             return base::Unexpected(
                 HostError{"ResourceLimit", destination_message(request.destination.requested_path, "artifact path exceeds limit")});
@@ -554,7 +554,7 @@ struct ExportContext {
         const auto sz = written ? engrave::fs::file_size(path) : engrave::fs::Result<u64>{};
         if (!written || !sz || *sz != bytes.size()) return base::Unexpected(HostError{"Io", "cannot write staged output"});
         total += bytes.size();
-        staged.push_back({std::move(path), {base::String(mime), target, bytes.size()}});
+        staged.push_back({base::move(path), {base::String(mime), target, bytes.size()}});
         timing.add("encode_write", start);
         return {};
     }
@@ -590,7 +590,7 @@ struct ExportContext {
                 } else if (const auto *barrier = std::getenv("ENGRAVE_MCP_TEST_NONCOOPERATIVE_BARRIER"); barrier && *barrier) {
                     while (!engrave::fs::exists(barrier)) base::this_thread::sleep_for(base::Duration::ms(1));
                 } else if (const auto *delay = std::getenv("ENGRAVE_MCP_TEST_NONCOOPERATIVE_MS")) {
-                    base::this_thread::sleep_for(base::Duration::ms(static_cast<i64>(std::stoul(delay))));
+                    base::this_thread::sleep_for(base::Duration::ms(static_cast<i64>(std::strtoull(delay, nullptr, 10))));
                 } else {
                     base::this_thread::sleep_for(base::Duration::s(30));
                 }
@@ -618,26 +618,28 @@ struct ExportContext {
         // Preflight both complete and worst-case partial reports before any rename.
         Json all = make_array<Json>(), paths = make_array<Json>();
         for (const auto &file : staged) {
-            if (auto ok = validate_report_path(file.artifact.path); !ok) return fail(std::move(ok.error()), cancelled);
+            if (auto ok = validate_report_path(file.artifact.path); !ok) return fail(base::move(ok.error()), cancelled);
             json_push(all, encode(file.artifact));
             json_push(paths, detail::path_text(file.artifact.path));
         }
         const auto revision = base::format("{}", source_revision);
         Json success{
-            {"ok", true}, {"source_revision", to_std_sv(revision)}, {"artifacts", std::move(all)}, {"export_warnings", encode(warnings)}};
+            {"ok", true}, {"source_revision", to_std_sv(revision)}, {"artifacts", base::move(all)}, {"export_warnings", encode(warnings)}};
         // Export exceptions below are bounded to our 16 KiB diagnostic cap,
         // not the schema's larger message ceiling. Control bytes maximize JSON
         // escaping, including the duplicated text form.
         Json partial{
             {"ok", false},
             {"error",
-             {{"code", "EngineFailure"}, {"message", std::string(k_diagnostic_limit, '\1')}, {"published_artifacts", std::move(paths)}}}};
+             {{"code", "EngineFailure"}, {"message", std::string(k_diagnostic_limit, '\1')}, {"published_artifacts", base::move(paths)}}}};
         const auto report_start = ExportTiming::Clock::now();
         const auto report_bytes = base::max(export_report_bound(success), export_report_bound(partial));
         timing.add("report_preflight", report_start);
         usize report_limit = 16u * 1024u * 1024u;
         if (hooks) {
-            if (const auto *limit = std::getenv("ENGRAVE_MCP_TEST_REPORT_LIMIT")) report_limit = std::stoull(limit);
+            if (const auto *limit = std::getenv("ENGRAVE_MCP_TEST_REPORT_LIMIT")) {
+                report_limit = static_cast<usize>(std::strtoull(limit, nullptr, 10));
+            }
             std::fprintf(stderr, "PUBLICATION_REPORT_BOUND %zu\n", report_bytes);
             std::fflush(stderr);
         }
@@ -645,7 +647,7 @@ struct ExportContext {
             return fail(HostError{"ResourceLimit", "export artifact report exceeds transport budget"}, cancelled);
         }
         // All rendering and staging succeeds before any file becomes visible.
-        if (auto ok = check(cancelled); !ok) return fail(std::move(ok.error()), cancelled);
+        if (auto ok = check(cancelled); !ok) return fail(base::move(ok.error()), cancelled);
         // Atomically exclude watchdog termination before the first visible file.
         // Once committed, even slow publication must finish and report its subset.
         if (hooks) {
@@ -680,11 +682,13 @@ struct ExportContext {
                 publish_output(file.source, file.artifact.path, [&] {
                     // Runs immediately after rename, before even directory fsync.
                     static_assert(base::is_nothrow_move_constructible_v<Artifact>);
-                    artifacts.push_back(std::move(file.artifact));
-                    if (visible_paths) visible_paths->push_back(std::move(prepared_paths[artifacts.size() - 1]));
+                    artifacts.push_back(base::move(file.artifact));
+                    if (visible_paths) visible_paths->push_back(base::move(prepared_paths[artifacts.size() - 1]));
                     if (hooks) {
                         if (const auto *after = std::getenv("ENGRAVE_MCP_TEST_THROW_AFTER_RENAME")) {
-                            if (artifacts.size() == std::stoul(after)) throw std::runtime_error("Injected post-rename failure");
+                            if (artifacts.size() == static_cast<usize>(std::strtoull(after, nullptr, 10))) {
+                                throw std::runtime_error("Injected post-rename failure");
+                            }
                         }
                     }
                 });
@@ -697,7 +701,7 @@ struct ExportContext {
         for (const auto &a : artifacts) json_push(encoded, encode(a));
         return Json{{"ok", true},
                     {"source_revision", to_std_sv(revision)},
-                    {"artifacts", std::move(encoded)},
+                    {"artifacts", base::move(encoded)},
                     {"export_warnings", encode(warnings)}};
     }
 };
@@ -706,13 +710,13 @@ struct ExportContext {
 template <class T, class Fn>
 Result<T> guarded(ExportContext &context, Fn &&fn) {
     try {
-        return std::forward<Fn>(fn)();
+        return base::forward<Fn>(fn)();
     } catch (const std::system_error &e) {
         return context.with_artifacts(HostError{"Io", destination_message(context.request.destination.requested_path, e.what())});
     } catch (const std::exception &e) {
         base::String message = e.what();
         message.resize(utf8_prefix(message, k_diagnostic_limit));
-        return context.with_artifacts(HostError{"EngineFailure", std::move(message)});
+        return context.with_artifacts(HostError{"EngineFailure", base::move(message)});
     }
 }
 
@@ -724,7 +728,7 @@ const char *audio_mime(engrave::AudioFormat format) {
         case engrave::AudioFormat::MP3: return "audio/mpeg";
     }
     assert(false);
-    std::unreachable();
+    base::unreachable();
 }
 } // namespace
 
@@ -739,7 +743,7 @@ struct PreparedAudioExport::State {
     base::Optional<engrave::PreparedAudio> audio;
 };
 
-PreparedAudioExport::PreparedAudioExport(base::Box<State> state) noexcept : state(std::move(state)) {}
+PreparedAudioExport::PreparedAudioExport(base::Box<State> state) noexcept : state(base::move(state)) {}
 
 PreparedAudioExport::PreparedAudioExport(PreparedAudioExport &&) noexcept = default;
 PreparedAudioExport &PreparedAudioExport::operator=(PreparedAudioExport &&) noexcept = default;
@@ -752,11 +756,11 @@ Result<PreparedAudioExport> prepare_audio_export(engrave::Document &document, co
     auto state = base::make_box<PreparedAudioExport::State>(request, limits, submitted);
     auto &context = state->context;
     return guarded<PreparedAudioExport>(context, [&]() -> Result<PreparedAudioExport> {
-        if (auto ok = context.stage(cancelled); !ok) return base::Unexpected(std::move(ok.error()));
+        if (auto ok = context.stage(cancelled); !ok) return base::Unexpected(base::move(ok.error()));
         const auto start = ExportTiming::Clock::now();
         auto options_res = effective_mix(document, context.request, runtime);
-        if (!options_res) return context.fail(std::move(options_res.error()), cancelled);
-        auto options = std::move(*options_res);
+        if (!options_res) return context.fail(base::move(options_res.error()), cancelled);
+        auto options = base::move(*options_res);
         if (options.sample_rate && options.sample_rate != runtime.audio_sample_rate) {
             return context.fail(HostError{"Unsupported", "audio sample rate differs from the engine rate"}, cancelled);
         }
@@ -764,7 +768,7 @@ Result<PreparedAudioExport> prepare_audio_export(engrave::Document &document, co
         // after the cancellable model build. Do not ask outline() for it:
         // outline also scans lyrics/metadata without cancellation. Per-request
         // byte quotas below are enforced by the encoder as it writes.
-        if (auto ok = context.check(cancelled); !ok) return context.fail(std::move(ok.error()), cancelled);
+        if (auto ok = context.check(cancelled); !ok) return context.fail(base::move(ok.error()), cancelled);
         state->limit = audio_file_budget(limits.output_bytes);
         options.max_bytes = state->limit;
         options.max_write_bytes = audio_write_budget(state->limit);
@@ -775,19 +779,19 @@ Result<PreparedAudioExport> prepare_audio_export(engrave::Document &document, co
         if (!prepared) return context.fail(api_error(prepared.error()), cancelled);
         state->source_revision = prepared->source_revision();
         state->mime = audio_mime(options.format);
-        state->audio.emplace(std::move(*prepared));
+        state->audio.emplace(base::move(*prepared));
         timing.add("engine_call", start);
-        return PreparedAudioExport(std::move(state));
+        return PreparedAudioExport(base::move(state));
     });
 }
 
 Result<Json> finish_audio_export(PreparedAudioExport prepared, FnRef<bool()> cancelled, ExportTiming &timing,
                                  BeginPublication begin_publication, base::Vec<base::String> *visible_paths) {
-    auto state = std::move(prepared.state);
+    auto state = base::move(prepared.state);
     if (!state || !state->audio) return base::Unexpected(HostError{"EngineFailure", "audio export is not prepared"});
     auto &context = state->context;
     return guarded<Json>(context, [&]() -> Result<Json> {
-        if (auto ok = context.check(cancelled); !ok) return context.fail(std::move(ok.error()), cancelled);
+        if (auto ok = context.check(cancelled); !ok) return context.fail(base::move(ok.error()), cancelled);
         const auto start = ExportTiming::Clock::now();
         const auto path = engrave::fs::join(context.cleanup.stage, "output");
         context.audio_running = true;
@@ -802,7 +806,7 @@ Result<Json> finish_audio_export(PreparedAudioExport prepared, FnRef<bool()> can
         }
         timing.add("engine_call", start);
         auto dest_text = context.report_path_text(context.destination);
-        if (!dest_text) return context.fail(std::move(dest_text.error()), cancelled);
+        if (!dest_text) return context.fail(base::move(dest_text.error()), cancelled);
         if (dest_text->size() > 4096) {
             return context.fail(
                 HostError{"ResourceLimit", destination_message(context.request.destination.requested_path, "artifact path exceeds limit")},
@@ -818,13 +822,13 @@ Result<Json> live_export(engrave::Document &document, const ExportRequest &reque
                          base::Vec<base::String> *visible_paths) {
     if (request.kind == ExportKind::AUDIO) {
         auto prepared = prepare_audio_export(document, request, limits, cancelled, submitted, timing, runtime);
-        if (!prepared) return base::Unexpected(std::move(prepared.error()));
-        return finish_audio_export(std::move(*prepared), cancelled, timing, begin_publication, visible_paths);
+        if (!prepared) return base::Unexpected(base::move(prepared.error()));
+        return finish_audio_export(base::move(*prepared), cancelled, timing, begin_publication, visible_paths);
     }
     ExportContext context(request, limits, submitted);
     return guarded<Json>(context, [&]() -> Result<Json> {
-        if (auto ok = context.stage(cancelled); !ok) return base::Unexpected(std::move(ok.error()));
-        auto fail = [&](HostError error) { return context.fail(std::move(error), cancelled); };
+        if (auto ok = context.stage(cancelled); !ok) return base::Unexpected(base::move(ok.error()));
+        auto fail = [&](HostError error) { return context.fail(base::move(error), cancelled); };
         auto write = [&](base::StrView name, base::StrView mime, base::Span<const u8> bytes) {
             return context.write(name, mime, bytes, cancelled, timing);
         };
@@ -839,7 +843,7 @@ Result<Json> live_export(engrave::Document &document, const ExportRequest &reque
             auto output = document.export_score_with_warnings(options);
             if (!output) return fail(api_error(output.error()));
             timing.add("engine_call", start);
-            context.warnings = std::move(output->warnings);
+            context.warnings = base::move(output->warnings);
             const char *mime = "audio/midi";
             switch (options.format) {
                 case engrave::Format::MSCX: mime = "application/vnd.musescore.mscx+xml"; break;
@@ -848,7 +852,7 @@ Result<Json> live_export(engrave::Document &document, const ExportRequest &reque
                 case engrave::Format::MXL: mime = "application/vnd.recordare.musicxml"; break;
                 default: break;
             }
-            if (auto ok = write("output", mime, output->bytes); !ok) return fail(std::move(ok.error()));
+            if (auto ok = write("output", mime, output->bytes); !ok) return fail(base::move(ok.error()));
         } else if (request.kind == ExportKind::POSITIONS) {
             auto start = ExportTiming::Clock::now();
             auto positions = document.positions(request.position_kind, request.position_score, capture);
@@ -856,9 +860,9 @@ Result<Json> live_export(engrave::Document &document, const ExportRequest &reque
             timing.add("engine_call", start);
             start = ExportTiming::Clock::now();
             auto bytes = position_json(*positions, capture);
-            if (!bytes) return fail(std::move(bytes.error()));
+            if (!bytes) return fail(base::move(bytes.error()));
             timing.add("encode_write", start);
-            if (auto ok = write("output", "application/json", *bytes); !ok) return fail(std::move(ok.error()));
+            if (auto ok = write("output", "application/json", *bytes); !ok) return fail(base::move(ok.error()));
         } else {
             auto start = ExportTiming::Clock::now();
             auto count_res = document.page_count(request.render_options.score);
@@ -871,18 +875,18 @@ Result<Json> live_export(engrave::Document &document, const ExportRequest &reque
             if (static_cast<i64>(last) - options.first_page + 1 > 4096) return fail(HostError{"ResourceLimit", "too many output pages"});
             timing.add("engine_call", start);
             if (options.format == engrave::RenderFormat::PDF) {
-                if (auto ok = context.check(cancelled); !ok) return fail(std::move(ok.error()));
+                if (auto ok = context.check(cancelled); !ok) return fail(base::move(ok.error()));
                 start = ExportTiming::Clock::now();
                 options.max_bytes = limits.output_bytes - context.total;
                 auto output = document.render(options);
                 if (!output) return fail(api_error(output.error()));
                 timing.add("engine_call", start);
-                if (auto ok = write("output", "application/pdf", output->document); !ok) return fail(std::move(ok.error()));
+                if (auto ok = write("output", "application/pdf", output->document); !ok) return fail(base::move(ok.error()));
             } else {
                 const bool png = options.format == engrave::RenderFormat::PNG;
                 const i32 batch = png ? k_png_batch_pages : 1;
                 for (auto page = options.first_page; page <= last; page += batch) {
-                    if (auto ok = context.check(cancelled); !ok) return fail(std::move(ok.error()));
+                    if (auto ok = context.check(cancelled); !ok) return fail(base::move(ok.error()));
                     start = ExportTiming::Clock::now();
                     options.first_page = page;
                     options.last_page = base::min(last, page + batch - 1);
@@ -897,7 +901,7 @@ Result<Json> live_export(engrave::Document &document, const ExportRequest &reque
                         const auto page_number = page + static_cast<i32>(i) + 1;
                         const auto name = base::format("page-{:04d}{}", page_number, png ? ".png" : ".svg");
                         if (auto ok = write(name, png ? "image/png" : "image/svg+xml", output->pages[i]); !ok) {
-                            return fail(std::move(ok.error()));
+                            return fail(base::move(ok.error()));
                         }
                         base::Vec<u8>().swap(output->pages[i]);
                     }

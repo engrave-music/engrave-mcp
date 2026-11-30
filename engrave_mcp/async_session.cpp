@@ -1,13 +1,11 @@
 #include "async_session.h"
 
 #include <atomic>
-#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
 #include <new>
 #include <stdexcept>
-#include <string>
 
 #include <asio/associated_cancellation_slot.hpp>
 #include <asio/associated_executor.hpp>
@@ -221,9 +219,11 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
 
     explicit Impl(engrave::EngineOptions options) {
         if (test_hooks_enabled()) {
-            if (const auto *bytes = std::getenv("ENGRAVE_MCP_TEST_OUTPUT_BYTES")) limits.output_bytes = std::stoull(bytes);
+            if (const auto *bytes = std::getenv("ENGRAVE_MCP_TEST_OUTPUT_BYTES")) {
+                limits.output_bytes = static_cast<u64>(std::strtoull(bytes, nullptr, 10));
+            }
             if (const auto *deadline_ms = std::getenv("ENGRAVE_MCP_TEST_DEADLINE_MS")) {
-                limits.deadline = base::Duration::ms(std::stoll(deadline_ms));
+                limits.deadline = base::Duration::ms(static_cast<i64>(std::strtoll(deadline_ms, nullptr, 10)));
             }
         }
         validate_registry();
@@ -245,11 +245,11 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
             }
             init->cv.notify_one();
         };
-        owner_thread = base::Thread([this, options = std::move(options), signal_init = std::move(signal_init)]() mutable {
+        owner_thread = base::Thread([this, options = base::move(options), signal_init = base::move(signal_init)]() mutable {
             try {
                 auto created = HostApi::create(options, limits);
                 if (!created) throw std::runtime_error(base::format("{}: {}", created.error().code, created.error().message).c_str());
-                host = std::move(*created);
+                host = base::move(*created);
                 audio_thread = base::Thread([this] { audio_io.run(); });
                 signal_init(nullptr);
             } catch (...) {
@@ -283,7 +283,7 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
         closing = true;
         stopping.store(true, std::memory_order_release);
         publication_gate.notify_state_change();
-        auto queued = std::move(audio_queue);
+        auto queued = base::move(audio_queue);
         audio_queue.clear();
         for (const auto &run : queued) abort_queued(*run);
         owner_work.reset();
@@ -308,7 +308,7 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
     // Session thread: hands the next queued audio export to the owner.
     void start_audio() noexcept {
         while (!audio_busy && !audio_queue.empty()) {
-            auto run = std::move(audio_queue.front());
+            auto run = base::move(audio_queue.front());
             audio_queue.pop_front();
             if (closing || publication_gate.closing.load(std::memory_order_acquire)) {
                 abort_queued(*run);
@@ -358,7 +358,7 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
             // Fall back to releasing the lane inside complete() on the session thread.
         }
         try {
-            run.complete(error, std::move(payload), !release_posted);
+            run.complete(error, base::move(payload), !release_posted);
         } catch (...) {
             fatal_audio_post_failure(run.execution.get(), "audio lane completion post failed");
         }
@@ -421,8 +421,8 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
                     run->request.document, run->request.expected_revision, [&](engrave::Document &document) -> Result<void> {
                         auto prepared =
                             prepare_audio_export(document, run->request, limits, cancelled, run->submitted, *run->timing, *runtime);
-                        if (!prepared) return base::Unexpected(std::move(prepared.error()));
-                        run->prepared.emplace(std::move(*prepared));
+                        if (!prepared) return base::Unexpected(base::move(prepared.error()));
+                        run->prepared.emplace(base::move(*prepared));
                         return {};
                     });
                 if (!result) {
@@ -444,7 +444,7 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
                 error = std::current_exception();
             }
         }
-        finish_audio_task(*run, error, std::move(payload));
+        finish_audio_task(*run, error, base::move(payload));
     }
 
     // Audio lane: renders into staging, then publishes and reports.
@@ -457,24 +457,24 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
         auto *execution = run->execution.get();
         const auto deadline = run->submitted + limits.deadline;
         try {
-            auto prepared = std::move(*run->prepared);
+            auto prepared = base::move(*run->prepared);
             run->prepared.reset();
             auto cancelled = [&] { return audio_cancelled(*run); };
             auto output = finish_audio_export(
-                std::move(prepared), cancelled, *run->timing,
+                base::move(prepared), cancelled, *run->timing,
                 [&](FnRef<bool()> deadline_expired) {
                     return begin_publication(execution, publication, deadline, cancelled, deadline_expired);
                 },
                 &visible_paths);
             if (!output) {
                 if (output.error().code == "Cancelled") throw asio::system_error(asio::error::operation_aborted);
-                if (output.error().published_artifacts.empty()) output.error().published_artifacts = std::move(visible_paths);
+                if (output.error().published_artifacts.empty()) output.error().published_artifacts = base::move(visible_paths);
                 payload = error_envelope(output.error());
             } else {
-                payload = std::move(*output);
+                payload = base::move(*output);
             }
             if (publication.active() && execution && execution->report) {
-                fatal_report_failure = execution->report(std::move(payload));
+                fatal_report_failure = execution->report(base::move(payload));
                 if (!fatal_report_failure) {
                     execution->mark_report_sent();
                     payload = Json{};
@@ -498,7 +498,7 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
             if (execution && execution->abort_transport) execution->abort_transport(fatal_report_failure);
             std::_Exit(74);
         }
-        finish_audio_task(*run, error, std::move(payload));
+        finish_audio_task(*run, error, base::move(payload));
     }
 
     // Admission matches dispatch(). While the lane is busy the export waits in
@@ -515,12 +515,12 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
         }
         if (owner_pending >= 64) co_return error_envelope(HostError{"ResourceLimit", "Engine queue full (limit 64)"});
         auto run = std::make_shared<AudioRun>();
-        run->request = std::move(request);
-        run->cancel = std::move(request_cancel);
+        run->request = base::move(request);
+        run->cancel = base::move(request_cancel);
         run->submitted = submitted;
-        run->timing = std::move(timing);
+        run->timing = base::move(timing);
         run->execution = execution;
-        run->state = execution ? std::move(execution) : std::make_shared<RequestExecution>();
+        run->state = execution ? base::move(execution) : std::make_shared<RequestExecution>();
         auto self = shared_from_this();
         auto token = asio::use_awaitable;
         co_return co_await asio::async_initiate<decltype(token), void(std::exception_ptr, Json)>(
@@ -528,7 +528,7 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
                 auto executor = asio::get_associated_executor(handler);
                 auto guard = std::make_shared<decltype(asio::make_work_guard(executor))>(asio::make_work_guard(executor));
                 auto slot = asio::get_associated_cancellation_slot(handler);
-                auto completion_handler = std::make_shared<decltype(handler)>(std::move(handler));
+                auto completion_handler = std::make_shared<decltype(handler)>(base::move(handler));
                 // Weak: the owner or lane thread may drop the last AudioRun, and
                 // ~Impl must never run there (it joins those threads).
                 const std::weak_ptr<Impl> weak = self;
@@ -537,7 +537,7 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
                                                                                             bool release_fallback) mutable {
                     if (consume_test_trigger("ENGRAVE_MCP_TEST_FAIL_AUDIO_COMPLETE_POST")) throw std::bad_alloc();
                     asio::post(executor, [weak, weak_run, guard, slot, completion_handler, error, release_fallback,
-                                          result = std::move(result)]() mutable {
+                                          result = base::move(result)]() mutable {
                         if (const auto session = weak.lock()) {
                             if (release_fallback) {
                                 if (const auto locked_run = weak_run.lock(); !locked_run || !locked_run->lane_released) {
@@ -550,7 +550,7 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
                         } else if (slot.is_connected()) {
                             slot.clear();
                         }
-                        (*completion_handler)(error, std::move(result));
+                        (*completion_handler)(error, base::move(result));
                     });
                 };
                 // Posted before the completion, so the lane is free when it resumes.
@@ -643,20 +643,20 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
                     if (test_hooks_enabled() && !visible_paths.empty() && std::getenv("ENGRAVE_MCP_TEST_THROW_DOCUMENT_CALLBACK")) {
                         throw 42; // exercise the non-standard exception boundary too
                     }
-                    if (!output) return base::Unexpected(std::move(output.error()));
-                    payload = std::move(*output);
+                    if (!output) return base::Unexpected(base::move(output.error()));
+                    payload = base::move(*output);
                     return {};
                 });
             if (!result) {
                 if (result.error().code == "Cancelled") {
                     cancelled_result = true;
                 } else {
-                    if (result.error().published_artifacts.empty()) result.error().published_artifacts = std::move(visible_paths);
+                    if (result.error().published_artifacts.empty()) result.error().published_artifacts = base::move(visible_paths);
                     payload = error_envelope(result.error());
                 }
             }
             if (!cancelled_result && publication.active() && execution && execution->report) {
-                if (const char *failure = execution->report(std::move(payload))) {
+                if (const char *failure = execution->report(base::move(payload))) {
                     fatal_failure = failure;
                 } else {
                     execution->mark_report_sent();
@@ -691,7 +691,7 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
         auto self = shared_from_this();
         auto token = asio::use_awaitable;
         co_return co_await asio::async_initiate<decltype(token), void(std::exception_ptr, Json)>(
-            [self, function = std::move(function), running_cancel, preserve_completed, execution](auto handler) mutable {
+            [self, function = base::move(function), running_cancel, preserve_completed, execution](auto handler) mutable {
                 auto executor = asio::get_associated_executor(handler);
                 auto work = asio::make_work_guard(executor);
                 auto slot = asio::get_associated_cancellation_slot(handler);
@@ -699,19 +699,19 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
                 // The session thread releases queued closures immediately; a stale
                 // owner-queue entry can only observe Cancelled and return.
                 auto state = execution ? execution : std::make_shared<RequestExecution>();
-                auto task = std::make_shared<base::Optional<Function>>(std::move(function));
-                auto completion_handler = std::make_shared<decltype(handler)>(std::move(handler));
-                auto guard = std::make_shared<decltype(work)>(std::move(work));
+                auto task = std::make_shared<base::Optional<Function>>(base::move(function));
+                auto completion_handler = std::make_shared<decltype(handler)>(base::move(handler));
+                auto guard = std::make_shared<decltype(work)>(base::move(work));
                 auto complete = [self, executor, guard, slot, completion_handler, running_cancel,
                                  preserve_completed](std::exception_ptr error, Json result) mutable {
                     asio::post(executor, [self, guard, slot, completion_handler, error, running_cancel, preserve_completed,
-                                          result = std::move(result)]() mutable {
+                                          result = base::move(result)]() mutable {
                         if (!preserve_completed && !error && running_cancel && running_cancel->load(std::memory_order_acquire)) {
                             error = aborted();
                         }
                         if (slot.is_connected()) slot.clear();
                         --self->owner_pending;
-                        (*completion_handler)(error, std::move(result));
+                        (*completion_handler)(error, base::move(result));
                     });
                 };
                 if (slot.is_connected()) {
@@ -791,7 +791,7 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
                         if (state->abort_transport) state->abort_transport(fatal_report_failure);
                         std::_Exit(74);
                     }
-                    complete(error, std::move(result));
+                    complete(error, base::move(result));
                 });
                 post_guard.committed = true;
                 if (test_hooks_enabled()) {
@@ -803,7 +803,7 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
     }
 };
 
-AsyncSession::AsyncSession(engrave::EngineOptions options) : impl_(std::make_shared<Impl>(std::move(options))) {}
+AsyncSession::AsyncSession(engrave::EngineOptions options) : impl_(std::make_shared<Impl>(base::move(options))) {}
 
 AsyncSession::~AsyncSession() { shutdown(); }
 
@@ -826,7 +826,7 @@ asio::awaitable<Json> AsyncSession::call(base::String name, Json arguments, std:
             if (arguments.is_object() && arguments.contains("ms") && arguments.at("ms").is_number()) {
                 ms = static_cast<i64>(base::clamp(arguments.at("ms").as<double>(), 1.0, 60000.0));
             }
-            co_return co_await self->dispatch([self, ms, barrier = std::move(barrier)] {
+            co_return co_await self->dispatch([self, ms, barrier = base::move(barrier)] {
                 struct ClearBusy {
                     std::atomic<bool> &busy;
                     ~ClearBusy() { busy.store(false); }
@@ -865,7 +865,7 @@ asio::awaitable<Json> AsyncSession::call(base::String name, Json arguments, std:
         auto timing = std::make_shared<ExportTiming>("live", request->destination.path);
         Json payload;
         if (request->kind == ExportKind::AUDIO) {
-            payload = co_await self->audio_export(std::move(*request), request_cancel, submitted, timing, execution);
+            payload = co_await self->audio_export(base::move(*request), request_cancel, submitted, timing, execution);
         } else {
             payload = co_await self->dispatch(
                 [self, request = *request, request_cancel, timing, submitted, execution] {
@@ -880,7 +880,7 @@ asio::awaitable<Json> AsyncSession::call(base::String name, Json arguments, std:
         co_return payload;
     }
     co_return co_await self->dispatch(
-        [self, handler, request_cancel, arguments = std::move(arguments)] {
+        [self, handler, request_cancel, arguments = base::move(arguments)] {
             HandlerContext context;
             context.host = self->host.get();
             context.cancelled = request_cancel.get();

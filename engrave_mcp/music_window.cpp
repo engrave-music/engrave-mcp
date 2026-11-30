@@ -1,6 +1,5 @@
 #include <cctype>
 #include <cstdlib>
-#include <numeric>
 
 #include <base/algo.h>
 #include <base/fmt.h>
@@ -23,7 +22,7 @@ using namespace engrave;
 base::String fraction(Fraction f, bool meter = false) {
     if (!meter) {
         if (!f.num) return "0";
-        auto divisor = std::gcd(f.num, f.den);
+        auto divisor = base::gcd(f.num, f.den);
         f.num /= divisor;
         f.den /= divisor;
     }
@@ -38,13 +37,13 @@ base::String spelling(SpelledPitch p) {
 }
 
 Fraction add(Fraction a, Fraction b) {
-    const auto common = std::gcd(a.den, b.den);
+    const auto common = base::gcd(a.den, b.den);
     return {a.num * (b.den / common) + b.num * (a.den / common), a.den * (b.den / common)};
 }
 
 Fraction multiply(Fraction a, Fraction b) {
-    const auto g1 = std::gcd(a.num, b.den);
-    const auto g2 = std::gcd(b.num, a.den);
+    const auto g1 = base::gcd(a.num, b.den);
+    const auto g2 = base::gcd(b.num, a.den);
     return {(a.num / g1) * (b.num / g2), (a.den / g2) * (b.den / g1)};
 }
 

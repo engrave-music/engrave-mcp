@@ -4,6 +4,7 @@
 #include <base/fmt.h>
 #include <base/str_view.h>
 #include <base/string.h>
+#include <base/utility.h>
 #include <base/vec.h>
 #include <engrave/fs.h>
 
@@ -15,13 +16,13 @@ using namespace music::api;
 template <class T>
 T value(engrave::Result<T> r) {
     if (!r) throw std::runtime_error(r.error().message.c_str());
-    return std::move(*r);
+    return base::move(*r);
 }
 
 template <class T>
 T value_fs(engrave::fs::Result<T> r) {
     if (!r) throw std::runtime_error(r.error().message.c_str());
-    return std::move(*r);
+    return base::move(*r);
 }
 
 void value_fs(engrave::fs::Result<void> r) {
@@ -47,7 +48,7 @@ int main(int argc, char **argv) {
         const auto created_fixture = value_fs(engrave::fs::absolute(argv[5]));
         base::Vec<base::String> fixtures;
         for (auto &entry : value_fs(engrave::fs::list_directory(engrave::fs::join(data_root, "inputs/golden")))) {
-            fixtures.push_back(std::move(entry.path));
+            fixtures.push_back(base::move(entry.path));
         }
         fixtures.push_back(engrave::fs::join(data_root, "inputs/evening.musicxml"));
         fixtures.push_back(created_fixture);
@@ -76,7 +77,7 @@ int main(int argc, char **argv) {
                 base::Vec<base::u8> expected;
                 if (svg || pdf) {
                     auto rendered = value(doc->render(request->render_options));
-                    expected = pdf ? std::move(rendered.document) : std::move(rendered.pages[0]);
+                    expected = pdf ? base::move(rendered.document) : base::move(rendered.pages[0]);
                 } else {
                     expected = value(doc->export_score(request->score_options));
                 }

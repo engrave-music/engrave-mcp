@@ -1,7 +1,5 @@
 // Direct regression for the private staging and publication ACL contract.
 #include <random>
-#include <stdexcept>
-#include <string>
 #include <system_error>
 
 #include <base/fmt.h>
@@ -13,6 +11,8 @@
 #include <gtest/gtest.h>
 
 #ifdef _WIN32
+#include <string>
+
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -35,7 +35,7 @@ namespace {
 std::wstring to_wide_or_throw(base::StrView path) {
     auto wide = engrave::fs::to_wide(path);
     if (!wide) throw std::system_error(wide.error().code, wide.error().message.c_str());
-    return std::move(*wide);
+    return base::move(*wide);
 }
 
 music::HashSet<std::wstring> dacl_sids(base::StrView path, bool *protected_dacl = nullptr) {
@@ -74,7 +74,7 @@ music::HashSet<std::wstring> dacl_sids(base::StrView path, bool *protected_dacl 
         EXPECT_NE(ConvertSidToStringSidW(reinterpret_cast<PSID>(&allowed->SidStart), &raw), FALSE);
         std::wstring sid(raw);
         LocalFree(raw);
-        sids.insert(std::move(sid));
+        sids.insert(base::move(sid));
     }
     return sids;
 }

@@ -1,9 +1,7 @@
 #include "schema_defs.h"
 
-#include <cassert>
 #include <initializer_list>
 #include <stdexcept>
-#include <utility>
 
 #include <base/span.h>
 #include <base/str_view.h>
@@ -432,7 +430,7 @@ constexpr SchemaBuilder schema_for_kind(OpFieldKind kind) {
         case OpFieldKind::STYLE_VALUE: return value_schema;
         case OpFieldKind::NAMED_PROPS: return named_props_array_schema;
     }
-    std::unreachable();
+    base::unreachable();
 }
 
 constexpr SchemaBuilder polymorphic_op_field_schema(base::StrView name) {

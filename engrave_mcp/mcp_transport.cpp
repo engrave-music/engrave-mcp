@@ -4,15 +4,12 @@
 #include <cctype>
 #include <cerrno>
 #include <charconv>
-#include <cstddef>
-#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <exception>
 #include <memory>
-#include <stdexcept>
 #include <string>
 #include <system_error>
 
@@ -69,21 +66,21 @@ namespace music {
 
 namespace {
 
-constexpr std::size_t k_max_line_bytes = api::transport_request_limit;
-constexpr std::size_t k_max_pending_lines = 64u;
-constexpr std::size_t k_max_pending_bytes = 32u * 1024u * 1024u;
+constexpr usize k_max_line_bytes = api::transport_request_limit;
+constexpr usize k_max_pending_lines = 64u;
+constexpr usize k_max_pending_bytes = 32u * 1024u * 1024u;
 
-constexpr std::size_t k_max_inflight_calls = 64u;
-constexpr std::size_t k_drain_batch = 64u;
+constexpr usize k_max_inflight_calls = 64u;
+constexpr usize k_drain_batch = 64u;
 
 // A single wire response is capped at 16 MiB (including its newline). The
 // output budget covers both serialised-but-not-yet-queued responses and
 // messages queued for (or being written by) the writer thread, so the total
 // response memory held by the transport is bounded independently of how fast
 // the client reads stdout.
-constexpr std::size_t k_max_response_bytes = 16u * 1024u * 1024u;
-constexpr std::size_t k_output_budget_bytes = 48u * 1024u * 1024u;
-constexpr std::size_t k_max_output_messages = 256u;
+constexpr usize k_max_response_bytes = 16u * 1024u * 1024u;
+constexpr usize k_output_budget_bytes = 48u * 1024u * 1024u;
+constexpr usize k_max_output_messages = 256u;
 
 constexpr int k_read_error = -1;
 constexpr int k_read_eof = 0;
@@ -139,7 +136,7 @@ bool json_nesting_exceeds(base::StrView text, int max_depth) {
     return false;
 }
 
-bool is_valid_id(const Json &id) { return id.is_string() || id.holds<std::uint64_t>() || id.holds<std::int64_t>(); }
+bool is_valid_id(const Json &id) { return id.is_string() || id.holds<u64>() || id.holds<i64>(); }
 
 bool has_modern_meta_key(const Json &meta) {
     return meta.contains(to_std_sv(k_protocol_version_key)) || meta.contains(to_std_sv(k_client_capabilities_key)) ||
@@ -219,19 +216,19 @@ struct ArmedWaiter {
     OutputWaiter waiter;
     bool invoked = false;
 
-    explicit ArmedWaiter(OutputWaiter w) noexcept : waiter(std::move(w)) {}
+    explicit ArmedWaiter(OutputWaiter w) noexcept : waiter(base::move(w)) {}
 
-    ArmedWaiter(ArmedWaiter &&other) noexcept : waiter(std::move(other.waiter)), invoked(base::exchange(other.invoked, true)) {}
+    ArmedWaiter(ArmedWaiter &&other) noexcept : waiter(base::move(other.waiter)), invoked(base::exchange(other.invoked, true)) {}
 
     ArmedWaiter &operator=(ArmedWaiter &&) = delete;
 
     ~ArmedWaiter() {
-        if (!invoked && waiter.has_value()) (*std::move(waiter))();
+        if (!invoked && waiter.has_value()) (*base::move(waiter))();
     }
 
     void operator()() noexcept {
         invoked = true;
-        if (waiter.has_value()) (*std::move(waiter))();
+        if (waiter.has_value()) (*base::move(waiter))();
     }
 };
 
@@ -255,8 +252,8 @@ bool is_operation_aborted(const std::exception_ptr &error) noexcept {
 struct Session : std::enable_shared_from_this<Session> {
     Session(asio::io_context &ioc, UniqueFn<Json()> list_tools, UniqueFn<bool(base::StrView)> tool_exists, AsyncToolCall call_tool,
             UniqueFn<void()> shutdown)
-        : ioc_(ioc), list_tools_(std::move(list_tools)), tool_exists_(std::move(tool_exists)), call_tool_(std::move(call_tool)),
-          shutdown_(std::move(shutdown)), work_(asio::make_work_guard(ioc)) {
+        : ioc_(ioc), list_tools_(base::move(list_tools)), tool_exists_(base::move(tool_exists)), call_tool_(base::move(call_tool)),
+          shutdown_(base::move(shutdown)), work_(asio::make_work_guard(ioc)) {
         inflight_.reserve(k_max_inflight_calls);
 #if !defined(_WIN32)
         if (::pipe2(reader_wake_, O_CLOEXEC | O_NONBLOCK) != 0) {
@@ -390,31 +387,31 @@ private:
             if (oversized) {
                 ReaderEvent event;
                 event.kind = ReaderEvent::Kind::OVERSIZE;
-                if (!enqueue(std::move(event))) {
+                if (!enqueue(base::move(event))) {
                     return;
                 }
             } else if (!current.empty()) {
-                base::String line = std::move(current);
+                base::String line = base::move(current);
                 current.clear();
                 if (!line.empty() && line.back() == '\r') {
                     line.pop_back();
                 }
                 ReaderEvent event;
                 event.kind = ReaderEvent::Kind::LINE;
-                event.data = std::move(line);
-                if (!enqueue(std::move(event))) {
+                event.data = base::move(line);
+                if (!enqueue(base::move(event))) {
                     return;
                 }
             }
 
             ReaderEvent eof;
             eof.kind = ReaderEvent::Kind::EOF;
-            base::ignore = enqueue(std::move(eof));
+            base::ignore = enqueue(base::move(eof));
         } else if (saw_error) {
             ReaderEvent event;
             event.kind = ReaderEvent::Kind::ERROR;
             event.data = read_error.empty() ? base::String("unknown stdin read error") : read_error;
-            base::ignore = enqueue(std::move(event));
+            base::ignore = enqueue(base::move(event));
         }
     }
 
@@ -430,7 +427,7 @@ private:
 
                 ReaderEvent event;
                 event.kind = ReaderEvent::Kind::OVERSIZE;
-                if (!enqueue(std::move(event))) {
+                if (!enqueue(base::move(event))) {
                     return false;
                 }
 
@@ -461,7 +458,7 @@ private:
             pos = segment_end;
 
             if (newline != nullptr) {
-                base::String line = std::move(current);
+                base::String line = base::move(current);
                 current.clear();
                 if (!line.empty() && line.back() == '\r') {
                     line.pop_back();
@@ -469,8 +466,8 @@ private:
 
                 ReaderEvent event;
                 event.kind = ReaderEvent::Kind::LINE;
-                event.data = std::move(line);
-                if (!enqueue(std::move(event))) {
+                event.data = base::move(line);
+                if (!enqueue(base::move(event))) {
                     return false;
                 }
 
@@ -573,7 +570,7 @@ private:
                     return false;
                 }
 
-                queue_.push_back(std::move(event));
+                queue_.push_back(base::move(event));
                 queued_bytes_ += line_bytes;
                 if (!drain_scheduled_) {
                     drain_scheduled_ = true;
@@ -689,7 +686,7 @@ private:
                     continue;
                 }
 
-                output = std::move(out_messages_.front());
+                output = base::move(out_messages_.front());
                 out_messages_.pop_front();
             }
 
@@ -775,10 +772,10 @@ private:
                                                {"error",
                                                 {{"code", "EngineFailure"},
                                                  {"message", "Completed export wrapper failed"},
-                                                 {"published_artifacts", std::move(paths)}}}});
+                                                 {"published_artifacts", base::move(paths)}}}});
             }
             if (modern) add_modern_result_fields(result);
-            auto wire = dump_json(Json{{"jsonrpc", "2.0"}, {"id", id}, {"result", std::move(result)}});
+            auto wire = dump_json(Json{{"jsonrpc", "2.0"}, {"id", id}, {"result", base::move(result)}});
             wire.push_back('\n');
             if (wire.size() > k_max_response_bytes) return fence_failure("published report exceeds limit");
             bool written = false;
@@ -797,8 +794,8 @@ private:
         }
     }
 
-    bool write_all(const char *data, std::size_t size) noexcept {
-        std::size_t offset = 0;
+    bool write_all(const char *data, usize size) noexcept {
+        usize offset = 0;
 #if defined(_WIN32)
         const auto raw = _get_osfhandle(_fileno(stdout));
         if (raw < 0) {
@@ -809,7 +806,7 @@ private:
             if (writer_abort_.load(std::memory_order_seq_cst)) {
                 return false;
             }
-            const std::size_t remaining = size - offset;
+            const usize remaining = size - offset;
             const DWORD chunk = static_cast<DWORD>(remaining < 0x7fffffffu ? remaining : 0x7fffffffu);
             DWORD written = 0;
             if (!::WriteFile(handle, data + offset, chunk, &written, nullptr)) {
@@ -828,10 +825,10 @@ private:
             if (writer_abort_.load(std::memory_order_seq_cst)) {
                 return false;
             }
-            const std::size_t remaining = size - offset;
+            const usize remaining = size - offset;
             const ssize_t n = ::write(STDOUT_FILENO, data + offset, remaining);
             if (n > 0) {
-                offset += static_cast<std::size_t>(n);
+                offset += static_cast<usize>(n);
                 continue;
             }
             if (n < 0) {
@@ -990,7 +987,7 @@ private:
                 return false;
             }
             try {
-                out_messages_.push_back({std::move(message)});
+                out_messages_.push_back({base::move(message)});
             } catch (...) {
                 if (out_budget_used_ >= reserved) {
                     out_budget_used_ -= reserved;
@@ -1022,9 +1019,9 @@ private:
         auto token = asio::use_awaitable;
         co_await asio::async_initiate<decltype(token), void()>(
             [this](auto handler) {
-                output_waiters_.push_back(OutputWaiter::from([h = std::move(handler)]() mutable noexcept {
+                output_waiters_.push_back(OutputWaiter::from([h = base::move(handler)]() mutable noexcept {
                     try {
-                        auto fn = std::move(h);
+                        auto fn = base::move(h);
                         fn();
                     } catch (...) {}
                 }));
@@ -1034,10 +1031,10 @@ private:
 
     void resume_output_waiters() noexcept {
         while (!output_waiters_.empty()) {
-            ArmedWaiter armed(std::move(output_waiters_.front()));
+            ArmedWaiter armed(base::move(output_waiters_.front()));
             output_waiters_.pop_front();
             try {
-                asio::post(ioc_.get_executor(), std::move(armed));
+                asio::post(ioc_.get_executor(), base::move(armed));
             } catch (...) {
                 // ArmedWaiter's destructor resumes the suspended coroutine inline if post threw before moving.
             }
@@ -1090,7 +1087,7 @@ private:
             Json response = make_object<Json>();
             response["jsonrpc"] = "2.0";
             response["id"] = id;
-            response["result"] = std::move(result);
+            response["result"] = base::move(result);
             co_return co_await send_wire(response);
         } catch (...) {
             fatal_shutdown("cannot build MCP result response");
@@ -1104,7 +1101,7 @@ private:
             error["jsonrpc"] = "2.0";
             error["id"] = is_valid_id(id) ? id : Json(nullptr);
             error["error"] = Json{{"code", code}, {"message", to_std_sv(message)}};
-            if (!data.is_null()) error["error"]["data"] = std::move(data);
+            if (!data.is_null()) error["error"]["data"] = base::move(data);
             const WireStatus status = co_await send_wire(error);
             if (status == WireStatus::TOO_LARGE) {
                 fatal_shutdown("MCP error response exceeded the 16 MiB limit");
@@ -1119,7 +1116,7 @@ private:
     // Generic protocol results: if the response is over budget, replace it
     // with a bounded protocol resource error rather than silently dropping it.
     asio::awaitable<bool> send_result(const Json &id, Json result) {
-        const WireStatus status = co_await send_result_status(id, std::move(result));
+        const WireStatus status = co_await send_result_status(id, base::move(result));
         if (status == WireStatus::OK) {
             co_return true;
         }
@@ -1159,7 +1156,7 @@ private:
                         break;
                     }
 
-                    event = std::move(queue_.front());
+                    event = base::move(queue_.front());
                     queue_.pop_front();
                     if (event.kind == ReaderEvent::Kind::LINE) {
                         queued_bytes_ -= event.data.size();
@@ -1239,7 +1236,7 @@ private:
         if (!parsed) {
             co_return co_await send_error(nullptr, -32700, "Parse error");
         }
-        Json req = std::move(*parsed);
+        Json req = base::move(*parsed);
 
         if (req.is_array()) {
             co_return co_await send_error(nullptr, -32600, "Batch requests are not supported");
@@ -1322,7 +1319,7 @@ private:
                 const auto requested = json_sv(meta.at(to_std_sv(k_protocol_version_key)));
                 if (requested != k_modern_version) {
                     Json data = {{"supported", supported_versions()}, {"requested", to_std_sv(requested)}};
-                    co_return co_await send_error(id, -32022, "Unsupported protocol version", std::move(data));
+                    co_return co_await send_error(id, -32022, "Unsupported protocol version", base::move(data));
                 }
                 if (!meta.contains(to_std_sv(k_client_capabilities_key)) || !meta.at(to_std_sv(k_client_capabilities_key)).is_object()) {
                     co_return co_await send_error(id, -32602, "Invalid params: _meta client capabilities object required");
@@ -1342,7 +1339,7 @@ private:
                                {"instructions", to_std_sv(instructions)}};
                 add_modern_result_fields(result);
                 add_cache_fields(result);
-                co_return co_await send_result(id, std::move(result));
+                co_return co_await send_result(id, base::move(result));
             }
 
             if (method == "initialize") {
@@ -1369,7 +1366,7 @@ private:
                                {"capabilities", {{"tools", make_object<Json>()}}},
                                {"serverInfo", server_info()},
                                {"instructions", to_std_sv(instructions)}};
-                if (!co_await send_result(id, std::move(result))) {
+                if (!co_await send_result(id, base::move(result))) {
                     co_return false;
                 }
                 state_ = ServerState::INITIALIZED_PENDING;
@@ -1379,7 +1376,7 @@ private:
             if (method == "ping") {
                 Json result = make_object<Json>();
                 if (modern) add_modern_result_fields(result);
-                co_return co_await send_result(id, std::move(result));
+                co_return co_await send_result(id, base::move(result));
             }
 
             if (method == "tools/list") {
@@ -1410,12 +1407,12 @@ private:
                     tools_list = tools_raw["tools"];
                 }
 
-                Json result = {{"tools", std::move(tools_list)}};
+                Json result = {{"tools", base::move(tools_list)}};
                 if (modern) {
                     add_modern_result_fields(result);
                     add_cache_fields(result);
                 }
-                co_return co_await send_result(id, std::move(result));
+                co_return co_await send_result(id, base::move(result));
             }
 
             if (method == "tools/call") {
@@ -1443,7 +1440,7 @@ private:
                     co_return co_await send_error(id, -32602, base::String("Unknown tool: ") + tool_name);
                 }
 
-                co_return co_await start_tool_call(id, std::move(tool_name), std::move(arguments), modern);
+                co_return co_await start_tool_call(id, base::move(tool_name), base::move(arguments), modern);
             }
 
             co_return co_await send_error(id, -32601, base::String("Method not found: ") + method);
@@ -1583,7 +1580,7 @@ private:
             call->cancel = std::make_shared<asio::cancellation_signal>();
             if (call->live_export) {
                 call->execution->report = [self = shared_from_this(), id, modern](Json payload) -> const char * {
-                    return self->publish_report(id, std::move(payload), modern);
+                    return self->publish_report(id, base::move(payload), modern);
                 };
                 call->execution->abort_transport = [self = shared_from_this()](const char *reason) { self->post_writer_failure(reason); };
             }
@@ -1600,11 +1597,11 @@ private:
             auto self = shared_from_this();
             asio::co_spawn(
                 ioc_.get_executor(),
-                [self, call, name = std::move(name), arguments = std::move(arguments)]() mutable -> asio::awaitable<void> {
-                    co_await self->run_tool_call(call, std::move(name), std::move(arguments));
+                [self, call, name = base::move(name), arguments = base::move(arguments)]() mutable -> asio::awaitable<void> {
+                    co_await self->run_tool_call(call, base::move(name), base::move(arguments));
                 },
-                asio::bind_cancellation_slot(call->cancel->slot(),
-                                             [self, call](std::exception_ptr error) { self->on_call_completion(call, std::move(error)); }));
+                asio::bind_cancellation_slot(
+                    call->cancel->slot(), [self, call](std::exception_ptr error) { self->on_call_completion(call, base::move(error)); }));
         } catch (...) {
             spawn_failed = true;
         }
@@ -1637,7 +1634,7 @@ private:
         base::String error_message;
 
         try {
-            Json payload = co_await call_tool_(std::move(name), std::move(arguments), call->execution);
+            Json payload = co_await call_tool_(base::move(name), base::move(arguments), call->execution);
             call->tool_finished = true;
             if (call->watchdog) call->watchdog->cancel();
 
@@ -1663,8 +1660,8 @@ private:
                 co_return;
             }
 
-            Json result = make_tool_result(std::move(payload));
-            co_await deliver_tool_result(call, std::move(result));
+            Json result = make_tool_result(base::move(payload));
+            co_await deliver_tool_result(call, base::move(result));
             co_return;
         } catch (const std::system_error &error) {
             if (call->cancel_requested && is_operation_aborted_code(error)) {
@@ -1695,8 +1692,8 @@ private:
                 erase_inflight(call);
                 maybe_finish_graceful();
                 break;
-            case FailureDelivery::TOOL_ERROR: co_await deliver_tool_error(call, std::move(error_code), std::move(error_message)); break;
-            case FailureDelivery::GENERIC: co_await deliver_generic_error(call, std::move(error_message)); break;
+            case FailureDelivery::TOOL_ERROR: co_await deliver_tool_error(call, base::move(error_code), base::move(error_message)); break;
+            case FailureDelivery::GENERIC: co_await deliver_generic_error(call, base::move(error_message)); break;
             case FailureDelivery::NONE: break;
         }
         co_return;
@@ -1707,7 +1704,7 @@ private:
         bounded_message.resize(utf8_prefix(bounded_message, 16384));
         auto result =
             make_tool_result(Json{{"ok", false}, {"error", {{"code", to_std_sv(code)}, {"message", to_std_sv(bounded_message)}}}});
-        result["content"][0]["text"] = to_std_string(bounded_message);
+        result["content"][0]["text"] = to_std_sv(bounded_message);
         return result;
     }
 
@@ -1721,11 +1718,11 @@ private:
         }
         call->response_started = true;
 
-        const WireStatus status = co_await send_result_status(call->id, std::move(result), call->modern);
+        const WireStatus status = co_await send_result_status(call->id, base::move(result), call->modern);
         if (status == WireStatus::TOO_LARGE && !fatal_.load(std::memory_order_acquire)) {
             Json fallback = make_tool_error_result("ResourceLimit", "Tool response exceeds the 16 MiB transport limit; "
                                                                     "the requested operation may already have completed.");
-            const WireStatus fallback_status = co_await send_result_status(call->id, std::move(fallback), call->modern);
+            const WireStatus fallback_status = co_await send_result_status(call->id, base::move(fallback), call->modern);
             if (fallback_status == WireStatus::TOO_LARGE) {
                 fatal_shutdown("tool resource-limit response exceeded 16 MiB");
             }
@@ -1749,11 +1746,11 @@ private:
         call->response_started = true;
 
         Json result = make_tool_error_result(code, message);
-        const WireStatus status = co_await send_result_status(call->id, std::move(result), call->modern);
+        const WireStatus status = co_await send_result_status(call->id, base::move(result), call->modern);
         if (status == WireStatus::TOO_LARGE && !fatal_.load(std::memory_order_acquire)) {
             // Fall back to a tiny bounded resource error.
             Json fallback = make_tool_error_result("ResourceLimit", "Tool error exceeds the 16 MiB transport limit.");
-            if (co_await send_result_status(call->id, std::move(fallback), call->modern) == WireStatus::TOO_LARGE) {
+            if (co_await send_result_status(call->id, base::move(fallback), call->modern) == WireStatus::TOO_LARGE) {
                 fatal_shutdown("tool error response exceeded 16 MiB");
             }
         }
@@ -1777,7 +1774,7 @@ private:
             message = "Unknown application error";
         }
         Json result = make_tool_error_result("EngineFailure", message);
-        const WireStatus status = co_await send_result_status(call->id, std::move(result), call->modern);
+        const WireStatus status = co_await send_result_status(call->id, base::move(result), call->modern);
         if (status == WireStatus::TOO_LARGE) {
             fatal_shutdown("generic tool error response exceeded 16 MiB");
         }
@@ -1929,8 +1926,8 @@ int serve_stdio_async(UniqueFn<Json()> list_tools, UniqueFn<bool(base::StrView)>
         asio::io_context ioc;
         std::shared_ptr<Session> session;
         try {
-            session =
-                std::make_shared<Session>(ioc, std::move(list_tools), std::move(tool_exists), std::move(call_tool), std::move(shutdown));
+            session = std::make_shared<Session>(ioc, base::move(list_tools), base::move(tool_exists), base::move(call_tool),
+                                                base::move(shutdown));
             session->start_threads();
         } catch (...) {
             if (session) {

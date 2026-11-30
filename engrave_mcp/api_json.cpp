@@ -2,10 +2,7 @@
 
 #include <cassert>
 #include <charconv>
-#include <cmath>
 #include <initializer_list>
-#include <numeric>
-#include <utility>
 
 #include <base/algo.h>
 #include <base/fmt.h>
@@ -23,7 +20,7 @@ using detail::invalid_error;
 Json fraction_json(engrave::Fraction f, bool meter = false) {
     if (!meter) {
         if (!f.num) return Json("0");
-        auto d = std::gcd(f.num, f.den);
+        auto d = base::gcd(f.num, f.den);
         f.num /= d;
         f.den /= d;
     }
@@ -82,7 +79,7 @@ const char *kind(engrave::ValueKind k) {
         case engrave::ValueKind::OPAQUE: return "opaque";
     }
     assert(false);
-    std::unreachable();
+    base::unreachable();
 }
 
 const char *unit(engrave::Unit u) {
@@ -94,7 +91,7 @@ const char *unit(engrave::Unit u) {
         case engrave::Unit::DEGREE: return "degree";
     }
     assert(false);
-    std::unreachable();
+    base::unreachable();
 }
 } // namespace
 
@@ -113,7 +110,7 @@ base::StrView grace_kind_name(engrave::GraceKind kind) {
         case Grace32After: return "after32";
     }
     assert(false);
-    std::unreachable();
+    base::unreachable();
 }
 
 base::Optional<engrave::GraceKind> grace_kind(base::StrView name) {
@@ -566,7 +563,7 @@ Json encode(const engrave::Capabilities &c) {
             case engrave::Format::MNX: return "mnx";
         }
         assert(false);
-        std::unreachable();
+        base::unreachable();
     };
     auto render = [](engrave::RenderFormat f) -> const char * {
         switch (f) {
@@ -575,7 +572,7 @@ Json encode(const engrave::Capabilities &c) {
             case engrave::RenderFormat::SVG: return "svg";
         }
         assert(false);
-        std::unreachable();
+        base::unreachable();
     };
     auto audio = [](engrave::AudioFormat f) -> const char * {
         switch (f) {
@@ -585,7 +582,7 @@ Json encode(const engrave::Capabilities &c) {
             case engrave::AudioFormat::MP3: return "mp3";
         }
         assert(false);
-        std::unreachable();
+        base::unreachable();
     };
     return {{"engine_version", to_std_sv(c.engine_version)},
             {"import_formats", mapped(c.import_formats, [&](auto f) { return Json(format(f)); })},

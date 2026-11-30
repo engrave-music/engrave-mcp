@@ -1,7 +1,6 @@
 #include <cassert>
 #include <cmath>
 #include <initializer_list>
-#include <utility>
 
 #include <base/algo.h>
 #include <base/array.h>
@@ -344,7 +343,7 @@ Check op_field_check(OpFieldKind kind) {
         case OpFieldKind::NAMED_PROPS: return list<check_prop>;
     }
     assert(false);
-    std::unreachable();
+    base::unreachable();
 }
 
 Result<void> validate_arguments(View name, const Json &j) {
@@ -462,7 +461,7 @@ Result<void> validate_arguments(View name, const Json &j) {
         return {};
     }
     assert(false);
-    std::unreachable();
+    base::unreachable();
 }
 } // namespace
 

@@ -2,7 +2,6 @@
 
 #include <charconv>
 #include <initializer_list>
-#include <numeric>
 
 #include <base/algo.h>
 #include <base/fmt.h>
@@ -218,7 +217,7 @@ private:
         }
         const auto numerator = value->num * ((2 << dots) - 1);
         const auto denominator = value->den * (1 << dots);
-        const auto divisor = std::gcd(numerator, denominator);
+        const auto divisor = base::gcd(numerator, denominator);
         if (numerator / divisor > INT32_MAX || denominator / divisor > INT32_MAX) {
             return fail(token, "invalid duration", "a duration representable in engine ticks");
         }

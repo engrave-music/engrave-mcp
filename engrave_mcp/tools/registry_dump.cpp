@@ -1,6 +1,5 @@
 #include <cstdio>
 #include <exception>
-#include <string>
 
 #ifdef _WIN32
 #include <fcntl.h>
@@ -15,8 +14,9 @@ int main() {
 #endif
     try {
         music::api::validate_registry();
-        const std::string text = music::dump_json(music::api::tools_json(), 2) + '\n';
+        const auto text = music::dump_json(music::api::tools_json(), 2);
         if (std::fwrite(text.data(), 1, text.size(), stdout) != text.size()) return 1;
+        if (std::fputc('\n', stdout) == EOF) return 1;
         if (std::fflush(stdout) != 0) return 1;
     } catch (const std::exception &error) {
         std::fprintf(stderr, "%s\n", error.what());

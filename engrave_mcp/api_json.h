@@ -1,12 +1,12 @@
 #pragma once
 
-#include <utility>
 #include <variant>
 
 #include <base/array.h>
 #include <base/expected.h>
 #include <base/optional.h>
 #include <base/string.h>
+#include <base/utility.h>
 #include <base/vec.h>
 #include <engrave/document.h>
 #include <engrave/edit.h>
@@ -67,10 +67,10 @@ Json encode(const base::Vec<engrave::ExportWarning> &);
 HostError api_error(const engrave::Error &);
 
 template <usize... I>
-constexpr auto op_names(std::index_sequence<I...>) {
+constexpr auto op_names(base::IndexSeq<I...>) {
     return base::Array{OpTraits<std::variant_alternative_t<I, engrave::Op>>::name...};
 }
 
-inline constexpr auto operation_names = op_names(std::make_index_sequence<std::variant_size_v<engrave::Op>>{});
+inline constexpr auto operation_names = op_names(base::MakeIndexSeq<std::variant_size_v<engrave::Op>>{});
 
 } // namespace music::api

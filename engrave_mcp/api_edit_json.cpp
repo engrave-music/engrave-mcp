@@ -1,6 +1,5 @@
 #include <cassert>
 #include <tuple>
-#include <utility>
 
 #include <base/fmt.h>
 #include <base/optional.h>
@@ -61,7 +60,7 @@ Operand operand_for(OpFieldKind kind) {
         case OpFieldKind::MEASURE_REF: return Operand::MEASURE;
         case OpFieldKind::STAFF_REF: return Operand::STAFF;
         case OpFieldKind::ANCHOR: return Operand::POSITION;
-        default: assert(false); std::unreachable();
+        default: assert(false); base::unreachable();
     }
 }
 
@@ -175,7 +174,7 @@ Result<engrave::Op> decode_typed_op(const Json &j, const DecodeContext &ctx) {
 }
 
 template <usize... I>
-Result<engrave::Op> decode_by_name(base::StrView name, const Json &j, const DecodeContext &ctx, std::index_sequence<I...>) {
+Result<engrave::Op> decode_by_name(base::StrView name, const Json &j, const DecodeContext &ctx, base::IndexSeq<I...>) {
     Result<engrave::Op> out = base::Unexpected(detail::invalid_error("unknown operation"));
     base::ignore = ((name == OpTraits<std::variant_alternative_t<I, engrave::Op>>::name ?
                          (out = decode_typed_op<std::variant_alternative_t<I, engrave::Op>>(j, ctx), true) :
@@ -188,7 +187,7 @@ Result<engrave::Op> decode_op(const Json &j, usize index, const ValueCatalogue &
     if (auto ok = detail::validate_op(j, index); !ok) return base::Unexpected(base::move(ok.error()));
     const auto name = json_sv(j.at("op"));
     const auto path = base::format("ops[{}]", index);
-    return decode_by_name(name, j, DecodeContext{index, path, catalogue}, std::make_index_sequence<std::variant_size_v<engrave::Op>>{});
+    return decode_by_name(name, j, DecodeContext{index, path, catalogue}, base::MakeIndexSeq<std::variant_size_v<engrave::Op>>{});
 }
 
 } // namespace
