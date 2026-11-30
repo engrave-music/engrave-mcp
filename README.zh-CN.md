@@ -149,8 +149,7 @@ build/release/engrave-mcp.exe --resources .runtime/assets `
 }
 ```
 
-在 Windows 上，打包后的二进制文件需要系统安装
-[Microsoft Visual C++ Redistributable (x64)](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist)（大多数 Windows 10/11 系统已预装）。
+在 Windows 10/11 上，打包后的二进制文件已静态链接所有第三方 C/C++ 库和 C++ 运行时，仅依赖系统自带的 Windows 系统库与 Universal CRT（无需额外安装 Visual C++ Redistributable）。
 
 ## 架构概览
 

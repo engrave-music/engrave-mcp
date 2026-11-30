@@ -246,10 +246,7 @@ because release debug symbols live externally in PDB files (it accepts
 `--no-strip` for compatibility). Both packagers leave the staged `build/<profile>` binary untouched, record
 `unstripped_executable_sha256` in `manifest.json`, verify that no non-system or
 non-glibc shared libraries are linked, collect third-party notices for all
-statically linked dependencies, and stage assets directly from `vendor/engrave`. The Windows packager intentionally omits
-Microsoft Visual C++
-runtime DLLs (`vcruntime*.dll`, `msvcp*.dll`, etc.); Windows users rely on the
-system [Microsoft Visual C++ Redistributable (x64)](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist).
+statically linked dependencies, and stage assets directly from `vendor/engrave`. The Windows packager validates that the executable imports only built-in Windows system and Universal CRT DLLs (all third-party C/C++ libraries and the C++ runtime are statically linked, so no Visual C++ Redistributable installation is needed on Windows 10/11).
 Pass the optional `--soundfont` argument to copy a SoundFont
 into the bundle (custom SoundFonts other than `FluidR3Mono_GM.sf3` also require
 `--soundfont-license`). A packaged binary automatically resolves its adjacent

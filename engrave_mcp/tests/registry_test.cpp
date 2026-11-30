@@ -355,6 +355,23 @@ TEST(Vocabulary, FnRefAndUniqueFn) {
     music::UniqueFn<int()> empty_ref_target;
     engrave::FnRef<int()> unwrapped_empty = std::ref(empty_ref_target);
     EXPECT_FALSE(static_cast<bool>(unwrapped_empty));
+
+    struct MemberProbe {
+        int value = 0;
+
+        int bump(int x) const { return value + x; }
+    };
+
+    static_assert(!std::is_constructible_v<music::FnRef<int(const MemberProbe &, int)>, decltype(&MemberProbe::bump)>);
+    static_assert(!std::is_constructible_v<engrave::FnRef<int(const MemberProbe &)>, decltype(&MemberProbe::value)>);
+    static_assert(std::is_constructible_v<music::FnRef<int(const MemberProbe &, int)>, music::NontypeT<&MemberProbe::bump>>);
+
+    const music::Json empty_json = "";
+    const char *null_cstr = nullptr;
+    EXPECT_FALSE(empty_json == null_cstr);
+    EXPECT_FALSE(null_cstr == empty_json);
+    EXPECT_TRUE(empty_json != null_cstr);
+    EXPECT_TRUE(null_cstr != empty_json);
 }
 
 TEST(Vocabulary, UniqueFnStorage) {

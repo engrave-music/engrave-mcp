@@ -151,7 +151,7 @@ def main():
                 "files": manifest,
                 "total_bytes": sum(p["bytes"] for p in manifest.values()),
                 "unstripped_executable_sha256": unstripped_executable_sha256,
-                "note": "Relocatable Windows package with third-party licenses. Requires the system Microsoft Visual C++ Redistributable (x64).",
+                "note": "Relocatable Windows package with third-party licenses. Statically linked against all third-party libraries; imports only built-in Windows system and Universal CRT DLLs.",
             },
             indent=2,
         ),

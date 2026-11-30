@@ -297,9 +297,9 @@ inline bool operator!=(const music::Json &left, const std::string &right) { retu
 
 inline bool operator!=(const std::string &left, const music::Json &right) { return !(right == left); }
 
-inline bool operator==(const music::Json &left, const char *right) { return left == base::StrView(right); }
+inline bool operator==(const music::Json &left, const char *right) { return right != nullptr && left == base::StrView(right); }
 
-inline bool operator==(const char *left, const music::Json &right) { return right == base::StrView(left); }
+inline bool operator==(const char *left, const music::Json &right) { return left != nullptr && right == base::StrView(left); }
 
 inline bool operator!=(const music::Json &left, const char *right) { return !(left == right); }
 

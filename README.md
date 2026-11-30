@@ -163,9 +163,7 @@ select another SoundFont):
 }
 ```
 
-On Windows, packaged binaries require the
-[Microsoft Visual C++ Redistributable (x64)](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist)
-(already installed on most Windows 10/11 systems).
+On Windows 10/11, packaged binaries link all third-party C/C++ libraries and the C++ runtime statically, importing only built-in Windows system and Universal CRT DLLs (no Visual C++ Redistributable installation required).
 
 ## Architecture overview
 
