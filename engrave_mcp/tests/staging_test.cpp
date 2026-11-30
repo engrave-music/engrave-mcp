@@ -1,12 +1,14 @@
 // Direct regression for the private staging and publication ACL contract.
-#include <cstddef>
 #include <random>
 #include <stdexcept>
 #include <string>
-#include <string_view>
 #include <system_error>
-#include <vector>
 
+#include <base/fmt.h>
+#include <base/str_view.h>
+#include <base/string.h>
+#include <base/utility.h>
+#include <base/vec.h>
 #include <engrave/fs.h>
 #include <gtest/gtest.h>
 
@@ -16,6 +18,7 @@
 #endif
 #include <windows.h>
 #include <aclapi.h>
+#include <engrave/fs_win32.h>
 #include <sddl.h>
 #pragma comment(lib, "advapi32.lib")
 #else
@@ -29,13 +32,13 @@
 namespace {
 
 #ifdef _WIN32
-std::wstring to_wide_or_throw(std::string_view path) {
+std::wstring to_wide_or_throw(base::StrView path) {
     auto wide = engrave::fs::to_wide(path);
-    if (!wide) throw std::system_error(wide.error().code, wide.error().message);
+    if (!wide) throw std::system_error(wide.error().code, wide.error().message.c_str());
     return std::move(*wide);
 }
 
-music::HashSet<std::wstring> dacl_sids(std::string_view path, bool *protected_dacl = nullptr) {
+music::HashSet<std::wstring> dacl_sids(base::StrView path, bool *protected_dacl = nullptr) {
     const std::wstring wpath = to_wide_or_throw(path);
     PACL dacl = nullptr;
     PSECURITY_DESCRIPTOR descriptor = nullptr;
@@ -76,7 +79,7 @@ music::HashSet<std::wstring> dacl_sids(std::string_view path, bool *protected_da
     return sids;
 }
 
-std::wstring dacl_sddl(std::string_view path) {
+std::wstring dacl_sddl(base::StrView path) {
     const std::wstring wpath = to_wide_or_throw(path);
     PACL dacl = nullptr;
     PSECURITY_DESCRIPTOR descriptor = nullptr;
@@ -105,7 +108,7 @@ std::wstring dacl_sddl(std::string_view path) {
     return sddl;
 }
 
-void check_private_acl(std::string_view stage, bool require_protected = true) {
+void check_private_acl(base::StrView stage, bool require_protected = true) {
     bool protected_dacl = false;
     const auto sids = dacl_sids(stage, &protected_dacl);
     EXPECT_FALSE(sids.empty()) << "staging directory has no access ACE";
@@ -115,7 +118,7 @@ void check_private_acl(std::string_view stage, bool require_protected = true) {
     EXPECT_FALSE(sids.contains(L"S-1-5-32-545")) << "staging grants BUILTIN\\Users";
 }
 
-void grant_users_full(std::string_view path, bool protect = false) {
+void grant_users_full(base::StrView path, bool protect = false) {
     std::wstring wpath = to_wide_or_throw(path);
     PSID users = nullptr;
     ASSERT_NE(ConvertStringSidToSidW(L"S-1-5-32-545", &users), FALSE);
@@ -129,7 +132,7 @@ void grant_users_full(std::string_view path, bool protect = false) {
     } free_sid{users};
 
     const auto acl_size = static_cast<DWORD>(sizeof(ACL) + sizeof(ACCESS_ALLOWED_ACE) - sizeof(DWORD) + GetLengthSid(users));
-    std::vector<std::byte> buffer(acl_size);
+    base::Vec<base::u8> buffer(acl_size);
     auto *acl = reinterpret_cast<ACL *>(buffer.data());
     ASSERT_NE(InitializeAcl(acl, acl_size, ACL_REVISION), FALSE);
     ASSERT_NE(AddAccessAllowedAce(acl, ACL_REVISION, GENERIC_ALL, users), FALSE);
@@ -139,7 +142,7 @@ void grant_users_full(std::string_view path, bool protect = false) {
     ASSERT_EQ(result, ERROR_SUCCESS);
 }
 
-void check_publication_acl(std::string_view parent) {
+void check_publication_acl(base::StrView parent) {
     const auto directory = engrave::fs::join(parent, "publication");
     ASSERT_TRUE(engrave::fs::create_directories(directory));
     const auto reference = engrave::fs::join(directory, "reference.pdf");
@@ -172,7 +175,7 @@ void check_publication_acl(std::string_view parent) {
     EXPECT_EQ(dacl_sddl(protected_existing), protected_before);
 }
 #else
-void check_private_acl(std::string_view stage, bool = true) {
+void check_private_acl(base::StrView stage, bool = true) {
     const auto st = engrave::fs::status(stage);
     ASSERT_TRUE(st);
     EXPECT_EQ(st->perms & 0700u, 0700u);
@@ -181,7 +184,8 @@ void check_private_acl(std::string_view stage, bool = true) {
 #endif
 
 TEST(Staging, Utf8PrefixNeverSplitsCodePoint) {
-    std::string text(1023, 'a');
+    base::String text;
+    text.append(1023, 'a');
     text += "\xF0\x9F\x98\x80"; // U+1F600, four bytes
     const auto cut = music::utf8_prefix(text, 1024);
     EXPECT_EQ(cut, 1023u);
@@ -203,13 +207,13 @@ TEST(Staging, PrivateDirectoryAndPublicationAcl) {
     std::random_device random;
     const auto temp = engrave::fs::temp_directory_path();
     ASSERT_TRUE(temp);
-    const auto parent = engrave::fs::join(*temp, "engrave-staging-test-" + std::to_string(random()) + "-" + std::to_string(random()));
+    const auto parent = engrave::fs::join(*temp, base::format("engrave-staging-test-{}-{}", random(), random()));
     ASSERT_TRUE(engrave::fs::create_directories(parent));
 
     struct Cleanup {
-        std::string path;
+        base::String path;
 
-        ~Cleanup() { (void) engrave::fs::remove_all(path); }
+        ~Cleanup() { base::ignore = engrave::fs::remove_all(path); }
     } cleanup{parent};
 
 #ifndef _WIN32

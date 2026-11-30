@@ -1,10 +1,10 @@
 #pragma once
 
-#include <chrono>
 #include <cstdio>
 #include <cstdlib>
-#include <string>
 
+#include <base/string.h>
+#include <base/time.h>
 #include <base/utility.h>
 #include <engrave/fs.h>
 
@@ -16,24 +16,25 @@ namespace music::api {
 // response runs through the synchronous report callback (including transport
 // serialization/write) and session resume.
 struct ExportTiming {
-    using Clock = std::chrono::steady_clock;
+    using Clock = base::SteadyClock;
     Json phases = make_object<Json>();
-    std::string mode;
-    std::string destination;
-    Clock::time_point last = Clock::now();
+    base::String mode;
+    base::String destination;
+    base::TimePoint last = Clock::now();
 
-    ExportTiming(std::string m, std::string p) : mode(base::move(m)), destination(base::move(p)) {}
+    ExportTiming(base::String m, base::String p) : mode(base::move(m)), destination(base::move(p)) {}
 
-    void add(const char *name, Clock::time_point start) {
-        auto now = Clock::now();
-        phases[name] = json_value<double>(phases, name, 0.0) + std::chrono::duration<double, std::milli>(now - start).count();
+    void add(const char *name, base::TimePoint start) {
+        const auto now = Clock::now();
+        phases[name] = json_value<double>(phases, name, 0.0) + static_cast<double>((now - start).as_ns()) * 1e-6;
         last = now;
     }
 
     void finish() {
         add("response", last);
         if (std::getenv("ENGRAVE_MCP_PROFILE_EXPORT")) {
-            auto line = dump_json(Json{{"mode", mode}, {"destination", engrave::fs::to_generic(destination)}, {"phases_ms", phases}});
+            auto line = dump_json(
+                Json{{"mode", to_std_sv(mode)}, {"destination", to_std_sv(engrave::fs::to_generic(destination))}, {"phases_ms", phases}});
             std::fprintf(stderr, "EXPORT_TIMING %s\n", line.c_str());
         }
     }

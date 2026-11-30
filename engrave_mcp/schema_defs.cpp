@@ -1,16 +1,18 @@
 #include "schema_defs.h"
 
 #include <cassert>
-#include <cstddef>
 #include <initializer_list>
-#include <span>
 #include <stdexcept>
-#include <string>
-#include <string_view>
 #include <utility>
+
+#include <base/span.h>
+#include <base/str_view.h>
+#include <base/string.h>
+#include <base/utility.h>
 
 #include "containers.h"
 #include "op_defs.h"
+#include "types.h"
 
 namespace music::api {
 namespace {
@@ -18,7 +20,7 @@ namespace {
 using SchemaBuilder = Json (*)();
 
 struct FieldSpec {
-    std::string_view key;
+    base::StrView key;
     SchemaBuilder build;
 };
 
@@ -30,11 +32,11 @@ struct ToolDef {
     bool destructive;
 };
 
-[[gnu::noinline]] Json str_list(std::initializer_list<std::string_view> values) {
+[[gnu::noinline]] Json str_list(std::initializer_list<base::StrView> values) {
     Json arr = make_array<Json>();
     auto &items = arr.get_array();
     items.reserve(values.size());
-    for (const std::string_view v : values) items.emplace_back(v);
+    for (const base::StrView v : values) items.emplace_back(to_std_sv(v));
     return arr;
 }
 
@@ -49,11 +51,11 @@ struct ToolDef {
 [[gnu::noinline]] Json schema_array(Json item) {
     Json out = make_object<Json>();
     out["type"] = "array";
-    out["items"] = std::move(item);
+    out["items"] = base::move(item);
     return out;
 }
 
-[[gnu::noinline]] Json choices(std::initializer_list<std::string_view> values) {
+[[gnu::noinline]] Json choices(std::initializer_list<base::StrView> values) {
     Json out = make_object<Json>();
     out["type"] = "string";
     out["enum"] = str_list(values);
@@ -67,7 +69,7 @@ struct ToolDef {
     for (const SchemaBuilder build : builders) items.push_back(build());
 
     Json out = make_object<Json>();
-    out["anyOf"] = std::move(arr);
+    out["anyOf"] = base::move(arr);
     out["description"] = description;
     return out;
 }
@@ -88,13 +90,13 @@ struct ToolDef {
     return out;
 }
 
-[[gnu::noinline]] Json object_from(std::span<const FieldSpec> fields, std::initializer_list<std::string_view> required) {
+[[gnu::noinline]] Json object_from(base::Span<const FieldSpec> fields, std::initializer_list<base::StrView> required) {
     Json props = make_object<Json>();
-    for (const FieldSpec &field : fields) props[field.key] = field.build();
+    for (const FieldSpec &field : fields) props[to_std_sv(field.key)] = field.build();
 
     Json out = make_object<Json>();
     out["type"] = "object";
-    out["properties"] = std::move(props);
+    out["properties"] = base::move(props);
     out["required"] = str_list(required);
     out["additionalProperties"] = false;
     return out;
@@ -331,7 +333,7 @@ Json query_schema() {
 
 Json lane_content_schema() {
     Json content = long_text_schema();
-    content["description"] = std::string(phrase_grammar) + " " + phrase_grace_defaults;
+    content["description"] = to_std_sv(base::String(phrase_grammar) + " " + phrase_grace_defaults);
     return content;
 }
 
@@ -349,11 +351,11 @@ Json op_name_schema() {
     Json arr = make_array<Json>();
     auto &items = arr.get_array();
     items.reserve(op_specs().size());
-    for (const OpSpec &spec : op_specs()) items.emplace_back(std::string_view(spec.name.data(), spec.name.size()));
+    for (const OpSpec &spec : op_specs()) items.emplace_back(to_std_sv(spec.name));
 
     Json out = make_object<Json>();
     out["type"] = "string";
-    out["enum"] = std::move(arr);
+    out["enum"] = base::move(arr);
     return out;
 }
 
@@ -445,12 +447,12 @@ constexpr SchemaBuilder polymorphic_op_field_schema(base::StrView name) {
 }
 
 consteval bool verify_op_field_schemas() {
-    for (std::size_t i = 0; i < wire_op_specs.size(); ++i) {
+    for (usize i = 0; i < wire_op_specs.size(); ++i) {
         for (const OpFieldSpec &f : wire_op_specs[i].fields) {
             if (f.name == "op") return false;
             if (polymorphic_op_field_schema(f.name) != nullptr) continue;
             const SchemaBuilder expected = schema_for_kind(f.kind);
-            for (std::size_t j = i; j < wire_op_specs.size(); ++j) {
+            for (usize j = i; j < wire_op_specs.size(); ++j) {
                 for (const OpFieldSpec &g : wire_op_specs[j].fields) {
                     if (g.name == f.name && schema_for_kind(g.kind) != expected) return false;
                 }
@@ -463,11 +465,11 @@ consteval bool verify_op_field_schemas() {
 static_assert(verify_op_field_schemas());
 
 Json ops_schema() {
-    HashMap<std::string_view, SchemaBuilder> builders;
+    HashMap<base::StrView, SchemaBuilder> builders;
     builders.emplace("op", op_name_schema);
     for (const OpSpec &spec : op_specs()) {
         for (const OpFieldSpec &field : spec.fields) {
-            const std::string_view key(field.name.data(), field.name.size());
+            const base::StrView key = field.name;
             if (SchemaBuilder poly = polymorphic_op_field_schema(field.name)) {
                 builders.try_emplace(key, poly);
                 continue;
@@ -478,15 +480,15 @@ Json ops_schema() {
         }
     }
     Json props = make_object<Json>();
-    for (const auto &[key, build] : builders) props[key] = build();
+    for (const auto &[key, build] : builders) props[to_std_sv(key)] = build();
 
     Json item = make_object<Json>();
     item["type"] = "object";
-    item["properties"] = std::move(props);
+    item["properties"] = base::move(props);
     item["required"] = str_list({"op"});
     item["additionalProperties"] = false;
 
-    Json ops = schema_array(std::move(item));
+    Json ops = schema_array(base::move(item));
     ops["maxItems"] = 1024;
     return ops;
 }
@@ -606,7 +608,7 @@ Json runtime_configure_schema() {
     entry["name"] = def.name;
     entry["description"] = def.description;
     entry["inputSchema"] = def.schema();
-    entry["annotations"] = std::move(annotations);
+    entry["annotations"] = base::move(annotations);
     return entry;
 }
 
@@ -638,7 +640,7 @@ Json declared_tools() {
     };
     Json tools = make_array<Json>();
     auto &items = tools.get_array();
-    items.reserve(std::size(defs));
+    items.reserve(sizeof(defs) / sizeof(defs[0]));
     for (const ToolDef &def : defs) items.push_back(build_tool(def));
     return tools;
 }

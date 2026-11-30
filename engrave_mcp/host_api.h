@@ -1,8 +1,9 @@
 #pragma once
 
 #include <atomic>
-#include <memory>
 
+#include <base/box.h>
+#include <base/optional.h>
 #include <base/str_view.h>
 
 #include "api_output.h"
@@ -16,7 +17,15 @@ namespace music::api {
 // Session nonce + monotonic counter tokens are never reused. No Document escapes
 // to I/O threads; with_document is synchronous on the owner thread.
 struct HostApi {
-    static Result<std::unique_ptr<HostApi>> create(const engrave::EngineOptions &, ExportLimits = {});
+private:
+    struct PrivateTag {
+        explicit PrivateTag() = default;
+    };
+    struct Impl;
+
+public:
+    HostApi(PrivateTag, base::Box<Impl>);
+    static Result<base::Box<HostApi>> create(const engrave::EngineOptions &, ExportLimits = {});
     ~HostApi();
     HostApi(const HostApi &) = delete;
     HostApi &operator=(const HostApi &) = delete;
@@ -36,15 +45,13 @@ struct HostApi {
     Json drop_checkpoint(const Json &);
     Json runtime_info(const Json &);
 
-    Result<void> with_document(base::StrView token, std::optional<u64> expected_revision, FnRef<Result<void>(engrave::Document &)> fn);
+    Result<void> with_document(base::StrView token, base::Optional<u64> expected_revision, FnRef<Result<void>(engrave::Document &)> fn);
 
     // Current private asset paths; valid until the next owner-thread runtime change.
     Result<RuntimeOptions> runtime_options() const;
 
 private:
-    struct Impl;
-    explicit HostApi(std::unique_ptr<Impl>);
-    std::unique_ptr<Impl> impl_;
+    base::Box<Impl> impl_;
 };
 
 } // namespace music::api

@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 
-#include <cstddef>
-#include <cstdint>
 #include <initializer_list>
-#include <optional>
 #include <stdexcept>
 #include <string>
-#include <vector>
+#include <string_view>
 
+#include <base/optional.h>
 #include <base/str_view.h>
+#include <base/string.h>
 #include <base/traits.h>
 #include <base/utility.h>
 #include <glaze/json/generic.hpp>
@@ -167,6 +166,30 @@ static_assert(sizeof(Json) <= sizeof(glz::generic_u64));
 static_assert(sizeof(Json) == 32);
 #endif
 
+[[nodiscard]] inline std::string_view to_std_sv(base::StrView s) noexcept { return std::string_view(s.data(), s.size()); }
+
+[[nodiscard]] inline std::string to_std_string(base::StrView s) { return std::string(s.data(), s.size()); }
+
+[[nodiscard]] inline base::StrView json_sv(const Json &value) {
+    const auto &s = value.get<std::string>();
+    return base::StrView(s.data(), s.size());
+}
+
+[[nodiscard]] inline base::String json_string(const Json &value) {
+    const auto &s = value.get<std::string>();
+    return base::String(s.data(), s.size());
+}
+
+template <class V>
+decltype(auto) to_json_arg(V &&value) {
+    using Decayed = base::remove_cvref_t<V>;
+    if constexpr (base::SameAs<Decayed, base::String> || base::SameAs<Decayed, base::StrView>) {
+        return to_std_sv(value);
+    } else {
+        return base::forward<V>(value);
+    }
+}
+
 template <class J = Json>
 J make_array() {
     return J(typename J::array_t{});
@@ -180,7 +203,7 @@ J make_object() {
 template <class J = Json, class... V>
 J json_array(V &&...values) {
     J array = make_array<J>();
-    (array.get_array().emplace_back(J(base::forward<V>(values))), ...);
+    (array.get_array().emplace_back(J(to_json_arg(base::forward<V>(values)))), ...);
     return array;
 }
 
@@ -193,7 +216,7 @@ J json_array(std::initializer_list<J> values) {
 
 template <class J, class V>
 void json_push(J &array, V &&value) {
-    array.get_array().emplace_back(base::forward<V>(value));
+    array.get_array().emplace_back(to_json_arg(base::forward<V>(value)));
 }
 
 template <class J>
@@ -214,6 +237,12 @@ T json_value(const J &object, base::StrView key, T fallback) {
         return value;
     } else if constexpr (base::SameAs<T, bool>) {
         return value.template get<bool>();
+    } else if constexpr (base::SameAs<T, base::String>) {
+        const auto &s = value.template get<std::string>();
+        return base::String(s.data(), s.size());
+    } else if constexpr (base::SameAs<T, base::StrView>) {
+        const auto &s = value.template get<std::string>();
+        return base::StrView(s.data(), s.size());
     } else if constexpr (base::Integral<T> || base::FloatingPoint<T>) {
         return value.template as<T>();
     } else {
@@ -363,14 +392,14 @@ namespace music {
 
 // Repair emits one U+FFFD per maximal invalid subsequence.
 bool valid_utf8(base::StrView text) noexcept;
-std::string replace_invalid_utf8(base::StrView text);
+base::String replace_invalid_utf8(base::StrView text);
 
 // Non-throwing parse: the transport classifies errors from the result.
 template <class J = Json>
-std::optional<J> parse_json(base::StrView text);
+base::Optional<J> parse_json(base::StrView text);
 
 template <>
-std::optional<Json> parse_json<Json>(base::StrView text);
+base::Optional<Json> parse_json<Json>(base::StrView text);
 
 // Serialize with the wire UTF-8 rules; indent < 0 is compact, otherwise that
 // many spaces per level.

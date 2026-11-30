@@ -3,13 +3,13 @@
 #include <cstdio>
 #include <exception>
 #include <memory>
-#include <optional>
 #include <stdexcept>
-#include <string>
-#include <string_view>
 #include <system_error>
-#include <utility>
 
+#include <base/optional.h>
+#include <base/str_view.h>
+#include <base/string.h>
+#include <base/utility.h>
 #include <engrave/fs.h>
 
 #ifdef _WIN32
@@ -33,8 +33,8 @@ constexpr const char *usage_text = "Usage: engrave-mcp [--soundfont FILE.sf2|FIL
 enum class EarlyExit { NONE, HELP, VERSION };
 
 struct CliOptions {
-    std::string_view soundfont;
-    std::string_view resources;
+    base::StrView soundfont;
+    base::StrView resources;
     EarlyExit early_exit = EarlyExit::NONE;
 };
 
@@ -48,22 +48,22 @@ void print_help() {
                 usage_text);
 }
 
-std::optional<CliOptions> parse_cli(int argc, char **argv) noexcept {
+base::Optional<CliOptions> parse_cli(int argc, char **argv) noexcept {
     CliOptions cli;
     for (int i = 1; i < argc; ++i) {
-        const std::string_view arg(argv[i]);
+        const base::StrView arg(argv[i]);
         if (arg == "--soundfont" || arg == "--resources") {
             auto &value = arg == "--soundfont" ? cli.soundfont : cli.resources;
-            if (!value.empty() || i + 1 >= argc) return std::nullopt;
-            const std::string_view next(argv[++i]);
-            if (next.empty() || next.starts_with('-')) return std::nullopt;
+            if (!value.empty() || i + 1 >= argc) return base::nullopt;
+            const base::StrView next(argv[++i]);
+            if (next.empty() || next.starts_with('-')) return base::nullopt;
             value = next;
         } else if (arg == "--help" || arg == "-h") {
             if (cli.early_exit == EarlyExit::NONE) cli.early_exit = EarlyExit::HELP;
         } else if (arg == "--version" || arg == "-V") {
             if (cli.early_exit == EarlyExit::NONE) cli.early_exit = EarlyExit::VERSION;
         } else {
-            return std::nullopt;
+            return base::nullopt;
         }
     }
     return cli;
@@ -92,12 +92,14 @@ int run_server(int argc, char **argv) {
     }
 #endif
     try {
-        std::string exe_dir;
+        base::String exe_dir;
         if (cli->resources.empty()) {
-            exe_dir = std::string(engrave::fs::parent_path(current_executable_path()));
+            const auto exe_path = current_executable_path();
+            exe_dir = base::String(engrave::fs::parent_path(exe_path));
         } else if (cli->soundfont.empty()) {
             try {
-                exe_dir = std::string(engrave::fs::parent_path(current_executable_path()));
+                const auto exe_path = current_executable_path();
+                exe_dir = base::String(engrave::fs::parent_path(exe_path));
             } catch (const std::runtime_error &) {
                 // Explicit resources allow startup without sibling SoundFont discovery.
             }
@@ -107,20 +109,20 @@ int run_server(int argc, char **argv) {
             options.resources = engrave::fs::join(exe_dir, "assets");
         } else {
             auto abs = engrave::fs::absolute(cli->resources);
-            if (!abs) throw std::system_error(abs.error().code, abs.error().message);
-            options.resources = std::move(*abs);
+            if (!abs) throw std::system_error(abs.error().code, abs.error().message.c_str());
+            options.resources = base::move(*abs);
         }
         if (!cli->soundfont.empty()) {
             auto abs = engrave::fs::absolute(cli->soundfont);
-            if (!abs) throw std::system_error(abs.error().code, abs.error().message);
-            options.soundfonts.push_back(std::move(*abs));
+            if (!abs) throw std::system_error(abs.error().code, abs.error().message.c_str());
+            options.soundfonts.push_back(base::move(*abs));
         } else if (!exe_dir.empty()) {
             const auto default_soundfont = engrave::fs::join(exe_dir, "soundfonts", "FluidR3Mono_GM.sf3");
             if (engrave::fs::is_regular_file(default_soundfont)) {
                 options.soundfonts.push_back(default_soundfont);
             }
         }
-        AsyncSession session(std::move(options));
+        AsyncSession session(base::move(options));
         const bool hooks = test_hooks_enabled();
         return serve_stdio_async(
             [hooks] {
@@ -145,8 +147,8 @@ int run_server(int argc, char **argv) {
                 if (api::find_tool(name)) return true;
                 return hooks && (name == "test_owner_state" || name == "test_owner_sleep");
             },
-            [&session](std::string name, Json args, std::shared_ptr<RequestExecution> execution) {
-                return session.call(std::move(name), std::move(args), std::move(execution));
+            [&session](base::String name, Json args, std::shared_ptr<RequestExecution> execution) {
+                return session.call(base::move(name), base::move(args), base::move(execution));
             },
             [&session] { session.shutdown(); });
     } catch (const std::exception &e) {

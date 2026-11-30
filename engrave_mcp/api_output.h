@@ -1,10 +1,10 @@
 #pragma once
 
-#include <chrono>
-#include <memory>
-#include <optional>
-#include <string>
-#include <vector>
+#include <base/box.h>
+#include <base/optional.h>
+#include <base/string.h>
+#include <base/time.h>
+#include <base/vec.h>
 
 #include "api_json.h"
 #include "runtime_limits.h"
@@ -16,14 +16,14 @@ struct ExportTiming;
 enum class ExportKind { SCORE, RENDER, AUDIO, POSITIONS };
 
 struct Destination {
-    std::string path;
+    base::String path;
     bool directory = false;
-    std::string requested_path;
+    base::String requested_path;
 };
 
 struct ExportRequest {
-    std::string document;
-    std::optional<std::uint64_t> expected_revision;
+    base::String document;
+    base::Optional<u64> expected_revision;
     ExportKind kind = ExportKind::SCORE;
     Destination destination;
     engrave::ExportOptions score_options;
@@ -36,20 +36,20 @@ struct ExportRequest {
 };
 
 struct Artifact {
-    std::string mime;
-    std::string path;
-    std::uint64_t size = 0;
+    base::String mime;
+    base::String path;
+    u64 size = 0;
 };
 
 struct SoundFontAsset {
-    std::string source;
-    std::string copy;
+    base::String source;
+    base::String copy;
 };
 
 struct RuntimeOptions {
     int audio_sample_rate = engrave::EngineOptions{}.audio_sample_rate;
-    std::vector<std::string> fonts;
-    std::vector<SoundFontAsset> soundfonts;
+    base::Vec<base::String> fonts;
+    base::Vec<SoundFontAsset> soundfonts;
 };
 
 // Strict full decode, including option/format and destination compatibility.
@@ -61,8 +61,8 @@ using BeginPublication = FnRef<PublicationAdmission(FnRef<bool()> deadline_expir
 
 // Audio requests run prepare_audio_export and finish_audio_export back to back.
 Result<Json> live_export(engrave::Document &, const ExportRequest &, const ExportLimits &, FnRef<bool()> cancelled,
-                         std::chrono::steady_clock::time_point submitted, ExportTiming &, const RuntimeOptions &runtime = {},
-                         BeginPublication begin_publication = {}, std::vector<std::string> *visible_paths = nullptr);
+                         base::TimePoint submitted, ExportTiming &, const RuntimeOptions &runtime = {},
+                         BeginPublication begin_publication = {}, base::Vec<base::String> *visible_paths = nullptr);
 
 // An audio export between its owner-thread setup and its render: the staging
 // directory, the report inputs and an engrave::PreparedAudio, which holds the
@@ -70,26 +70,25 @@ Result<Json> live_export(engrave::Document &, const ExportRequest &, const Expor
 // edit or close the source meanwhile. Destroy it before the Engine.
 struct PreparedAudioExport {
     struct State;
-    explicit PreparedAudioExport(std::unique_ptr<State>) noexcept;
+    explicit PreparedAudioExport(base::Box<State>) noexcept;
     PreparedAudioExport(PreparedAudioExport &&) noexcept;
     PreparedAudioExport &operator=(PreparedAudioExport &&) noexcept;
     ~PreparedAudioExport();
 
-    std::unique_ptr<State> state;
+    base::Box<State> state;
 };
 
 // Owner thread. Validates the destination and mix, creates the staging
 // directory and calls Document::prepare_audio, whose revision becomes the
 // report's source_revision.
 Result<PreparedAudioExport> prepare_audio_export(engrave::Document &, const ExportRequest &, const ExportLimits &, FnRef<bool()> cancelled,
-                                                 std::chrono::steady_clock::time_point submitted, ExportTiming &,
-                                                 const RuntimeOptions &runtime = {});
+                                                 base::TimePoint submitted, ExportTiming &, const RuntimeOptions &runtime = {});
 
 // Any one thread; never touches a Document. Renders straight into staging,
 // destroys the engrave::PreparedAudio (freeing the Engine's audio render)
 // before begin_publication, then publishes and reports like live_export.
 // `cancelled` is polled only on the calling thread.
 Result<Json> finish_audio_export(PreparedAudioExport, FnRef<bool()> cancelled, ExportTiming &, BeginPublication begin_publication = {},
-                                 std::vector<std::string> *visible_paths = nullptr);
+                                 base::Vec<base::String> *visible_paths = nullptr);
 
 } // namespace music::api

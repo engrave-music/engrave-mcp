@@ -1,17 +1,23 @@
-#include <algorithm>
-#include <array>
 #include <cassert>
 #include <cmath>
-#include <span>
+#include <initializer_list>
 #include <utility>
+
+#include <base/algo.h>
+#include <base/array.h>
+#include <base/fmt.h>
+#include <base/span.h>
+#include <base/str_view.h>
+#include <base/string.h>
+#include <base/utility.h>
 
 #include "api_json_internal.h"
 #include "utf8_text.h"
 
 namespace music::api::detail {
 namespace {
-using View = std::string_view;
-using Check = Result<void> (*)(const Json &, const std::string &);
+using View = base::StrView;
+using Check = Result<void> (*)(const Json &, const base::String &);
 
 struct Field {
     View name;
@@ -19,109 +25,111 @@ struct Field {
     bool required = false;
 };
 
-Result<void> fail(const std::string &p, View why, View expected) {
-    auto message = (p.empty() ? "arguments" : p) + ": " + std::string(why) + "; expected " + std::string(expected);
+Result<void> fail(const base::String &p, View why, View expected) {
+    auto message = base::format("{}: {}; expected {}", p.empty() ? View("arguments") : p.view(), why, expected);
     // Unknown field names may contain NUL. Preserve the original diagnostic prefix.
-    message.erase(std::ranges::find(message, '\0'), message.end());
-    return std::unexpected(invalid_error(std::move(message)));
+    if (const usize nul = message.find('\0'); nul != base::String::npos) message.resize(nul);
+    return base::Unexpected(invalid_error(base::move(message)));
 }
 
-std::string child(const std::string &p, View key) { return p.empty() ? std::string(key) : p + "." + std::string(key); }
+base::String child(const base::String &p, View key) { return p.empty() ? base::String(key) : p + "." + key; }
 
-Result<void> object(const Json &j, const std::string &p, std::span<const Field> fields) {
+Result<void> object(const Json &j, const base::String &p, base::Span<const Field> fields) {
     if (!j.is_object()) return fail(p, "wrong type", "an object");
     for (const auto &field : fields) {
         if (field.required && !j.get_object().contains(field.name)) return fail(child(p, field.name), "missing field", "a value");
     }
     for (const auto &[key, v] : j.get_object()) {
-        auto it = std::ranges::find(fields, View(key), &Field::name);
-        if (it == fields.end()) return fail(child(p, key), "unknown field", "a supported parameter");
-        if (auto checked = it->check(v, child(p, key)); !checked) return checked;
+        const View key_view(key);
+        const auto *it = base::find_if(fields.begin(), fields.end(), [&](const Field &f) { return f.name == key_view; });
+        if (it == fields.end()) return fail(child(p, key_view), "unknown field", "a supported parameter");
+        if (auto checked = it->check(v, child(p, key_view)); !checked) return checked;
     }
     return {};
 }
 
-Result<void> object(const Json &j, const std::string &p, std::initializer_list<Field> fields) {
-    return object(j, p, std::span<const Field>(fields));
+Result<void> object(const Json &j, const base::String &p, std::initializer_list<Field> fields) {
+    return object(j, p, base::Span<const Field>(fields.begin(), fields.size()));
 }
 
 template <Check Item>
-Result<void> list(const Json &j, const std::string &p) {
+Result<void> list(const Json &j, const base::String &p) {
     if (!j.is_array()) return fail(p, "wrong type", "an array");
     for (usize i = 0; i < j.size(); ++i) {
-        if (auto checked = Item(j[i], p + "[" + std::to_string(i) + "]"); !checked) return checked;
+        if (auto checked = Item(j[i], base::format("{}[{}]", p, i)); !checked) return checked;
     }
     return {};
 }
 
 template <int Max>
-Result<void> text(const Json &j, const std::string &p) {
+Result<void> text(const Json &j, const base::String &p) {
     if (!j.is_string()) return fail(p, "wrong type", "a string");
-    const auto &s = j.get<std::string>();
+    const auto s = json_sv(j);
     if (utf8_exceeds_length(s, Max)) {
-        return fail(p, "text too long", "at most " + std::to_string(Max) + " Unicode characters");
+        return fail(p, "text too long", base::format("at most {} Unicode characters", Max));
     }
     return {};
 }
 
 template <int Min, int Max>
-Result<void> integer(const Json &j, const std::string &p) {
+Result<void> integer(const Json &j, const base::String &p) {
     if ((!j.holds<u64>() && !j.holds<i64>()) || j.as<double>() < Min || j.as<double>() > Max) {
-        return fail(p, "invalid integer", std::to_string(Min) + ".." + std::to_string(Max));
+        return fail(p, "invalid integer", base::format("{}..{}", Min, Max));
     }
     return {};
 }
 
-Result<void> choice(const Json &j, const std::string &p, std::initializer_list<View> choices) {
-    if (!j.is_string() || std::ranges::find(choices, View(j.get<std::string>())) == choices.end()) {
+Result<void> choice(const Json &j, const base::String &p, std::initializer_list<View> choices) {
+    if (!j.is_string() || base::find(choices.begin(), choices.end(), json_sv(j)) == choices.end()) {
         return fail(p, "invalid choice", "a listed token");
     }
     return {};
 }
 
-Result<void> boolean(const Json &j, const std::string &p) {
+Result<void> boolean(const Json &j, const base::String &p) {
     if (!j.is_boolean()) return fail(p, "wrong type", "true or false");
     return {};
 }
 
-Result<void> any(const Json &, const std::string &) { return {}; }
+Result<void> any(const Json &, const base::String &) { return {}; }
 
-Result<void> numeric(const Json &j, const std::string &p) {
+Result<void> numeric(const Json &j, const base::String &p) {
     if (!j.is_number() || !std::isfinite(j.as<double>())) return fail(p, "wrong type", "a finite number");
     return {};
 }
 
-Result<void> filename(const Json &j, const std::string &p) {
+Result<void> filename(const Json &j, const base::String &p) {
     if (auto checked = text<4096>(j, p); !checked) return checked;
-    if (j.get<std::string>().empty() || j.get<std::string>().find('\0') != std::string::npos) {
+    const auto s = json_sv(j);
+    if (s.empty() || s.find('\0') != View::npos) {
         return fail(p, "invalid path", "a nonempty path without NUL");
     }
     return {};
 }
 
-Result<void> xml_text(const Json &j, const std::string &p) {
+Result<void> xml_text(const Json &j, const base::String &p) {
     if (auto checked = text<4096>(j, p); !checked) return checked;
-    if (!validate_xml_text(j.get<std::string>())) return fail(p, "invalid XML character", "XML 1.0 text");
+    if (!validate_xml_text(json_sv(j))) return fail(p, "invalid XML character", "XML 1.0 text");
     return {};
 }
 
-Result<void> check_eid(const Json &j, const std::string &p) {
+Result<void> check_eid(const Json &j, const base::String &p) {
     if (!eid(j)) return fail(p, "invalid element ID", "a canonical EID");
     return {};
 }
 
-Result<void> check_revision(const Json &j, const std::string &p) {
+Result<void> check_revision(const Json &j, const base::String &p) {
     if (!decode_revision(j)) return fail(p, "invalid revision", "a canonical unsigned decimal string");
     return {};
 }
 
-Result<void> check_fraction(const Json &j, const std::string &p) {
+Result<void> check_fraction(const Json &j, const base::String &p) {
     if (!fraction(j)) return fail(p, "invalid fraction", "0 or numerator/positive-denominator");
     return {};
 }
 
 // Any address kind; only a query may name the page, system and spanner segment elements layout builds.
-Result<void> check_address(const Json &j, const std::string &p) {
+Result<void> check_address(const Json &j, const base::String &p) {
     const auto &kind = j.at("kind");
     if (kind == "segment") {
         return object(j, p,
@@ -147,13 +155,13 @@ Result<void> check_address(const Json &j, const std::string &p) {
 }
 
 // The engine refuses to edit what layout builds, so an edit operand's address must be a segment.
-Result<void> check_edit_address(const Json &j, const std::string &p) {
+Result<void> check_edit_address(const Json &j, const base::String &p) {
     if (j.at("kind") != "segment") return fail(child(p, "kind"), "address not editable", "segment");
     return check_address(j, p);
 }
 
 // A compact position or a segment address.
-Result<void> check_pos(const Json &j, const std::string &p) {
+Result<void> check_pos(const Json &j, const base::String &p) {
     if (j.is_object() && !j.contains("kind")) {
         return object(j, p,
                       {{"measure", integer<1, INT32_MAX>, true},
@@ -165,86 +173,86 @@ Result<void> check_pos(const Json &j, const std::string &p) {
     return check_edit_address(j, p);
 }
 
-Result<void> check_op_ref(const Json &j, const std::string &p) {
+Result<void> check_op_ref(const Json &j, const base::String &p) {
     return object(j, p, {{"from_op", integer<0, 1023>, true}, {"item", integer<0, 65535>, true}});
 }
 
-Result<void> check_edit_ref(const Json &j, const std::string &p) {
+Result<void> check_edit_ref(const Json &j, const base::String &p) {
     if (j.is_string()) return check_eid(j, p);
     if (j.is_object() && j.contains("kind")) return check_edit_address(j, p);
     return check_op_ref(j, p);
 }
 
-Result<void> check_query_target(const Json &j, const std::string &p) {
+Result<void> check_query_target(const Json &j, const base::String &p) {
     if (j.is_string()) return check_eid(j, p);
     if (j.is_object() && j.contains("kind")) return check_address(j, p);
     return fail(p, "wrong type", "an EID or address");
 }
 
 // Measure and staff operands: a positive 1-based ordinal, an EID or an earlier operation's element.
-Result<void> check_ordinal(const Json &j, const std::string &p) {
+Result<void> check_ordinal(const Json &j, const base::String &p) {
     if (j.is_number()) return integer<1, INT32_MAX>(j, p);
     if (j.is_object() && j.contains("kind")) return fail(p, "address not accepted", "a 1-based number, EID or {from_op,item}");
     return check_edit_ref(j, p);
 }
 
-Result<void> check_anchor(const Json &j, const std::string &p) {
+Result<void> check_anchor(const Json &j, const base::String &p) {
     if (is_relative_position(j)) return check_pos(j, p);
     return check_edit_ref(j, p);
 }
 
-Result<void> check_sf(const Json &j, const std::string &p) {
+Result<void> check_sf(const Json &j, const base::String &p) {
     if (j.is_string()) {
         if (auto checked = text<4096>(j, p); !checked) return checked;
-        if (j.get<std::string>().contains('\0')) return fail(p, "invalid SoundFont selector", "a string without NUL");
+        if (json_sv(j).contains('\0')) return fail(p, "invalid SoundFont selector", "a string without NUL");
     } else if (!j.is_null()) {
         return integer<0, INT32_MAX>(j, p);
     }
     return {};
 }
 
-Result<void> check_bit_depth(const Json &j, const std::string &p) {
+Result<void> check_bit_depth(const Json &j, const base::String &p) {
     if (auto checked = integer<0, 32>(j, p); !checked) return checked;
     if (j != 0 && j != 16 && j != 24 && j != 32) return fail(p, "invalid bit depth", "0, 16, 24 or 32");
     return {};
 }
 
-Result<void> check_format(const Json &j, const std::string &p) {
+Result<void> check_format(const Json &j, const base::String &p) {
     return choice(j, p, {"mscz", "mscx", "musicxml", "mxl", "midi", "guitarpro", "mnx"});
 }
 
-Result<void> check_output(const Json &j, const std::string &p) {
+Result<void> check_output(const Json &j, const base::String &p) {
     return choice(j, p,
                   {"mscz", "mscx", "musicxml", "mxl", "midi", "pdf", "png", "svg", "wav", "flac", "opus", "mp3", "measure_positions",
                    "segment_positions"});
 }
 
-Result<void> check_scope(const Json &j, const std::string &p) {
+Result<void> check_scope(const Json &j, const base::String &p) {
     return choice(j, p, {"overview", "templates", "instruments", "types", "type", "styles", "ops"});
 }
 
-Result<void> check_mode(const Json &j, const std::string &p) {
+Result<void> check_mode(const Json &j, const base::String &p) {
     return choice(j, p, {"elements", "properties", "page_count", "audio_tracks"});
 }
 
-Result<void> check_grace(const Json &j, const std::string &p) {
-    if (!j.is_string() || !grace_kind(j.get<std::string>())) return fail(p, "invalid choice", "a listed grace kind");
+Result<void> check_grace(const Json &j, const base::String &p) {
+    if (!j.is_string() || !grace_kind(json_sv(j))) return fail(p, "invalid choice", "a listed grace kind");
     return {};
 }
 
-Result<void> check_volume(const Json &j, const std::string &p) {
+Result<void> check_volume(const Json &j, const base::String &p) {
     if (auto checked = numeric(j, p); !checked) return checked;
     if (j.as<double>() < -120 || j.as<double>() > 24) return fail(p, "out of range", "-120..24");
     return {};
 }
 
-Result<void> check_balance(const Json &j, const std::string &p) {
+Result<void> check_balance(const Json &j, const base::String &p) {
     if (auto checked = numeric(j, p); !checked) return checked;
     if (j.as<double>() < -1 || j.as<double>() > 1) return fail(p, "out of range", "-1..1");
     return {};
 }
 
-Result<void> check_track(const Json &j, const std::string &p) {
+Result<void> check_track(const Json &j, const base::String &p) {
     return object(j, p,
                   {{"track", integer<0, 2147483647>, true},
                    {"volume_db", check_volume},
@@ -255,7 +263,7 @@ Result<void> check_track(const Json &j, const std::string &p) {
                    {"preset", text<4096>}});
 }
 
-Result<void> check_opt(const Json &j, const std::string &p) {
+Result<void> check_opt(const Json &j, const base::String &p) {
     return object(j, p,
                   {{"midi_expand_repeats", boolean},
                    {"midi_rpns", boolean},
@@ -276,7 +284,7 @@ Result<void> check_opt(const Json &j, const std::string &p) {
                    {"sample_rate", integer<1, 384000>}});
 }
 
-Result<void> check_query(const Json &j, const std::string &p) {
+Result<void> check_query(const Json &j, const base::String &p) {
     if (j.is_object() && (j.contains("first_measure") || j.contains("measure_count")) &&
         (j.contains("from_measure") || j.contains("to_measure"))) {
         return fail(child(p, "first_measure"), "mixed selectors", "either measure numbers or EIDs");
@@ -298,11 +306,11 @@ Result<void> check_query(const Json &j, const std::string &p) {
                    {"cursor", integer<0, 4096>}});
 }
 
-Result<void> check_midinote(const Json &j, const std::string &p) {
+Result<void> check_midinote(const Json &j, const base::String &p) {
     return object(j, p, {{"pitch", integer<0, 127>, true}, {"tpc", integer<-8, 40>}});
 }
 
-Result<void> check_prop(const Json &j, const std::string &p) { return object(j, p, {{"name", text<4096>, true}, {"value", any, true}}); }
+Result<void> check_prop(const Json &j, const base::String &p) { return object(j, p, {{"name", text<4096>, true}, {"value", any, true}}); }
 
 Check op_field_check(OpFieldKind kind) {
     switch (kind) {
@@ -378,7 +386,7 @@ Result<void> validate_arguments(View name, const Json &j) {
                                {"props", list<text<4096>>},
                                {"excerpt", check_eid}});
         if (!checked) return checked;
-        auto mode = j.at("mode").get<std::string>();
+        const auto mode = json_sv(j.at("mode"));
         if (mode == "properties" && !j.contains("target")) return fail("target", "missing field", "an EID or address");
         for (auto key : {"props", "target", "query", "excerpt"}) {
             if (j.contains(key) && !(mode == "properties" && (View(key) == "target" || View(key) == "props")) &&
@@ -458,22 +466,22 @@ Result<void> validate_arguments(View name, const Json &j) {
 }
 } // namespace
 
-Result<void> validate_tool(base::StrView name, const Json &j) { return validate_arguments(View(name.data(), name.size()), j); }
+Result<void> validate_tool(base::StrView name, const Json &j) { return validate_arguments(name, j); }
 
 Result<void> validate_op(const Json &j, usize index) {
-    const auto path = "ops[" + std::to_string(index) + "]";
+    const auto path = base::format("ops[{}]", index);
     if (!j.is_object() || !j.contains("op")) return fail(path + ".op", "missing operation", "an operation name");
     const auto &name = j.at("op");
     if (!name.is_string()) return fail(path + ".op", "unknown operation", "a runtime_info ops entry");
-    const OpSpec *spec = find_op_spec(name.get<std::string>());
+    const OpSpec *spec = find_op_spec(json_sv(name));
     if (!spec) return fail(path + ".op", "unknown operation", "a runtime_info ops entry");
     constexpr usize max_fields = max_op_fields() + 1;
-    std::array<Field, max_fields> fields{};
+    base::Array<Field, max_fields> fields{};
     fields[0] = {"op", text<4096>, true};
     for (usize i = 0; i < spec->fields.size(); ++i) {
         const auto &f = spec->fields[i];
-        fields[i + 1] = {View(f.name.data(), f.name.size()), op_field_check(f.kind), f.required};
+        fields[i + 1] = {f.name, op_field_check(f.kind), f.required};
     }
-    return object(j, path, std::span<const Field>(fields.data(), spec->fields.size() + 1));
+    return object(j, path, base::Span<const Field>(fields.data(), spec->fields.size() + 1));
 }
 } // namespace music::api::detail

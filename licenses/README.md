@@ -11,7 +11,7 @@
 - `deps/` contains the notices from statically built Bazel dependencies.
   - `amc/` for amc 2.8.1
   - `asio/` for the host's `@asio` 1.36.0 dependency (BSL-1.0)
-  - `base/` for `engrave-music/base` 0.1.1 (MIT)
+  - `base/` for `engrave-music/base` 0.2.0 (MIT)
   - `cairo/` for Cairo 1.18.6 (`1.18.6.engrave.1`; elected under LGPL-2.1; dual-licensed LGPL-2.1 / MPL-1.1)
   - `dyn/` for `engrave-music/dyn` 0.1.1
   - `fluidsynth/` for FluidSynth 2.3.3 (`2.3.3.engrave.2`, LGPL-2.1-or-later)

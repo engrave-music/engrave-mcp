@@ -1,12 +1,9 @@
 #include "mcp_transport.h"
 
-#include <algorithm>
 #include <atomic>
 #include <cctype>
 #include <cerrno>
 #include <charconv>
-#include <chrono>
-#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -15,21 +12,23 @@
 #include <deque>
 #include <exception>
 #include <memory>
-#include <mutex>
 #include <stdexcept>
-#include <stop_token>
 #include <string>
-#include <string_view>
 #include <system_error>
-#include <thread>
-#include <tuple>
-#include <utility>
-#include <vector>
 
 #include <asio.hpp>
 #if !defined(ASIO_HAS_THREADS)
 #error "Asio thread support (ASIO_HAS_THREADS) must be enabled; ensure _MT is defined on Windows MSVC"
 #endif
+#include <base/algo.h>
+#include <base/fmt.h>
+#include <base/str_view.h>
+#include <base/string.h>
+#include <base/sync.h>
+#include <base/thread.h>
+#include <base/time.h>
+#include <base/utility.h>
+#include <base/vec.h>
 #include <dyn/dyn.h>
 #include <engrave/fs.h>
 
@@ -90,31 +89,31 @@ constexpr int k_read_error = -1;
 constexpr int k_read_eof = 0;
 constexpr int k_read_stopped = -2;
 
-constexpr std::string_view k_modern_version = "2026-07-28";
-constexpr std::string_view k_latest_legacy_version = "2025-11-25";
-constexpr std::string_view k_oldest_legacy_version = "2025-06-18";
-constexpr std::string_view k_protocol_version_key = "io.modelcontextprotocol/protocolVersion";
-constexpr std::string_view k_client_capabilities_key = "io.modelcontextprotocol/clientCapabilities";
-constexpr std::string_view k_client_info_key = "io.modelcontextprotocol/clientInfo";
-constexpr std::string_view k_log_level_key = "io.modelcontextprotocol/logLevel";
+constexpr base::StrView k_modern_version = "2026-07-28";
+constexpr base::StrView k_latest_legacy_version = "2025-11-25";
+constexpr base::StrView k_oldest_legacy_version = "2025-06-18";
+constexpr base::StrView k_protocol_version_key = "io.modelcontextprotocol/protocolVersion";
+constexpr base::StrView k_client_capabilities_key = "io.modelcontextprotocol/clientCapabilities";
+constexpr base::StrView k_client_info_key = "io.modelcontextprotocol/clientInfo";
+constexpr base::StrView k_log_level_key = "io.modelcontextprotocol/logLevel";
 
 enum class ServerState { UNINITIALIZED, INITIALIZED_PENDING, READY };
 
 enum class WireStatus { OK, TOO_LARGE, FAILED };
 
 // Lets tests shorten the live-export watchdog; production always uses fallback.
-std::chrono::milliseconds test_hook_ms(const char *name, std::int64_t minimum, std::chrono::milliseconds fallback) {
+base::Duration test_hook_ms(const char *name, i64 minimum, base::Duration fallback) {
     if (!test_hooks_enabled()) return fallback;
     const char *text = std::getenv(name);
     if (!text) return fallback;
-    const std::string_view value(text);
-    std::int64_t ms = 0;
+    const base::StrView value(text);
+    i64 ms = 0;
     const auto [end, ec] = std::from_chars(value.data(), value.data() + value.size(), ms);
     if (ec != std::errc{} || end != value.data() + value.size() || ms < minimum) return fallback;
-    return std::chrono::milliseconds(ms);
+    return base::Duration::ms(ms);
 }
 
-bool json_nesting_exceeds(std::string_view text, int max_depth) {
+bool json_nesting_exceeds(base::StrView text, int max_depth) {
     int depth = 0;
     bool in_string = false;
     bool escaped = false;
@@ -143,8 +142,8 @@ bool json_nesting_exceeds(std::string_view text, int max_depth) {
 bool is_valid_id(const Json &id) { return id.is_string() || id.holds<std::uint64_t>() || id.holds<std::int64_t>(); }
 
 bool has_modern_meta_key(const Json &meta) {
-    return meta.contains(k_protocol_version_key) || meta.contains(k_client_capabilities_key) || meta.contains(k_client_info_key) ||
-           meta.contains(k_log_level_key);
+    return meta.contains(to_std_sv(k_protocol_version_key)) || meta.contains(to_std_sv(k_client_capabilities_key)) ||
+           meta.contains(to_std_sv(k_client_info_key)) || meta.contains(to_std_sv(k_log_level_key));
 }
 
 bool valid_client_info(const Json &info) {
@@ -154,15 +153,15 @@ bool valid_client_info(const Json &info) {
 
 bool valid_log_level(const Json &level) {
     if (!level.is_string()) return false;
-    const std::string_view value = level.get<std::string>();
+    const base::StrView value = json_sv(level);
     return value == "debug" || value == "info" || value == "notice" || value == "warning" || value == "error" || value == "critical" ||
            value == "alert" || value == "emergency";
 }
 
 Json supported_versions() { return json_array(k_modern_version, k_latest_legacy_version, k_oldest_legacy_version); }
 
-std::string server_instructions() {
-    std::string instructions =
+base::String server_instructions() {
+    base::String instructions =
         "Start with score_create or score_open. Keep the document handle and revision, then inspect the returned outline for "
         "measure lengths, staves, signatures and excerpts. Bars, staves and voices start at 1. Use score_write_phrase for "
         "note entry, then score_read_music to check the result in short windows. Compact positions use exact whole-note offsets "
@@ -193,7 +192,7 @@ struct ReaderEvent {
     enum class Kind { LINE, OVERSIZE, ERROR, EOF };
 
     Kind kind = Kind::LINE;
-    std::string data;
+    base::String data;
 };
 
 struct CallState {
@@ -222,7 +221,7 @@ struct ArmedWaiter {
 
     explicit ArmedWaiter(OutputWaiter w) noexcept : waiter(std::move(w)) {}
 
-    ArmedWaiter(ArmedWaiter &&other) noexcept : waiter(std::move(other.waiter)), invoked(std::exchange(other.invoked, true)) {}
+    ArmedWaiter(ArmedWaiter &&other) noexcept : waiter(std::move(other.waiter)), invoked(base::exchange(other.invoked, true)) {}
 
     ArmedWaiter &operator=(ArmedWaiter &&) = delete;
 
@@ -271,9 +270,7 @@ struct Session : std::enable_shared_from_this<Session> {
 
     ~Session() {
         stop_threads();
-#if defined(_WIN32)
-        close_os_handles();
-#else
+#if !defined(_WIN32)
         ::close(reader_wake_[0]);
         ::close(reader_wake_[1]);
 #endif
@@ -281,8 +278,8 @@ struct Session : std::enable_shared_from_this<Session> {
 
     void start_threads() {
         auto self = shared_from_this();
-        writer_thread_ = std::jthread([self](std::stop_token) { self->writer_main(); });
-        reader_thread_ = std::jthread([self](std::stop_token stop) { self->reader_main(stop); });
+        writer_thread_ = base::Thread([self](base::StopToken) { self->writer_main(); });
+        reader_thread_ = base::Thread([self](base::StopToken stop) { self->reader_main(stop); });
     }
 
     void stop_threads() noexcept {
@@ -293,10 +290,11 @@ struct Session : std::enable_shared_from_this<Session> {
 #if defined(_WIN32)
             // CancelSynchronousIo can race the reader entering ReadFile. Retry
             // only during teardown until the thread exits; normal reads block
-            // without timers or polling. The thread handle stays valid to join.
-            HANDLE thread = reader_thread_.native_handle();
-            while (::WaitForSingleObject(thread, 1) == WAIT_TIMEOUT) {
-                ::CancelSynchronousIo(thread);
+            // without timers or polling. The owned handle stays valid until join().
+            if (HANDLE thread = thread_handle(reader_thread_); thread != nullptr) {
+                while (::WaitForSingleObject(thread, 1) == WAIT_TIMEOUT) {
+                    ::CancelSynchronousIo(thread);
+                }
             }
 #endif
             reader_thread_.join();
@@ -317,21 +315,21 @@ struct Session : std::enable_shared_from_this<Session> {
 
     // Called on the session/io thread after io_context::run() itself threw.
     void fatal_from_owner(const char *reason) noexcept {
-        fatal_shutdown(reason != nullptr ? std::string(reason) : std::string("io_context handler failure"));
+        fatal_shutdown(reason != nullptr ? base::String(reason) : base::String("io_context handler failure"));
     }
 
 private:
-    void reader_main(std::stop_token stop) noexcept {
 #if defined(_WIN32)
-        HANDLE handle = ::OpenThread(THREAD_TERMINATE, FALSE, ::GetCurrentThreadId());
-        if (handle != nullptr) {
-            reader_handle_.store(handle, std::memory_order_release);
-        }
+    static HANDLE thread_handle(const base::Thread &thread) noexcept {
+        return reinterpret_cast<HANDLE>(static_cast<base::uptr>(thread.native_handle()));
+    }
 #endif
+
+    void reader_main(base::StopToken stop) noexcept {
         try {
             reader_loop(stop);
         } catch (...) {
-            stop_reader_.store(true, std::memory_order_release);
+            stop_reader_.store(true, std::memory_order_seq_cst);
             queue_cv_.notify_all();
             post_reader_failure("stdin reader exception");
         }
@@ -340,15 +338,16 @@ private:
     void request_reader_stop() noexcept {
         {
             // Pair the state change with the mutex so a reader already inside
-            // condition_variable::wait cannot miss the wake-up.
-            std::lock_guard<std::mutex> lock(queue_mutex_);
-            stop_reader_.store(true, std::memory_order_release);
+            // CondVar::wait cannot miss the wake-up.
+            base::LockGuard lock(queue_mutex_);
+            stop_reader_.store(true, std::memory_order_seq_cst);
         }
         queue_cv_.notify_all();
 #if defined(_WIN32)
-        HANDLE handle = reader_handle_.load(std::memory_order_acquire);
-        if (handle != nullptr) {
-            ::CancelSynchronousIo(handle);
+        if (reader_thread_.joinable()) {
+            if (HANDLE handle = thread_handle(reader_thread_); handle != nullptr) {
+                ::CancelSynchronousIo(handle);
+            }
         }
 #else
         const char wake = 1;
@@ -356,17 +355,17 @@ private:
 #endif
     }
 
-    void reader_loop(std::stop_token stop) {
-        std::string current;
+    void reader_loop(base::StopToken stop) {
+        base::String current;
         current.reserve(4096);
         bool oversized = false;
         bool saw_eof = false;
         bool saw_error = false;
-        std::string read_error;
+        base::String read_error;
         char buffer[65536];
 
         for (;;) {
-            if (stop.stop_requested() || stop_reader_.load(std::memory_order_acquire)) {
+            if (stop.stop_requested() || stop_reader_.load(std::memory_order_seq_cst)) {
                 return;
             }
 
@@ -382,7 +381,7 @@ private:
                 saw_eof = true;
                 break;
             }
-            if (!consume_bytes(buffer, static_cast<std::size_t>(n), current, oversized)) {
+            if (!consume_bytes(buffer, static_cast<usize>(n), current, oversized)) {
                 return;
             }
         }
@@ -395,8 +394,8 @@ private:
                     return;
                 }
             } else if (!current.empty()) {
-                std::string line;
-                line.swap(current);
+                base::String line = std::move(current);
+                current.clear();
                 if (!line.empty() && line.back() == '\r') {
                     line.pop_back();
                 }
@@ -410,24 +409,24 @@ private:
 
             ReaderEvent eof;
             eof.kind = ReaderEvent::Kind::EOF;
-            std::ignore = enqueue(std::move(eof));
+            base::ignore = enqueue(std::move(eof));
         } else if (saw_error) {
             ReaderEvent event;
             event.kind = ReaderEvent::Kind::ERROR;
-            event.data = read_error.empty() ? std::string("unknown stdin read error") : read_error;
-            std::ignore = enqueue(std::move(event));
+            event.data = read_error.empty() ? base::String("unknown stdin read error") : read_error;
+            base::ignore = enqueue(std::move(event));
         }
     }
 
-    bool consume_bytes(const char *data, std::size_t size, std::string &current, bool &oversized) {
-        std::size_t pos = 0;
+    bool consume_bytes(const char *data, usize size, base::String &current, bool &oversized) {
+        usize pos = 0;
         while (pos < size) {
             if (oversized) {
                 const void *newline = std::memchr(data + pos, '\n', size - pos);
                 if (newline == nullptr) {
                     return true;
                 }
-                const std::size_t newline_pos = static_cast<std::size_t>(static_cast<const char *>(newline) - data);
+                const usize newline_pos = static_cast<usize>(static_cast<const char *>(newline) - data);
 
                 ReaderEvent event;
                 event.kind = ReaderEvent::Kind::OVERSIZE;
@@ -442,9 +441,9 @@ private:
             }
 
             const void *newline = std::memchr(data + pos, '\n', size - pos);
-            const std::size_t segment_end = newline ? static_cast<std::size_t>(static_cast<const char *>(newline) - data) : size;
-            const std::size_t segment_size = segment_end - pos;
-            const std::size_t room = k_max_line_bytes - current.size();
+            const usize segment_end = newline ? static_cast<usize>(static_cast<const char *>(newline) - data) : size;
+            const usize segment_size = segment_end - pos;
+            const usize room = k_max_line_bytes - current.size();
 
             if (segment_size > room) {
                 if (room > 0) {
@@ -462,8 +461,8 @@ private:
             pos = segment_end;
 
             if (newline != nullptr) {
-                std::string line;
-                line.swap(current);
+                base::String line = std::move(current);
+                current.clear();
                 if (!line.empty() && line.back() == '\r') {
                     line.pop_back();
                 }
@@ -482,14 +481,14 @@ private:
         return true;
     }
 
-    int read_chunk(char *buffer, std::size_t capacity, const std::stop_token &stop, std::string &error) {
+    int read_chunk(char *buffer, usize capacity, const base::StopToken &stop, base::String &error) {
 #if defined(_WIN32)
         const auto raw = _get_osfhandle(_fileno(stdin));
         if (raw == -1) {
             error = "invalid stdin handle";
             return k_read_error;
         }
-        if (stop.stop_requested() || stop_reader_.load(std::memory_order_acquire)) {
+        if (stop.stop_requested() || stop_reader_.load(std::memory_order_seq_cst)) {
             return k_read_stopped;
         }
         DWORD count = 0;
@@ -497,17 +496,17 @@ private:
             return static_cast<int>(count);
         }
         const DWORD code = ::GetLastError();
-        if (stop.stop_requested() || stop_reader_.load(std::memory_order_acquire)) {
+        if (stop.stop_requested() || stop_reader_.load(std::memory_order_seq_cst)) {
             return k_read_stopped;
         }
         if (code == ERROR_BROKEN_PIPE || code == ERROR_PIPE_NOT_CONNECTED || code == ERROR_HANDLE_EOF) {
             return k_read_eof;
         }
-        error = "stdin ReadFile failed with error " + std::to_string(code);
+        error = base::format("stdin ReadFile failed with error {}", static_cast<u32>(code));
         return k_read_error;
 #else
         for (;;) {
-            if (stop.stop_requested() || stop_reader_.load(std::memory_order_acquire)) {
+            if (stop.stop_requested() || stop_reader_.load(std::memory_order_seq_cst)) {
                 return k_read_stopped;
             }
 
@@ -517,7 +516,7 @@ private:
                 if (errno == EINTR) {
                     continue;
                 }
-                error = "stdin poll failed: " + std::error_code(errno, std::generic_category()).message();
+                error = base::format("stdin poll failed: {}", std::error_code(errno, std::generic_category()).message());
                 return k_read_error;
             }
             if (descriptors[1].revents != 0) {
@@ -539,7 +538,7 @@ private:
                 if (errno == EAGAIN || errno == EWOULDBLOCK) {
                     continue;
                 }
-                error = "stdin read failed: " + std::error_code(errno, std::generic_category()).message();
+                error = base::format("stdin read failed: {}", std::error_code(errno, std::generic_category()).message());
                 return k_read_error;
             }
             if (n == 0) {
@@ -553,10 +552,10 @@ private:
     bool enqueue(ReaderEvent event) noexcept {
         bool schedule = false;
         try {
-            const std::size_t line_bytes = event.kind == ReaderEvent::Kind::LINE ? event.data.size() : 0;
+            const usize line_bytes = event.kind == ReaderEvent::Kind::LINE ? event.data.size() : 0;
 
             {
-                std::unique_lock<std::mutex> lock(queue_mutex_);
+                base::UniqueLock lock(queue_mutex_);
                 queue_cv_.wait(lock, [&] {
                     if (stop_reader_.load(std::memory_order_acquire) || fatal_.load(std::memory_order_acquire)) {
                         return true;
@@ -598,21 +597,16 @@ private:
     void post_reader_failure(const char *reason) noexcept {
         try {
             auto self = shared_from_this();
-            const std::string text = reason != nullptr ? std::string(reason) : std::string("stdin reader failure");
+            const base::String text = reason != nullptr ? base::String(reason) : base::String("stdin reader failure");
             asio::post(ioc_.get_executor(), [self, text]() { self->fatal_shutdown(text); });
         } catch (...) {}
     }
 
     void writer_main() noexcept {
-#if defined(_WIN32)
-        HANDLE handle = ::OpenThread(THREAD_TERMINATE, FALSE, ::GetCurrentThreadId());
-        if (handle != nullptr) {
-            writer_handle_.store(handle, std::memory_order_release);
-        }
-#else
+#if !defined(_WIN32)
         original_stdout_flags_ = ::fcntl(STDOUT_FILENO, F_GETFL, 0);
         if (original_stdout_flags_ >= 0) {
-            std::ignore = ::fcntl(STDOUT_FILENO, F_SETFL, original_stdout_flags_ | O_NONBLOCK);
+            base::ignore = ::fcntl(STDOUT_FILENO, F_SETFL, original_stdout_flags_ | O_NONBLOCK);
         }
 #endif
         try {
@@ -622,23 +616,31 @@ private:
         }
 #if !defined(_WIN32)
         if (original_stdout_flags_ >= 0) {
-            std::ignore = ::fcntl(STDOUT_FILENO, F_SETFL, original_stdout_flags_);
+            base::ignore = ::fcntl(STDOUT_FILENO, F_SETFL, original_stdout_flags_);
         }
 #endif
+        writer_exited_.store(true, std::memory_order_seq_cst);
         post_writer_exited();
     }
 
     void request_writer_abort() noexcept {
-        writer_abort_.store(true, std::memory_order_release);
+        writer_abort_.store(true, std::memory_order_seq_cst);
         {
-            std::lock_guard<std::mutex> lock(out_mutex_);
+            base::LockGuard lock(out_mutex_);
             out_abort_ = true;
         }
         out_cv_.notify_all();
 #if defined(_WIN32)
-        HANDLE handle = writer_handle_.load(std::memory_order_acquire);
-        if (handle != nullptr) {
-            ::CancelSynchronousIo(handle);
+        if (writer_thread_.joinable()) {
+            // CancelSynchronousIo can race the writer entering WriteFile after
+            // observing writer_abort_ == false. Retry until the writer leaves
+            // writer_loop() so post_writer_exited() cannot stall forever.
+            if (HANDLE thread = thread_handle(writer_thread_); thread != nullptr) {
+                ::CancelSynchronousIo(thread);
+                while (!writer_exited_.load(std::memory_order_seq_cst) && ::WaitForSingleObject(thread, 1) == WAIT_TIMEOUT) {
+                    ::CancelSynchronousIo(thread);
+                }
+            }
         }
 #endif
     }
@@ -650,7 +652,7 @@ private:
         bool failed = false;
 
         bool enter() noexcept {
-            std::lock_guard lock(publication_gate.state_mutex);
+            base::LockGuard lock(publication_gate.state_mutex);
             if (publication_gate.closing.load(std::memory_order_acquire)) return false;
             ++publication_gate.active_stdout_writes;
             active = true;
@@ -660,7 +662,7 @@ private:
         ~StdoutWriteScope() noexcept {
             if (!active) return;
             {
-                std::lock_guard lock(publication_gate.state_mutex);
+                base::LockGuard lock(publication_gate.state_mutex);
                 --publication_gate.active_stdout_writes;
                 if (failed) publication_gate.closing.store(true, std::memory_order_release);
             }
@@ -672,7 +674,7 @@ private:
         for (;;) {
             OutputMessage output;
             {
-                std::unique_lock<std::mutex> lock(out_mutex_);
+                base::UniqueLock lock(out_mutex_);
                 out_cv_.wait(lock, [&] {
                     return writer_abort_.load(std::memory_order_acquire) || out_abort_ || !out_messages_.empty() || out_graceful_stop_;
                 });
@@ -694,7 +696,7 @@ private:
             const auto &message = output.wire;
             bool written = false;
             {
-                std::lock_guard stdout_lock(publication_gate.stdout_mutex);
+                base::LockGuard stdout_lock(publication_gate.stdout_mutex);
                 StdoutWriteScope write_scope;
                 if (!write_scope.enter()) return;
                 written = write_report_bytes(message);
@@ -704,7 +706,7 @@ private:
             }
 
             {
-                std::lock_guard<std::mutex> lock(out_mutex_);
+                base::LockGuard lock(out_mutex_);
                 if (out_budget_used_ >= message.size()) {
                     out_budget_used_ -= message.size();
                 } else {
@@ -726,15 +728,15 @@ private:
         }
     }
 
-    bool write_report_bytes(const std::string &message) {
+    bool write_report_bytes(base::StrView message) {
         if (test_hooks_enabled()) {
             if (const auto *barrier = std::getenv("ENGRAVE_MCP_TEST_WRITE_BARRIER")) {
-                const std::string arm = std::string(barrier) + ".arm";
+                const base::String arm = base::String(barrier) + ".arm";
                 if (engrave::fs::exists(arm)) {
-                    (void) engrave::fs::remove(arm);
+                    base::ignore = engrave::fs::remove(arm);
                     std::fprintf(stderr, "WRITE_REGISTERED\n");
                     std::fflush(stderr);
-                    while (!engrave::fs::exists(barrier)) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    while (!engrave::fs::exists(barrier)) base::this_thread::sleep_for(base::Duration::ms(1));
                 }
             }
         }
@@ -750,7 +752,7 @@ private:
         auto fence_failure = [this](const char *reason) noexcept {
             publication_gate.mark_closing();
             {
-                std::lock_guard output_lock(out_mutex_);
+                base::LockGuard output_lock(out_mutex_);
                 out_abort_ = true;
                 out_messages_.clear();
             }
@@ -781,7 +783,7 @@ private:
             if (wire.size() > k_max_response_bytes) return fence_failure("published report exceeds limit");
             bool written = false;
             {
-                std::lock_guard stdout_lock(publication_gate.stdout_mutex);
+                base::LockGuard stdout_lock(publication_gate.stdout_mutex);
                 StdoutWriteScope write_scope;
                 if (write_scope.enter()) {
                     written = write_report_bytes(wire);
@@ -804,7 +806,7 @@ private:
         }
         HANDLE handle = reinterpret_cast<HANDLE>(raw);
         while (offset < size) {
-            if (writer_abort_.load(std::memory_order_acquire)) {
+            if (writer_abort_.load(std::memory_order_seq_cst)) {
                 return false;
             }
             const std::size_t remaining = size - offset;
@@ -823,7 +825,7 @@ private:
         return true;
 #else
         while (offset < size) {
-            if (writer_abort_.load(std::memory_order_acquire)) {
+            if (writer_abort_.load(std::memory_order_seq_cst)) {
                 return false;
             }
             const std::size_t remaining = size - offset;
@@ -876,7 +878,7 @@ private:
 
     [[noreturn]] void post_writer_failure(const char *reason) noexcept {
         {
-            std::unique_lock lock(publication_gate.state_mutex);
+            base::UniqueLock lock(publication_gate.state_mutex);
             publication_gate.closing.store(true, std::memory_order_release); // fences both admission and queued owner starts
             const bool primary = !publication_gate.exit74_claimed;
             if (primary) publication_gate.exit74_claimed = true;
@@ -892,12 +894,12 @@ private:
                 std::fprintf(stderr, "CLOSING_REGISTERED\n");
                 std::fflush(stderr);
                 while (!engrave::fs::exists(barrier)) {
-                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    base::this_thread::sleep_for(base::Duration::ms(1));
                 }
             }
         }
         {
-            std::lock_guard output_lock(out_mutex_);
+            base::LockGuard output_lock(out_mutex_);
             out_abort_ = true;
             out_messages_.clear();
         }
@@ -908,16 +910,16 @@ private:
         // possibly unfinished cleanup.
         bool cleaned = false;
         {
-            std::unique_lock lock(publication_gate.state_mutex);
-            cleaned = publication_gate.state_cv.wait_for(lock, std::chrono::milliseconds(500), [] {
+            base::UniqueLock lock(publication_gate.state_mutex);
+            cleaned = publication_gate.state_cv.wait_for(lock, base::Duration::ms(500), [] {
                 return publication_gate.active_tasks == 0 && publication_gate.active_publications == 0;
             });
         }
         try {
-            terminal_diagnostic(std::string("mcp transport terminal: ") + reason +
-                                "; exit 74 after publication cleanup; cleanup failures=" +
-                                std::to_string(publication_gate.cleanup_failures.load(std::memory_order_acquire)) +
-                                (cleaned ? "; owners cleaned; directories may remain\n" : "; cleanup timed out; staging may remain\n"));
+            terminal_diagnostic(
+                base::format("mcp transport terminal: {}; exit 74 after publication cleanup; cleanup failures={}{}", reason,
+                             publication_gate.cleanup_failures.load(std::memory_order_acquire),
+                             cleaned ? "; owners cleaned; directories may remain\n" : "; cleanup timed out; staging may remain\n"));
         } catch (...) {}
         std::_Exit(74);
     }
@@ -937,12 +939,12 @@ private:
     }
 
     bool output_closed() noexcept {
-        std::lock_guard<std::mutex> lock(out_mutex_);
+        base::LockGuard lock(out_mutex_);
         return out_abort_ || out_graceful_stop_ || writer_abort_.load(std::memory_order_acquire);
     }
 
-    bool try_reserve_output(std::size_t bytes) noexcept {
-        std::lock_guard<std::mutex> lock(out_mutex_);
+    bool try_reserve_output(usize bytes) noexcept {
+        base::LockGuard lock(out_mutex_);
         if (out_abort_ || out_graceful_stop_ || writer_abort_.load(std::memory_order_acquire)) {
             return false;
         }
@@ -957,9 +959,9 @@ private:
         return true;
     }
 
-    void release_output_reservation(std::size_t reserved) noexcept {
+    void release_output_reservation(usize reserved) noexcept {
         {
-            std::lock_guard<std::mutex> lock(out_mutex_);
+            base::LockGuard lock(out_mutex_);
             if (out_budget_used_ >= reserved) {
                 out_budget_used_ -= reserved;
             } else {
@@ -972,10 +974,10 @@ private:
         resume_output_waiters();
     }
 
-    bool commit_output(std::size_t reserved, std::string &message) noexcept {
-        const std::size_t actual = message.size();
+    bool commit_output(usize reserved, std::string &message) noexcept {
+        const usize actual = message.size();
         try {
-            std::lock_guard<std::mutex> lock(out_mutex_);
+            base::LockGuard lock(out_mutex_);
             if (out_abort_ || writer_abort_.load(std::memory_order_acquire)) {
                 if (out_budget_used_ >= reserved) {
                     out_budget_used_ -= reserved;
@@ -1096,12 +1098,12 @@ private:
         }
     }
 
-    asio::awaitable<bool> send_error(const Json &id, int code, const std::string &message, Json data = nullptr) {
+    asio::awaitable<bool> send_error(const Json &id, int code, base::StrView message, Json data = nullptr) {
         try {
             Json error = make_object<Json>();
             error["jsonrpc"] = "2.0";
             error["id"] = is_valid_id(id) ? id : Json(nullptr);
-            error["error"] = Json{{"code", code}, {"message", message}};
+            error["error"] = Json{{"code", code}, {"message", to_std_sv(message)}};
             if (!data.is_null()) error["error"]["data"] = std::move(data);
             const WireStatus status = co_await send_wire(error);
             if (status == WireStatus::TOO_LARGE) {
@@ -1129,7 +1131,7 @@ private:
 
     void start_drain() noexcept {
         if (fatal_.load(std::memory_order_acquire)) {
-            std::lock_guard<std::mutex> lock(queue_mutex_);
+            base::LockGuard lock(queue_mutex_);
             drain_scheduled_ = false;
             return;
         }
@@ -1138,7 +1140,7 @@ private:
             asio::co_spawn(ioc_.get_executor(), [self]() -> asio::awaitable<void> { co_await self->drain_loop(); }, asio::detached);
         } catch (...) {
             {
-                std::lock_guard<std::mutex> lock(queue_mutex_);
+                base::LockGuard lock(queue_mutex_);
                 drain_scheduled_ = false;
             }
             fatal_shutdown("cannot start MCP input dispatcher");
@@ -1147,11 +1149,11 @@ private:
 
     asio::awaitable<void> drain_loop() {
         try {
-            std::size_t processed = 0;
+            usize processed = 0;
             for (;;) {
                 ReaderEvent event;
                 {
-                    std::lock_guard<std::mutex> lock(queue_mutex_);
+                    base::LockGuard lock(queue_mutex_);
                     if (fatal_.load(std::memory_order_acquire) || queue_.empty()) {
                         drain_scheduled_ = false;
                         break;
@@ -1167,7 +1169,7 @@ private:
 
                 if (!co_await process_event(event)) {
                     {
-                        std::lock_guard<std::mutex> lock(queue_mutex_);
+                        base::LockGuard lock(queue_mutex_);
                         drain_scheduled_ = false;
                     }
                     break;
@@ -1182,7 +1184,7 @@ private:
             }
         } catch (...) {
             {
-                std::lock_guard<std::mutex> lock(queue_mutex_);
+                base::LockGuard lock(queue_mutex_);
                 drain_scheduled_ = false;
             }
             fatal_shutdown("MCP input dispatch failed");
@@ -1200,7 +1202,7 @@ private:
             case ReaderEvent::Kind::ERROR:
                 std::fprintf(stderr, "stdin read error: %s\n", event.data.c_str());
                 std::fflush(stderr);
-                fatal_shutdown("stdin read error: " + event.data);
+                fatal_shutdown(base::String("stdin read error: ") + event.data);
                 co_return false;
 
             case ReaderEvent::Kind::EOF:
@@ -1213,7 +1215,7 @@ private:
         co_return false;
     }
 
-    asio::awaitable<bool> handle_line(const std::string &line) {
+    asio::awaitable<bool> handle_line(base::StrView line) {
         bool only_ws = true;
         for (unsigned char ch : line) {
             if (!std::isspace(ch)) {
@@ -1227,7 +1229,7 @@ private:
         co_return co_await process_line(line);
     }
 
-    asio::awaitable<bool> process_line(const std::string &line) {
+    asio::awaitable<bool> process_line(base::StrView line) {
         // The protocol caps nesting at 64 levels; glaze's own parser limit is
         // higher, so enforce the wire contract before parsing.
         if (json_nesting_exceeds(line, 64)) {
@@ -1249,10 +1251,10 @@ private:
         // Deferred protocol error, delivered after the try/catch because a
         // coroutine handler must not suspend.
         int protocol_error_code = 0;
-        std::string protocol_error_message;
+        base::String protocol_error_message;
         Json protocol_error_id = nullptr;
         try {
-            if (!req.contains("jsonrpc") || !req["jsonrpc"].is_string() || req["jsonrpc"].get<std::string>() != "2.0") {
+            if (!req.contains("jsonrpc") || !req["jsonrpc"].is_string() || json_sv(req["jsonrpc"]) != "2.0") {
                 Json fallback_id = nullptr;
                 if (req.contains("id") && is_valid_id(req["id"])) {
                     fallback_id = req["id"];
@@ -1268,7 +1270,7 @@ private:
                 co_return co_await send_error(fallback_id, -32600, "Invalid Request: method must be a string");
             }
 
-            std::string method = req["method"].get<std::string>();
+            base::String method = json_string(req["method"]);
 
             if (!req.contains("id")) {
                 if (method == "notifications/initialized") {
@@ -1314,29 +1316,30 @@ private:
                     co_return co_await send_error(id, -32602, "Invalid params: _meta object required");
                 }
                 const auto &meta = params.at("_meta");
-                if (!meta.contains(k_protocol_version_key) || !meta.at(k_protocol_version_key).is_string()) {
+                if (!meta.contains(to_std_sv(k_protocol_version_key)) || !meta.at(to_std_sv(k_protocol_version_key)).is_string()) {
                     co_return co_await send_error(id, -32602, "Invalid params: _meta protocol version string required");
                 }
-                const auto &requested = meta.at(k_protocol_version_key).get<std::string>();
+                const auto requested = json_sv(meta.at(to_std_sv(k_protocol_version_key)));
                 if (requested != k_modern_version) {
-                    Json data = {{"supported", supported_versions()}, {"requested", requested}};
+                    Json data = {{"supported", supported_versions()}, {"requested", to_std_sv(requested)}};
                     co_return co_await send_error(id, -32022, "Unsupported protocol version", std::move(data));
                 }
-                if (!meta.contains(k_client_capabilities_key) || !meta.at(k_client_capabilities_key).is_object()) {
+                if (!meta.contains(to_std_sv(k_client_capabilities_key)) || !meta.at(to_std_sv(k_client_capabilities_key)).is_object()) {
                     co_return co_await send_error(id, -32602, "Invalid params: _meta client capabilities object required");
                 }
-                if (meta.contains(k_client_info_key) && !valid_client_info(meta.at(k_client_info_key))) {
+                if (meta.contains(to_std_sv(k_client_info_key)) && !valid_client_info(meta.at(to_std_sv(k_client_info_key)))) {
                     co_return co_await send_error(id, -32602, "Invalid params: _meta client info requires name and version strings");
                 }
-                if (meta.contains(k_log_level_key) && !valid_log_level(meta.at(k_log_level_key))) {
+                if (meta.contains(to_std_sv(k_log_level_key)) && !valid_log_level(meta.at(to_std_sv(k_log_level_key)))) {
                     co_return co_await send_error(id, -32602, "Invalid params: _meta logLevel must be a valid logging level");
                 }
             }
 
             if (method == "server/discover") {
+                const auto instructions = server_instructions();
                 Json result = {{"supportedVersions", supported_versions()},
                                {"capabilities", {{"tools", make_object<Json>()}}},
-                               {"instructions", server_instructions()}};
+                               {"instructions", to_std_sv(instructions)}};
                 add_modern_result_fields(result);
                 add_cache_fields(result);
                 co_return co_await send_result(id, std::move(result));
@@ -1359,12 +1362,13 @@ private:
                     co_return co_await send_error(id, -32602, "Invalid params: clientInfo name and version strings required");
                 }
 
-                std::string_view version = params.at("protocolVersion").get<std::string>();
+                base::StrView version = json_sv(params.at("protocolVersion"));
                 if (version != k_oldest_legacy_version) version = k_latest_legacy_version;
-                Json result = {{"protocolVersion", version},
+                const auto instructions = server_instructions();
+                Json result = {{"protocolVersion", to_std_sv(version)},
                                {"capabilities", {{"tools", make_object<Json>()}}},
                                {"serverInfo", server_info()},
-                               {"instructions", server_instructions()}};
+                               {"instructions", to_std_sv(instructions)}};
                 if (!co_await send_result(id, std::move(result))) {
                     co_return false;
                 }
@@ -1385,12 +1389,12 @@ private:
 
                 Json tools_raw;
                 bool list_tools_failed = false;
-                std::string list_tools_error;
+                base::String list_tools_error;
                 try {
                     tools_raw = list_tools_();
                 } catch (const std::exception &e) {
                     list_tools_failed = true;
-                    list_tools_error = std::string("Tool list callback error: ") + e.what();
+                    list_tools_error = base::String("Tool list callback error: ") + e.what();
                 } catch (...) {
                     list_tools_failed = true;
                     list_tools_error = "Unknown tool list callback error";
@@ -1422,7 +1426,7 @@ private:
                     co_return co_await send_error(id, -32602, "Invalid params: tool name required and must be a string");
                 }
 
-                std::string tool_name = params["name"].get<std::string>();
+                base::String tool_name = json_string(params["name"]);
                 Json arguments = make_object<Json>();
                 if (params.contains("arguments")) {
                     if (!params["arguments"].is_object()) {
@@ -1436,16 +1440,16 @@ private:
                 }
 
                 if (!tool_exists_(tool_name)) {
-                    co_return co_await send_error(id, -32602, "Unknown tool: " + tool_name);
+                    co_return co_await send_error(id, -32602, base::String("Unknown tool: ") + tool_name);
                 }
 
                 co_return co_await start_tool_call(id, std::move(tool_name), std::move(arguments), modern);
             }
 
-            co_return co_await send_error(id, -32601, "Method not found: " + method);
+            co_return co_await send_error(id, -32601, base::String("Method not found: ") + method);
         } catch (const std::bad_variant_access &e) {
             protocol_error_code = -32600;
-            protocol_error_message = std::string("Malformed request: ") + e.what();
+            protocol_error_message = base::String("Malformed request: ") + e.what();
             if (req.is_object() && req.contains("id") && is_valid_id(req["id"])) {
                 protocol_error_id = req["id"];
             }
@@ -1488,15 +1492,15 @@ private:
                 const bool first = !target->cancel_requested;
                 target->cancel_requested = true;
                 {
-                    std::lock_guard lock(target->execution->response_mutex);
+                    base::LockGuard lock(target->execution->response_mutex);
                     target->execution->cancel_before_publication = true;
                 }
                 publication_gate.notify_state_change();
                 target->cancel->emit(asio::cancellation_type::terminal);
                 if (first && target->live_export && !target->tool_finished &&
                     target->execution->state.load(std::memory_order_acquire) == ExecutionState::EXECUTING) {
-                    auto timer = std::make_shared<asio::steady_timer>(
-                        ioc_, test_hook_ms("ENGRAVE_MCP_TEST_WATCHDOG_MS", 1, std::chrono::seconds(5)));
+                    const auto watchdog_timeout = test_hook_ms("ENGRAVE_MCP_TEST_WATCHDOG_MS", 1, base::Duration::s(5));
+                    auto timer = std::make_shared<asio::steady_timer>(ioc_, asio::chrono::milliseconds(watchdog_timeout.as_ms()));
                     target->watchdog = timer;
                     auto self = shared_from_this();
                     timer->async_wait([self, target, timer](const asio::error_code &error) {
@@ -1518,18 +1522,18 @@ private:
                         // Decoupled exit waits for all committed reports. The
                         // identity check still prevents an old exit killing new work.
                         const char *barrier = test_hooks_enabled() ? std::getenv("ENGRAVE_MCP_TEST_WATCHDOG_BARRIER") : nullptr;
-                        std::thread([execution = target->execution, barrier = std::string(barrier ? barrier : ""),
-                                     settle = test_hook_ms("ENGRAVE_MCP_TEST_WATCHDOG_SETTLE_MS", 0, std::chrono::milliseconds(250))] {
+                        base::Thread watchdog([execution = target->execution, barrier = base::String(barrier ? barrier : ""),
+                                               settle = test_hook_ms("ENGRAVE_MCP_TEST_WATCHDOG_SETTLE_MS", 0, base::Duration::ms(250))] {
                             // The barrier replaces the settle delay so tests can order the
                             // fence check after another request's publication starts.
                             if (barrier.empty()) {
-                                std::this_thread::sleep_for(settle);
+                                base::this_thread::sleep_for(settle);
                             } else {
                                 while (!engrave::fs::exists(barrier)) {
-                                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                                    base::this_thread::sleep_for(base::Duration::ms(1));
                                 }
                             }
-                            std::unique_lock lock(publication_gate.state_mutex);
+                            base::UniqueLock lock(publication_gate.state_mutex);
                             if (!publication_gate.closing.load(std::memory_order_acquire) &&
                                 (publication_gate.active_publications > 0 || publication_gate.active_stdout_writes > 0)) {
                                 if (test_hooks_enabled()) {
@@ -1545,12 +1549,13 @@ private:
                                 execution->state.load(std::memory_order_acquire) == ExecutionState::WATCHDOG_TERMINATING) {
                                 std::_Exit(70);
                             }
-                        }).detach();
+                        });
+                        watchdog.detach();
                         if (!target->modern) {
                             asio::co_spawn(
                                 self->ioc_,
                                 [self, target]() -> asio::awaitable<void> {
-                                    std::ignore =
+                                    base::ignore =
                                         co_await self->send_error(target->id, -32603,
                                                                   "Live export cancellation watchdog expired after 5 seconds; session "
                                                                   "terminates if export remains blocked");
@@ -1567,7 +1572,7 @@ private:
         } catch (...) {}
     }
 
-    asio::awaitable<bool> start_tool_call(const Json &id, std::string name, Json arguments, bool modern) {
+    asio::awaitable<bool> start_tool_call(const Json &id, base::String name, Json arguments, bool modern) {
         CallStatePtr call;
         bool allocation_failed = false;
         try {
@@ -1625,11 +1630,11 @@ private:
         }
     }
 
-    asio::awaitable<void> run_tool_call(CallStatePtr call, std::string name, Json arguments) {
+    asio::awaitable<void> run_tool_call(CallStatePtr call, base::String name, Json arguments) {
         enum class FailureDelivery { NONE, CANCELLED, TOOL_ERROR, GENERIC };
         FailureDelivery delivery = FailureDelivery::NONE;
-        std::string error_code;
-        std::string error_message;
+        base::String error_code;
+        base::String error_message;
 
         try {
             Json payload = co_await call_tool_(std::move(name), std::move(arguments), call->execution);
@@ -1697,11 +1702,12 @@ private:
         co_return;
     }
 
-    Json make_tool_error_result(const std::string &code, const std::string &message) const {
-        std::string bounded_message = message;
+    Json make_tool_error_result(base::StrView code, base::StrView message) const {
+        base::String bounded_message(message);
         bounded_message.resize(utf8_prefix(bounded_message, 16384));
-        auto result = make_tool_result(Json{{"ok", false}, {"error", {{"code", code}, {"message", bounded_message}}}});
-        result["content"][0]["text"] = std::move(bounded_message);
+        auto result =
+            make_tool_result(Json{{"ok", false}, {"error", {{"code", to_std_sv(code)}, {"message", to_std_sv(bounded_message)}}}});
+        result["content"][0]["text"] = to_std_string(bounded_message);
         return result;
     }
 
@@ -1732,7 +1738,7 @@ private:
         co_return;
     }
 
-    asio::awaitable<void> deliver_tool_error(const CallStatePtr &call, std::string code, std::string message) {
+    asio::awaitable<void> deliver_tool_error(const CallStatePtr &call, base::String code, base::String message) {
         if (call->response_started || call->execution->was_reported() || (call->modern && call->cancel_requested) ||
             fatal_.load(std::memory_order_acquire)) {
             call->response_started = true;
@@ -1757,7 +1763,7 @@ private:
         co_return;
     }
 
-    asio::awaitable<void> deliver_generic_error(const CallStatePtr &call, std::string message) {
+    asio::awaitable<void> deliver_generic_error(const CallStatePtr &call, base::String message) {
         if (call->response_started || call->execution->was_reported() || (call->modern && call->cancel_requested) ||
             fatal_.load(std::memory_order_acquire)) {
             call->response_started = true;
@@ -1796,7 +1802,7 @@ private:
         }
 
         if (!(error && call->cancel_requested && is_operation_aborted(error))) {
-            std::ignore = co_await send_error(call->id, -32603, "Internal error");
+            base::ignore = co_await send_error(call->id, -32603, "Internal error");
         }
 
         erase_inflight(call);
@@ -1805,7 +1811,7 @@ private:
     }
 
     void erase_inflight(const CallStatePtr &call) noexcept {
-        const auto it = std::find(inflight_.begin(), inflight_.end(), call);
+        const auto it = base::find(inflight_.begin(), inflight_.end(), call);
         if (it != inflight_.end()) {
             inflight_.erase(it);
         }
@@ -1816,7 +1822,7 @@ private:
             return;
         }
         {
-            std::lock_guard<std::mutex> lock(queue_mutex_);
+            base::LockGuard lock(queue_mutex_);
             if (drain_scheduled_ || !queue_.empty()) {
                 return;
             }
@@ -1824,7 +1830,7 @@ private:
 
         writer_stop_requested_ = true;
         {
-            std::lock_guard<std::mutex> lock(out_mutex_);
+            base::LockGuard lock(out_mutex_);
             out_graceful_stop_ = true;
         }
         out_cv_.notify_all();
@@ -1842,14 +1848,14 @@ private:
         }
     }
 
-    void fatal_shutdown(std::string reason) noexcept {
+    void fatal_shutdown(base::String reason) noexcept {
         if (fatal_.exchange(true, std::memory_order_acq_rel)) {
             return;
         }
         failed_.store(true, std::memory_order_relaxed);
         if (!reason.empty()) {
             try {
-                terminal_diagnostic("mcp transport failure: " + reason + "\n");
+                terminal_diagnostic(base::format("mcp transport failure: {}\n", reason));
             } catch (...) {}
         }
 
@@ -1864,19 +1870,6 @@ private:
         resume_output_waiters();
     }
 
-#if defined(_WIN32)
-    void close_os_handles() noexcept {
-        HANDLE reader = reader_handle_.exchange(nullptr, std::memory_order_acq_rel);
-        if (reader != nullptr) {
-            ::CloseHandle(reader);
-        }
-        HANDLE writer = writer_handle_.exchange(nullptr, std::memory_order_acq_rel);
-        if (writer != nullptr) {
-            ::CloseHandle(writer);
-        }
-    }
-#endif
-
     asio::io_context &ioc_;
     UniqueFn<Json()> list_tools_;
     UniqueFn<bool(base::StrView)> tool_exists_;
@@ -1885,12 +1878,12 @@ private:
     asio::executor_work_guard<asio::io_context::executor_type> work_;
 
     ServerState state_ = ServerState::UNINITIALIZED;
-    std::vector<CallStatePtr> inflight_;
+    base::Vec<CallStatePtr> inflight_;
 
     // Reader admission queue. Only the reader thread waits on queue_cv_; the
     // io/session thread merely locks briefly to pop or enqueue.
-    std::mutex queue_mutex_;
-    std::condition_variable queue_cv_;
+    base::Mutex queue_mutex_;
+    base::CondVar queue_cv_;
     std::deque<ReaderEvent> queue_;
     usize queued_bytes_ = 0;
     bool drain_scheduled_ = false;
@@ -1898,8 +1891,8 @@ private:
 
     // Output admission and writer exchange. The byte budget covers reserved,
     // queued and currently-writing messages.
-    std::mutex out_mutex_;
-    std::condition_variable out_cv_;
+    base::Mutex out_mutex_;
+    base::CondVar out_cv_;
     std::deque<OutputMessage> out_messages_;
     usize out_budget_used_ = 0;
     usize out_message_slots_ = 0;
@@ -1907,6 +1900,7 @@ private:
     bool out_graceful_stop_ = false;
     bool writer_stop_requested_ = false;
     std::atomic<bool> writer_abort_{false};
+    std::atomic<bool> writer_exited_{false};
     std::atomic<bool> output_progress_pending_{false};
     std::deque<OutputWaiter> output_waiters_; // session thread only
 
@@ -1915,10 +1909,8 @@ private:
     bool eof_ = false;
     bool shutdown_called_ = false;
 
-    std::jthread reader_thread_;
-    std::jthread writer_thread_;
-    std::atomic<void *> reader_handle_{nullptr};
-    std::atomic<void *> writer_handle_{nullptr};
+    base::Thread reader_thread_;
+    base::Thread writer_thread_;
 #if !defined(_WIN32)
     int reader_wake_[2] = {-1, -1};
     int original_stdout_flags_ = -1;

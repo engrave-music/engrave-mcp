@@ -2,8 +2,9 @@
 
 #include <cstdlib>
 #include <stdexcept>
-#include <string>
 
+#include <base/fmt.h>
+#include <base/string.h>
 #include <base/utility.h>
 
 #include "json.h"
@@ -14,7 +15,7 @@
 
 namespace music {
 
-inline Json server_info() { return {{"name", "engrave-mcp"}, {"version", std::string(host_version.data(), host_version.size())}}; }
+inline Json server_info() { return {{"name", "engrave-mcp"}, {"version", to_std_sv(host_version)}}; }
 
 inline Json server_info_meta() { return {{"io.modelcontextprotocol/serverInfo", server_info()}}; }
 
@@ -29,30 +30,35 @@ inline Json make_tool_result(Json payload, bool publication = false) {
     if (test_hooks_enabled() && publication && std::getenv("ENGRAVE_MCP_TEST_THROW_WRAPPER")) {
         throw std::runtime_error("Injected failure inside completed export wrapper");
     }
-    std::string text;
+    base::String text;
     if (payload.contains("summary")) {
-        text = payload.at("summary").get<std::string>();
+        text = json_string(payload.at("summary"));
         json_erase(payload, "summary");
     }
-    if (text.empty()) text = dump_json(payload);
+    if (text.empty()) {
+        const auto dumped = dump_json(payload);
+        text.assign(dumped.data(), dumped.size());
+    }
     if (text.size() > (256u * 1024u)) {
         if (payload.contains("error")) {
             const auto &e = payload.at("error");
-            text = e.at("code").get<std::string>() + ": " + e.at("message").get<std::string>();
+            text = base::format("{}: {}", json_sv(e.at("code")), json_sv(e.at("message")));
         } else {
             text = "Result exceeds the text budget. Read structuredContent or request a smaller range.";
             for (const auto &[key, field] : payload.get_object()) {
-                if (field.is_array()) text += " " + key + "=" + std::to_string(field.size()) + " items.";
+                if (field.is_array()) base::format_to(text, " {}={} items.", base::StrView(key), field.size());
             }
-            if (payload.contains("next_cursor")) text += " next_cursor=" + dump_json(payload.at("next_cursor"));
+            if (payload.contains("next_cursor")) {
+                base::format_to(text, " next_cursor={}", base::StrView(dump_json(payload.at("next_cursor"))));
+            }
             for (auto key : {"document", "revision", "source_revision"}) {
-                if (payload.contains(key)) text += " " + std::string(key) + "=" + dump_json(payload.at(key));
+                if (payload.contains(key)) base::format_to(text, " {}={}", key, base::StrView(dump_json(payload.at(key))));
             }
         }
     }
     Json content_item = make_object<Json>();
     content_item["type"] = "text";
-    content_item["text"] = base::move(text);
+    content_item["text"] = to_std_sv(text);
 
     Json result = make_object<Json>();
     result["content"] = json_array(base::move(content_item));

@@ -108,6 +108,7 @@ cc_pch(
     header = "//bazel:pch/host_pch.h",
     deps = [
         ":host_defines",
+        "@base",
         "@glaze",
         "@gtl",
         "@unordered_dense",
@@ -126,6 +127,7 @@ cc_library(
     deps = [
         ":host_headers",
         "@amc",
+        "@base",
         "@engrave//:public_headers",
         "@glaze",
         "@unordered_dense",
@@ -148,6 +150,7 @@ cc_library(
         ":host_headers",
         ":tool_registry",
         "@amc",
+        "@base",
         "@engrave",
         "@glaze",
         "@unordered_dense",
@@ -171,6 +174,7 @@ cc_binary(
     linkopts = HOST_LINKOPTS,
     deps = [
         ":tool_registry",
+        "@base",
         "@gtest",
     ],
 )
@@ -186,6 +190,7 @@ cc_library(
     deps = [
         ":host_headers",
         "@amc",
+        "@base",
         "@engrave//:engrave_fs",
         "@unordered_dense",
     ],
@@ -214,6 +219,7 @@ cc_library(
         ":host_publication",
         "@amc",
         "@asio",
+        "@base",
         "@dyn",
         "@glaze",
         "@unordered_dense",
@@ -256,6 +262,7 @@ cc_binary(
     linkopts = HOST_LINKOPTS,
     deps = [
         ":engrave_mcp_core",
+        "@base",
         "@glaze",
         "@gtest",
     ] + WIN_MANIFEST_DEPS,
@@ -269,6 +276,7 @@ cc_binary(
     linkopts = HOST_LINKOPTS,
     deps = [
         ":engrave_mcp_core",
+        "@base",
         "@glaze",
     ] + WIN_MANIFEST_DEPS,
 )
@@ -280,6 +288,7 @@ cc_binary(
     linkopts = HOST_LINKOPTS,
     deps = [
         ":host_publication",
+        "@base",
         "@gtest",
     ],
 )
@@ -292,6 +301,7 @@ cc_binary(
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
         ":host_publication",
+        "@base",
         "@gtest",
     ],
 )

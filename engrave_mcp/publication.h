@@ -1,10 +1,10 @@
 #pragma once
 
-#include <expected>
-#include <string>
 #include <system_error>
 
+#include <base/expected.h>
 #include <base/str_view.h>
+#include <base/string.h>
 #include <engrave/fs.h>
 
 #include "types.h"
@@ -12,7 +12,7 @@
 namespace music {
 
 template <class T>
-using PathResult = std::expected<T, base::StrView>;
+using PathResult = base::Expected<T, base::StrView>;
 
 // Pure platform syntax check, before metadata probes or directory creation.
 PathResult<void> validate_output_path_syntax(base::StrView path);
@@ -29,9 +29,9 @@ PathResult<void> require_output_directory(base::StrView path);
 // missing, "." or ".." filename. Does not create directories.
 // Returns canonical(path) when the file already exists, otherwise
 // weakly_canonical(absolute(path)), resolving existing prefixes.
-PathResult<std::string> normalize_output_path(base::StrView path);
+PathResult<base::String> normalize_output_path(base::StrView path);
 
-[[nodiscard]] std::string current_executable_path();
+[[nodiscard]] base::String current_executable_path();
 
 // A directory-sync failure occurs after visibility commits. Callers must
 // include that destination in published_artifacts even though durability failed.
@@ -47,6 +47,6 @@ void publish_output(base::StrView staged, base::StrView destination, FnRef<void(
 
 // Creates a fresh directory under parent with an unpredictable name (and
 // owner-only permissions on POSIX).
-std::string create_private_directory(base::StrView parent);
+base::String create_private_directory(base::StrView parent);
 
 } // namespace music

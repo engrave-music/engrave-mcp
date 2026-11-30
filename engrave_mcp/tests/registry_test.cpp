@@ -118,47 +118,47 @@ TEST(Registry, DslSchemaDescribesItsEntryGrammar) {
 }
 
 TEST(Registry, InvalidUtf8Replacement) {
-    const std::string invalid = std::string("bad") + "\xFF" + "\xFE" + "tail";
-    const std::string replaced = music::replace_invalid_utf8(invalid);
-    EXPECT_EQ(replaced, std::string("bad") + "\xEF\xBF\xBD\xEF\xBF\xBD" + "tail");
-    EXPECT_EQ(music::replace_invalid_utf8("x\xE2\x82"), std::string("x\xEF\xBF\xBD"));
-    EXPECT_EQ(music::replace_invalid_utf8("caf\xC3\xA9"), std::string("caf\xC3\xA9"));
+    const base::String invalid = base::String("bad") + "\xFF" + "\xFE" + "tail";
+    const base::String replaced = music::replace_invalid_utf8(invalid);
+    EXPECT_EQ(replaced, base::String("bad") + "\xEF\xBF\xBD\xEF\xBF\xBD" + "tail");
+    EXPECT_EQ(music::replace_invalid_utf8("x\xE2\x82"), "x\xEF\xBF\xBD");
+    EXPECT_EQ(music::replace_invalid_utf8("caf\xC3\xA9"), "caf\xC3\xA9");
     EXPECT_FALSE(music::valid_utf8(invalid));
     EXPECT_TRUE(music::valid_utf8(replaced));
 
-    const music::Json payload{{"ok", true}, {"text", invalid}};
+    const music::Json payload{{"ok", true}, {"text", music::to_std_sv(invalid)}};
     const std::string text = music::dump_json(payload);
     EXPECT_TRUE(music::valid_utf8(text));
     const auto parsed = music::parse_json<music::Json>(text);
     ASSERT_TRUE(parsed.has_value());
-    EXPECT_EQ(parsed->at("text").get<std::string>(), replaced);
+    EXPECT_EQ(music::json_string(parsed->at("text")), replaced);
     const std::string wrapped = music::dump_json(music::make_tool_result(payload));
     EXPECT_TRUE(music::valid_utf8(wrapped));
 
-    const std::string bad_key = std::string("k") + "\x80" + "y";
-    const std::string fixed_key = music::replace_invalid_utf8(bad_key);
-    EXPECT_EQ(fixed_key, std::string("k") + "\xEF\xBF\xBD" + "y");
-    const std::string truncated_val = "x\xE2\x82";
-    const std::string fixed_val = music::replace_invalid_utf8(truncated_val);
+    const base::String bad_key = base::String("k") + "\x80" + "y";
+    const base::String fixed_key = music::replace_invalid_utf8(bad_key);
+    EXPECT_EQ(fixed_key, base::String("k") + "\xEF\xBF\xBD" + "y");
+    const base::String truncated_val = "x\xE2\x82";
+    const base::String fixed_val = music::replace_invalid_utf8(truncated_val);
 
     const music::Json nested_invalid{
-        {bad_key, invalid},
-        {"nested_array",
-         music::json_array<music::Json>({
-             "caf\xC3\xA9",
-             truncated_val,
-             music::Json{{std::string("inner_") + "\xF0\x90\x80", music::json_array<music::Json>({invalid, 42, true, nullptr})}},
-         })},
+        {music::to_std_sv(bad_key), music::to_std_sv(invalid)},
+        {"nested_array", music::json_array<music::Json>({
+                             "caf\xC3\xA9",
+                             music::to_std_sv(truncated_val),
+                             music::Json{{std::string("inner_") + "\xF0\x90\x80",
+                                          music::json_array<music::Json>({music::to_std_sv(invalid), 42, true, nullptr})}},
+                         })},
         {"valid_subtree", music::Json{{"clef", "G"}, {"glyph", "\xF0\x9F\x8E\xBC"}}},
     };
     const music::Json expected_repaired{
-        {fixed_key, replaced},
-        {"nested_array",
-         music::json_array<music::Json>({
-             "caf\xC3\xA9",
-             fixed_val,
-             music::Json{{std::string("inner_") + "\xEF\xBF\xBD", music::json_array<music::Json>({replaced, 42, true, nullptr})}},
-         })},
+        {music::to_std_sv(fixed_key), music::to_std_sv(replaced)},
+        {"nested_array", music::json_array<music::Json>({
+                             "caf\xC3\xA9",
+                             music::to_std_sv(fixed_val),
+                             music::Json{{std::string("inner_") + "\xEF\xBF\xBD",
+                                          music::json_array<music::Json>({music::to_std_sv(replaced), 42, true, nullptr})}},
+                         })},
         {"valid_subtree", music::Json{{"clef", "G"}, {"glyph", "\xF0\x9F\x8E\xBC"}}},
     };
     for (int indent : {-1, 2}) {
@@ -666,10 +666,24 @@ TEST(Vocabulary, HashContainersTransparentStringLookup) {
     EXPECT_EQ(it->second, 2);
     EXPECT_EQ(map.find(std::string_view("gamma")), map.end());
 
+    music::HashMap<base::String, int> bmap;
+    bmap.emplace("alpha", 1);
+    bmap.emplace("beta", 2);
+    const base::StrView bkey = "beta";
+    auto bit = bmap.find(bkey);
+    ASSERT_NE(bit, bmap.end());
+    EXPECT_EQ(bit->second, 2);
+    EXPECT_EQ(bmap.find(base::StrView("gamma")), bmap.end());
+
     music::HashSet<std::string> set;
     set.insert("token-1");
     EXPECT_TRUE(set.contains(std::string_view("token-1")));
     EXPECT_FALSE(set.contains(std::string_view("token-2")));
+
+    music::HashSet<base::String> bset;
+    bset.insert("token-1");
+    EXPECT_TRUE(bset.contains(base::StrView("token-1")));
+    EXPECT_FALSE(bset.contains(base::StrView("token-2")));
 
     music::SegmentedHashMap<std::string, int> smap;
     smap.emplace("one", 11);
@@ -728,6 +742,49 @@ TEST(Vocabulary, SortedJsonBTreeMap) {
     music::Json empty_child_owner{{"child", music::make_object<music::Json>()}, {"keep", 1}};
     empty_child_owner = empty_child_owner["child"];
     EXPECT_EQ(music::dump_json(empty_child_owner), "{}");
+}
+
+TEST(Vocabulary, BaseStringHashAndNullEmptyStrView) {
+    const base::StrView null_empty{};
+    ASSERT_EQ(null_empty.data(), nullptr);
+    ASSERT_EQ(null_empty.size(), 0u);
+
+    const base::StrView lit_empty{""};
+    const base::String owned_empty;
+    const base::StrView key_sv{"tempo"};
+    const base::String key_owned{"tempo"};
+
+    music::TransparentStringHash transparent_hash;
+    ankerl::unordered_dense::hash<base::StrView> sv_hash;
+    ankerl::unordered_dense::hash<base::String> str_hash;
+
+    EXPECT_EQ(transparent_hash(null_empty), transparent_hash(lit_empty));
+    EXPECT_EQ(transparent_hash(null_empty), transparent_hash(owned_empty));
+    EXPECT_EQ(sv_hash(null_empty), sv_hash(lit_empty));
+    EXPECT_EQ(sv_hash(null_empty), str_hash(owned_empty));
+    EXPECT_EQ(sv_hash(key_sv), str_hash(key_owned));
+
+    ankerl::unordered_dense::map<base::String, int> dense_owned;
+    dense_owned.emplace(owned_empty, 7);
+    dense_owned.emplace(key_owned, 120);
+    EXPECT_EQ(dense_owned.at(owned_empty), 7);
+    EXPECT_EQ(dense_owned.at(key_owned), 120);
+
+    ankerl::unordered_dense::map<base::StrView, int> dense_view;
+    dense_view.emplace(lit_empty, 9);
+    dense_view.emplace(key_sv, 140);
+    EXPECT_EQ(dense_view.at(null_empty), 9);
+    EXPECT_EQ(dense_view.at(key_sv), 140);
+
+    music::HashMap<base::String, int> transparent_map;
+    transparent_map.emplace(owned_empty, 11);
+    transparent_map.emplace(key_owned, 88);
+    const auto it_empty = transparent_map.find(null_empty);
+    ASSERT_NE(it_empty, transparent_map.end());
+    EXPECT_EQ(it_empty->second, 11);
+    const auto it_key = transparent_map.find(key_sv);
+    ASSERT_NE(it_key, transparent_map.end());
+    EXPECT_EQ(it_key->second, 88);
 }
 
 } // namespace

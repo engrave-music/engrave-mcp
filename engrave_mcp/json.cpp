@@ -75,10 +75,10 @@ bool valid_utf8(base::StrView text) noexcept {
     return true;
 }
 
-std::string replace_invalid_utf8(base::StrView text) {
-    std::string out;
+base::String replace_invalid_utf8(base::StrView text) {
+    base::String out;
     out.reserve(text.size());
-    for (std::size_t i = 0; i < text.size();) {
+    for (base::usize i = 0; i < text.size();) {
         bool valid = false;
         const auto length = utf8_step(text, i, valid);
         if (valid) {
@@ -127,7 +127,8 @@ Json sanitize(const Json &value) {
     if (value.is_string()) {
         const auto &text = value.get<std::string>();
         if (valid_utf8(text)) return value;
-        return Json(replace_invalid_utf8(text));
+        const auto repaired = replace_invalid_utf8(text);
+        return Json(to_std_sv(repaired));
     }
     if (value.is_array()) {
         Json result = make_array<Json>();
@@ -137,7 +138,12 @@ Json sanitize(const Json &value) {
     if (value.is_object()) {
         Json result = make_object<Json>();
         for (const auto &[key, item] : value.get_object()) {
-            result[valid_utf8(key) ? key : replace_invalid_utf8(key)] = sanitize(item);
+            if (valid_utf8(key)) {
+                result[key] = sanitize(item);
+            } else {
+                const auto repaired = replace_invalid_utf8(key);
+                result[to_std_sv(repaired)] = sanitize(item);
+            }
         }
         return result;
     }
@@ -177,13 +183,13 @@ std::string dump_json_unchecked(const Json &value, int indent) {
 } // namespace
 
 template <>
-std::optional<Json> parse_json<Json>(base::StrView text) {
+base::Optional<Json> parse_json<Json>(base::StrView text) {
     text = without_bom(text);
     const std::string_view view(text.data(), text.size());
     Json value{};
     glz::context context{};
-    if (glz::read<ReadOpts{}>(value, view, context)) return std::nullopt;
-    return std::optional<Json>(std::move(value));
+    if (glz::read<ReadOpts{}>(value, view, context)) return base::nullopt;
+    return base::Optional<Json>(base::move(value));
 }
 
 std::string dump_json(const Json &value, int indent) {

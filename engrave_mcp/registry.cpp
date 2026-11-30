@@ -1,6 +1,5 @@
 #include "registry.h"
 
-#include <cstddef>
 #include <stdexcept>
 
 #include <base/algo.h>
@@ -45,13 +44,13 @@ const Json &schemas() {
 
 const Json &definition(base::StrView name) {
     for (const auto &tool : schemas().get_array()) {
-        if (tool.at("name").get<std::string>() == name) return tool;
+        if (json_sv(tool.at("name")) == name) return tool;
     }
     throw std::logic_error("missing tool definition");
 }
 } // namespace
 
-std::string ToolSpec::description() const { return definition(name).at("description").get<std::string>(); }
+base::String ToolSpec::description() const { return json_string(definition(name).at("description")); }
 
 const Json &ToolSpec::input_schema() const { return definition(name).at("inputSchema"); }
 
@@ -79,9 +78,9 @@ void validate_handlers(const HandlerTable &handlers) {
 void validate_registry() {
     auto tools = tools_json();
     if (schemas().size() != specs.size()) throw std::logic_error("tool count mismatch");
-    HashSet<std::string> names;
+    HashSet<base::String> names;
     for (const auto &tool : schemas().get_array()) {
-        const auto name = tool.at("name").get<std::string>();
+        const auto name = json_string(tool.at("name"));
         if (!names.insert(name).second || !find_tool(name)) throw std::logic_error("duplicate or unknown schema definition");
     }
     const auto &published =
@@ -89,7 +88,7 @@ void validate_registry() {
     if (published.size() != operation_names.size() || op_specs().size() != operation_names.size()) {
         throw std::logic_error("edit operation count mismatch");
     }
-    for (std::size_t i = 0; i < op_specs().size(); ++i) {
+    for (usize i = 0; i < op_specs().size(); ++i) {
         if (published[i] != op_specs()[i].name) throw std::logic_error("edit operation wire order mismatch");
     }
     const auto &published_arr = published.get_array();
@@ -99,9 +98,8 @@ void validate_registry() {
         }
     }
     names.clear();
-    for (std::size_t i = 0; i < specs.size(); ++i) {
-        if (tools[i].at("name").get<std::string>() != specs[i].name ||
-            !names.insert(std::string(specs[i].name.data(), specs[i].name.size())).second) {
+    for (usize i = 0; i < specs.size(); ++i) {
+        if (json_sv(tools[i].at("name")) != specs[i].name || !names.insert(base::String(specs[i].name)).second) {
             throw std::logic_error("tool table mismatch");
         }
     }

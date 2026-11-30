@@ -3,6 +3,7 @@
 #include <base/array.h>
 #include <base/span.h>
 #include <base/str_view.h>
+#include <base/string.h>
 
 #include "schema_defs.h"
 
@@ -29,7 +30,7 @@ enum class HandlerId {
 struct ToolSpec {
     base::StrView name;
     HandlerId handler;
-    std::string description() const;
+    base::String description() const;
     const Json &input_schema() const;
 };
 

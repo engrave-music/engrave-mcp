@@ -2,16 +2,18 @@
 
 #include <cerrno>
 #include <charconv>
-#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <random>
 #include <stdexcept>
-#include <string>
-#include <string_view>
 #include <system_error>
-#include <thread>
-#include <vector>
+
+#include <base/fmt.h>
+#include <base/string.h>
+#include <base/thread.h>
+#include <base/time.h>
+#include <base/utility.h>
+#include <base/vec.h>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -19,6 +21,7 @@
 #endif
 #include <windows.h>
 #include <aclapi.h>
+#include <engrave/fs_win32.h>
 #pragma comment(lib, "advapi32.lib")
 #else
 #include <fcntl.h>
@@ -30,8 +33,6 @@
 
 namespace music {
 namespace {
-
-constexpr std::string_view sv(base::StrView s) noexcept { return {s.data(), s.size()}; }
 
 #ifdef _WIN32
 struct Handle {
@@ -68,8 +69,8 @@ struct LocalSecurity {
 // children inherit it. Without this, a staging directory created under a
 // permissive destination inherits Authenticated Users:Modify on Windows.
 struct PrivateDirectorySecurity {
-    std::vector<std::byte> token_buffer;
-    std::vector<std::byte> acl_buffer;
+    base::Vec<u8> token_buffer;
+    base::Vec<u8> acl_buffer;
     SECURITY_DESCRIPTOR descriptor{};
     SECURITY_ATTRIBUTES attributes{};
 
@@ -110,40 +111,40 @@ struct PrivateDirectorySecurity {
 #endif
 } // namespace
 
-std::string current_executable_path() {
+base::String current_executable_path() {
 #ifdef _WIN32
-    std::vector<wchar_t> buffer(512);
+    base::Vec<wchar_t> buffer(512);
     for (;;) {
         const auto count = GetModuleFileNameW(nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
         if (!count) windows_error("GetModuleFileNameW failed");
         if (count < buffer.size()) {
             auto utf8 = engrave::fs::from_wide(std::wstring_view(buffer.data(), count));
-            if (!utf8) throw std::system_error(utf8.error().code, utf8.error().message);
+            if (!utf8) throw std::system_error(utf8.error().code, utf8.error().message.c_str());
             return engrave::fs::to_generic(*utf8);
         }
         if (buffer.size() >= 65536) throw std::runtime_error("Executable path too long");
         buffer.resize(buffer.size() * 2);
     }
 #else
-    std::vector<char> buffer(512);
+    base::Vec<char> buffer(512);
     for (;;) {
         const auto count = ::readlink("/proc/self/exe", buffer.data(), buffer.size());
         if (count < 0) throw std::system_error(errno, std::generic_category(), "readlink failed");
-        if (static_cast<std::size_t>(count) < buffer.size()) return std::string(buffer.data(), static_cast<std::size_t>(count));
+        if (static_cast<usize>(count) < buffer.size()) return base::String(buffer.data(), static_cast<usize>(count));
         if (buffer.size() >= 65536) throw std::runtime_error("Executable path too long");
         buffer.resize(buffer.size() * 2);
     }
 #endif
 }
 
-std::string create_private_directory(base::StrView parent) {
+base::String create_private_directory(base::StrView parent) {
     std::random_device random;
 #ifdef _WIN32
     PrivateDirectorySecurity security;
     for (int i = 0; i != 16; ++i) {
-        auto path = engrave::fs::join(sv(parent), ".engrave-stage-" + std::to_string(random()) + "-" + std::to_string(random()));
+        auto path = engrave::fs::join(parent, base::format(".engrave-stage-{}-{}", random(), random()));
         auto wpath = engrave::fs::to_native_wide(path);
-        if (!wpath) throw std::system_error(wpath.error().code, wpath.error().message);
+        if (!wpath) throw std::system_error(wpath.error().code, wpath.error().message.c_str());
         if (CreateDirectoryW(wpath->c_str(), &security.attributes)) return path;
         const auto error = GetLastError();
         if (error == ERROR_ALREADY_EXISTS) continue;
@@ -151,7 +152,7 @@ std::string create_private_directory(base::StrView parent) {
     }
 #else
     for (int i = 0; i != 16; ++i) {
-        auto path = engrave::fs::join(sv(parent), ".engrave-stage-" + std::to_string(random()) + "-" + std::to_string(random()));
+        auto path = engrave::fs::join(parent, base::format(".engrave-stage-{}-{}", random(), random()));
         // Create at the final mode atomically; a create-then-chmod window would
         // let another local process enter the staging directory.
         if (::mkdir(path.c_str(), 0700) == 0) {
@@ -171,8 +172,8 @@ std::string create_private_directory(base::StrView parent) {
 
 PathResult<void> validate_output_path_syntax([[maybe_unused]] base::StrView path) {
 #ifdef _WIN32
-    constexpr auto invalid_syntax = std::unexpected(base::StrView("invalid Windows destination filename syntax"));
-    auto wide = engrave::fs::to_wide(sv(path));
+    constexpr auto invalid_syntax = base::Unexpected(base::StrView("invalid Windows destination filename syntax"));
+    auto wide = engrave::fs::to_wide(path);
     if (!wide) return invalid_syntax;
     const auto &text = *wide;
     auto separator = [](wchar_t c) { return c == L'/' || c == L'\\'; };
@@ -189,7 +190,7 @@ PathResult<void> validate_output_path_syntax([[maybe_unused]] base::StrView path
         const auto share = rest.substr(first + 1, share_end == std::wstring::npos ? share_end : share_end - first - 1);
         if (share == L"." || share == L"..") return invalid_syntax;
     }
-    std::size_t start = 0;
+    usize start = 0;
     // Only the drive designator and root separators are syntax, not filenames.
     if (text.size() >= 2 && ((text[0] >= L'A' && text[0] <= L'Z') || (text[0] >= L'a' && text[0] <= L'z')) && text[1] == L':') start = 2;
     if (start < text.size() && separator(text[start])) {
@@ -197,7 +198,7 @@ PathResult<void> validate_output_path_syntax([[maybe_unused]] base::StrView path
         if (start == 1 && start < text.size() && separator(text[start])) ++start; // UNC
     }
     if (start == text.size()) return {}; // root directory
-    std::size_t component_index = 0;
+    usize component_index = 0;
     for (;;) {
         const auto end = text.find_first_of(L"/\\", start);
         const auto component = text.substr(start, end == std::wstring::npos ? end : end - start);
@@ -232,105 +233,105 @@ PathResult<void> validate_output_path_syntax([[maybe_unused]] base::StrView path
 }
 
 PathResult<engrave::fs::FileStatus> output_path_status(base::StrView path) {
-    const auto st = engrave::fs::status(sv(path));
+    const auto st = engrave::fs::status(path);
     if (!st) {
-        if (st.error().code == std::errc::not_a_directory) return std::unexpected("destination contains a non-directory component");
-        throw std::system_error(st.error().code, "Cannot inspect export destination: " + st.error().message);
+        if (st.error().code == std::errc::not_a_directory) return base::Unexpected("destination contains a non-directory component");
+        throw std::system_error(st.error().code, ("Cannot inspect export destination: " + st.error().message).c_str());
     }
     return *st;
 }
 
 PathResult<void> require_output_directory(base::StrView path) {
     const auto st = output_path_status(path);
-    if (!st) return std::unexpected(st.error());
+    if (!st) return base::Unexpected(st.error());
     if (st->exists()) {
-        if (!st->is_directory()) return std::unexpected("destination must be a directory");
+        if (!st->is_directory()) return base::Unexpected("destination must be a directory");
         return {};
     }
     // Windows may report PATH_NOT_FOUND for a child of a regular file.
     // Inspect the missing chain before creation so wrong types stay inputs,
     // while access and other metadata errors still propagate as Io.
-    for (auto parent = engrave::fs::parent_path(sv(path)); !parent.empty();) {
+    for (auto parent = engrave::fs::parent_path(path); !parent.empty();) {
         const auto ancestor = output_path_status(parent);
-        if (!ancestor) return std::unexpected(ancestor.error());
+        if (!ancestor) return base::Unexpected(ancestor.error());
         if (ancestor->exists()) {
-            if (!ancestor->is_directory()) return std::unexpected("destination contains a non-directory component");
+            if (!ancestor->is_directory()) return base::Unexpected("destination contains a non-directory component");
             break;
         }
         const auto next = engrave::fs::parent_path(parent);
         if (next == parent) break;
         parent = next;
     }
-    const auto created = engrave::fs::create_directories(sv(path));
+    const auto created = engrave::fs::create_directories(path);
     if (!created) {
         throw std::system_error(created.error().code,
-                                "Cannot create export directory; created parents may remain: " + created.error().message);
+                                ("Cannot create export directory; created parents may remain: " + created.error().message).c_str());
     }
     return {};
 }
 
-PathResult<std::string> normalize_output_path(base::StrView path) {
-    if (path.empty()) return std::unexpected("Export path is required");
-    const auto filename = engrave::fs::filename(sv(path));
-    if (filename.empty() || filename == "." || filename == "..") return std::unexpected("Export path must name a file");
+PathResult<base::String> normalize_output_path(base::StrView path) {
+    if (path.empty()) return base::Unexpected("Export path is required");
+    const auto filename = engrave::fs::filename(path);
+    if (filename.empty() || filename == "." || filename == "..") return base::Unexpected("Export path must name a file");
     const auto st = output_path_status(path);
-    if (!st) return std::unexpected(st.error());
-    engrave::fs::Result<std::string> resolved;
+    if (!st) return base::Unexpected(st.error());
+    engrave::fs::Result<base::String> resolved;
     if (st->exists()) {
-        resolved = engrave::fs::canonical(sv(path));
+        resolved = engrave::fs::canonical(path);
     } else {
-        auto abs = engrave::fs::absolute(sv(path));
+        auto abs = engrave::fs::absolute(path);
         if (!abs) {
             if (abs.error().code == std::errc::illegal_byte_sequence) {
-                return std::unexpected("resolves to a path that is not valid UTF-8; use a destination with a UTF-8 resolved path");
+                return base::Unexpected("resolves to a path that is not valid UTF-8; use a destination with a UTF-8 resolved path");
             }
-            throw std::system_error(abs.error().code, abs.error().message);
+            throw std::system_error(abs.error().code, abs.error().message.c_str());
         }
         resolved = engrave::fs::weakly_canonical(*abs);
     }
     if (!resolved) {
         if (resolved.error().code == std::errc::illegal_byte_sequence) {
-            return std::unexpected("resolves to a path that is not valid UTF-8; use a destination with a UTF-8 resolved path");
+            return base::Unexpected("resolves to a path that is not valid UTF-8; use a destination with a UTF-8 resolved path");
         }
-        throw std::system_error(resolved.error().code, resolved.error().message);
+        throw std::system_error(resolved.error().code, resolved.error().message.c_str());
     }
-    return std::move(*resolved);
+    return base::move(*resolved);
 }
 
 void publish_output(base::StrView staged, base::StrView destination, FnRef<void()> on_visible) {
     if (test_hooks_enabled()) {
-        if (engrave::fs::filename(sv(staged)) == "page-0002.svg") {
+        if (engrave::fs::filename(staged) == "page-0002.svg") {
             const char *barrier = std::getenv("ENGRAVE_MCP_TEST_SECOND_FLUSH_BARRIER");
             if (barrier && *barrier) {
                 std::fprintf(stderr, "PUBLICATION_SECOND_FLUSH\n");
                 std::fflush(stderr);
                 while (!engrave::fs::exists(barrier)) {
-                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    base::this_thread::sleep_for(base::Duration::ms(1));
                 }
             } else if (std::getenv("ENGRAVE_MCP_TEST_SLOW_SECOND_FLUSH")) {
                 std::fprintf(stderr, "PUBLICATION_SECOND_FLUSH\n");
                 std::fflush(stderr);
-                auto delay = std::chrono::milliseconds(7000);
+                auto delay = base::Duration::ms(7000);
                 if (const char *ms = std::getenv("ENGRAVE_MCP_TEST_SLOW_SECOND_FLUSH_MS")) {
-                    const std::string_view text(ms);
+                    const base::StrView text(ms);
                     long long value = 0;
                     const auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), value);
                     if (ec == std::errc{} && end == text.data() + text.size() && value > 0) {
-                        delay = std::chrono::milliseconds(value);
+                        delay = base::Duration::ms(value);
                     }
                 }
-                std::this_thread::sleep_for(delay);
+                base::this_thread::sleep_for(delay);
             }
         }
-        if (engrave::fs::extension(sv(destination)) == ".wav") {
+        if (engrave::fs::extension(destination) == ".wav") {
             if (const char *barrier = std::getenv("ENGRAVE_MCP_TEST_AUDIO_PUBLISH_BARRIER"); barrier && *barrier) {
-                const auto arm = std::string(barrier) + ".arm";
+                const auto arm = base::String(barrier) + ".arm";
                 if (engrave::fs::exists(arm)) {
-                    (void) engrave::fs::remove(arm);
+                    base::ignore = engrave::fs::remove(arm);
                     std::fprintf(stderr, "AUDIO_PUBLISH_BLOCKED\n");
                     std::fflush(stderr);
                     while (!engrave::fs::exists(barrier)) {
-                        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                        base::this_thread::sleep_for(base::Duration::ms(1));
                     }
                 }
             }
@@ -341,9 +342,9 @@ void publish_output(base::StrView staged, base::StrView destination, FnRef<void(
     }
 #ifdef _WIN32
     auto to_wide_or_throw = [](base::StrView p) {
-        auto w = engrave::fs::to_native_wide(sv(p));
-        if (!w) throw std::system_error(w.error().code, w.error().message);
-        return std::move(*w);
+        auto w = engrave::fs::to_native_wide(p);
+        if (!w) throw std::system_error(w.error().code, w.error().message.c_str());
+        return base::move(*w);
     };
     const std::wstring staged_wide = to_wide_or_throw(staged);
     // on_visible moves the Artifact that owns [destination]; keep a stable copy.
@@ -372,13 +373,12 @@ void publish_output(base::StrView staged, base::StrView destination, FnRef<void(
         if (missing != ERROR_FILE_NOT_FOUND && missing != ERROR_PATH_NOT_FOUND) {
             throw std::system_error(static_cast<int>(missing), std::system_category(), "Cannot inspect publication destination");
         }
-        auto parent = std::string(engrave::fs::parent_path(sv(destination)));
+        auto parent = base::String(engrave::fs::parent_path(destination));
         if (parent.empty()) parent = ".";
         std::random_device random;
         bool created = false;
         for (int attempt = 0; attempt != 16 && !created; ++attempt) {
-            const auto probe =
-                to_wide_or_throw(engrave::fs::join(parent, ".engrave-acl-" + std::to_string(random()) + "-" + std::to_string(random())));
+            const auto probe = to_wide_or_throw(engrave::fs::join(parent, base::format(".engrave-acl-{}-{}", random(), random())));
             Handle handle(CreateFileW(probe.c_str(), READ_CONTROL | DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
                                       CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr));
             if (handle.value == INVALID_HANDLE_VALUE) {
@@ -421,10 +421,10 @@ void publish_output(base::StrView staged, base::StrView destination, FnRef<void(
         }
     };
 
-    std::string parent(engrave::fs::parent_path(sv(destination)));
+    base::String parent(engrave::fs::parent_path(destination));
     if (parent.empty()) parent = ".";
-    const std::string staged_path(staged.data(), staged.size());
-    const std::string destination_path(destination.data(), destination.size());
+    const base::String staged_path(staged);
+    const base::String destination_path(destination);
     Descriptor directory{::open(parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC)};
     if (directory.fd < 0) throw PublicationError(errno, "Cannot open publication directory", false);
     Descriptor file{::open(staged_path.c_str(), O_RDONLY | O_CLOEXEC)};

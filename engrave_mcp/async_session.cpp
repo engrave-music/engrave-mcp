@@ -1,19 +1,13 @@
 #include "async_session.h"
 
-#include <algorithm>
 #include <atomic>
-#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
-#include <future>
-#include <mutex>
 #include <new>
-#include <optional>
 #include <stdexcept>
-#include <thread>
-#include <utility>
+#include <string>
 
 #include <asio/associated_cancellation_slot.hpp>
 #include <asio/associated_executor.hpp>
@@ -23,6 +17,17 @@
 #include <asio/post.hpp>
 #include <asio/this_coro.hpp>
 #include <asio/use_awaitable.hpp>
+#include <base/algo.h>
+#include <base/box.h>
+#include <base/expected.h>
+#include <base/fmt.h>
+#include <base/optional.h>
+#include <base/string.h>
+#include <base/sync.h>
+#include <base/thread.h>
+#include <base/time.h>
+#include <base/utility.h>
+#include <base/vec.h>
 #include <engrave/fs.h>
 
 #include "api_output.h"
@@ -107,7 +112,7 @@ bool consume_test_trigger(const char *env_name) {
     const auto *value = std::getenv(env_name);
     if (!value || !*value) return false;
     if (!engrave::fs::exists(value)) return false;
-    (void) engrave::fs::remove(value);
+    base::ignore = engrave::fs::remove(value);
     return true;
 }
 
@@ -122,24 +127,23 @@ bool consume_test_trigger(const char *env_name) {
 // cancellation, and a deadline expiring while waiting for the gate. On
 // COMMITTED, `publication` owns an active_publications token until the report
 // finishes, with no mutex held across disk publication.
-PublicationAdmission begin_publication(RequestExecution *execution, PublicationScope &publication,
-                                       std::chrono::steady_clock::time_point deadline, FnRef<bool()> cancelled,
-                                       FnRef<bool()> deadline_expired) {
+PublicationAdmission begin_publication(RequestExecution *execution, PublicationScope &publication, base::TimePoint deadline,
+                                       FnRef<bool()> cancelled, FnRef<bool()> deadline_expired) {
     if (!execution) {
         if (cancelled && cancelled()) return PublicationAdmission::CANCELLED;
         if (deadline_expired && deadline_expired()) return PublicationAdmission::DEADLINE_EXCEEDED;
         return PublicationAdmission::COMMITTED;
     }
-    auto check_rejected = [&]() -> std::optional<PublicationAdmission> {
+    auto check_rejected = [&]() -> base::Optional<PublicationAdmission> {
         if (publication_gate.closing.load(std::memory_order_acquire)) return PublicationAdmission::CANCELLED;
-        std::lock_guard response_lock(execution->response_mutex);
+        base::LockGuard response_lock(execution->response_mutex);
         if (execution->cancel_before_publication || (cancelled && cancelled())) return PublicationAdmission::CANCELLED;
         if (deadline_expired && deadline_expired()) return PublicationAdmission::DEADLINE_EXCEEDED;
         if (execution->state.load(std::memory_order_acquire) != ExecutionState::EXECUTING) return PublicationAdmission::CANCELLED;
-        return std::nullopt;
+        return base::nullopt;
     };
 
-    std::unique_lock lock(publication_gate.state_mutex);
+    base::UniqueLock lock(publication_gate.state_mutex);
     if (auto rejected = check_rejected()) return *rejected;
 
     bool logged_waiting = false;
@@ -164,7 +168,7 @@ PublicationAdmission begin_publication(RequestExecution *execution, PublicationS
 
     if (publication_gate.closing.load(std::memory_order_acquire)) return PublicationAdmission::CANCELLED;
     {
-        std::lock_guard response_lock(execution->response_mutex);
+        base::LockGuard response_lock(execution->response_mutex);
         if (execution->cancel_before_publication || (cancelled && cancelled())) return PublicationAdmission::CANCELLED;
         if (deadline_expired && deadline_expired()) return PublicationAdmission::DEADLINE_EXCEEDED;
         auto running = ExecutionState::EXECUTING;
@@ -184,7 +188,7 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
     struct AudioRun {
         ExportRequest request;
         std::shared_ptr<std::atomic<bool>> cancel;
-        std::chrono::steady_clock::time_point submitted;
+        base::TimePoint submitted;
         std::shared_ptr<ExportTiming> timing;
         std::shared_ptr<RequestExecution> execution;
         std::shared_ptr<RequestExecution> state; // execution, or a private state without one
@@ -192,7 +196,7 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
         UniqueFn<void()> release_lane;
         // Session thread only: prevents double release when complete() falls back after a release_lane() post failure.
         bool lane_released = false;
-        std::optional<PreparedAudioExport> prepared;
+        base::Optional<PreparedAudioExport> prepared;
     };
 
     ExportLimits limits;
@@ -202,10 +206,10 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
     // thread posts to it, starts it and joins it, before destroying the Engine.
     asio::io_context audio_io{1};
     asio::executor_work_guard<asio::io_context::executor_type> audio_work{asio::make_work_guard(audio_io)};
-    std::unique_ptr<HostApi> host;
-    std::jthread audio_thread;
-    std::jthread owner_thread;
-    std::thread::id session_thread = std::this_thread::get_id();
+    base::Box<HostApi> host;
+    base::Thread audio_thread;
+    base::Thread owner_thread;
+    base::ThreadId session_thread = base::this_thread::id();
     usize owner_pending = 0;
     bool closing = false;
     // Session thread: set from an audio export's dispatch to the owner until
@@ -219,25 +223,40 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
         if (test_hooks_enabled()) {
             if (const auto *bytes = std::getenv("ENGRAVE_MCP_TEST_OUTPUT_BYTES")) limits.output_bytes = std::stoull(bytes);
             if (const auto *deadline_ms = std::getenv("ENGRAVE_MCP_TEST_DEADLINE_MS")) {
-                limits.deadline = std::chrono::milliseconds(std::stoll(deadline_ms));
+                limits.deadline = base::Duration::ms(std::stoll(deadline_ms));
             }
         }
         validate_registry();
         validate_handlers(handlers);
-        std::promise<void> ready;
-        auto initialized = ready.get_future();
-        owner_thread = std::jthread([this, options = std::move(options), ready = std::move(ready)]() mutable {
+
+        struct InitSync {
+            base::Mutex mutex;
+            base::CondVar cv;
+            bool done = false;
+            std::exception_ptr error;
+        };
+
+        auto init = std::make_shared<InitSync>();
+        auto signal_init = [init](std::exception_ptr err) noexcept {
+            {
+                base::LockGuard lock(init->mutex);
+                init->error = err;
+                init->done = true;
+            }
+            init->cv.notify_one();
+        };
+        owner_thread = base::Thread([this, options = std::move(options), signal_init = std::move(signal_init)]() mutable {
             try {
                 auto created = HostApi::create(options, limits);
-                if (!created) throw std::runtime_error(created.error().code + ": " + created.error().message);
+                if (!created) throw std::runtime_error(base::format("{}: {}", created.error().code, created.error().message).c_str());
                 host = std::move(*created);
-                audio_thread = std::jthread([this] { audio_io.run(); });
-                ready.set_value();
+                audio_thread = base::Thread([this] { audio_io.run(); });
+                signal_init(nullptr);
             } catch (...) {
                 audio_work.reset();
                 if (audio_thread.joinable()) audio_thread.join();
                 host.reset();
-                ready.set_exception(std::current_exception());
+                signal_init(std::current_exception());
                 return;
             }
             owner_io.run();
@@ -247,7 +266,11 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
             audio_thread.join();
             host.reset(); // Engine and documents always die on their owner thread.
         });
-        initialized.get();
+        {
+            base::UniqueLock lock(init->mutex);
+            init->cv.wait(lock, [&] { return init->done; });
+        }
+        if (init->error) std::rethrow_exception(init->error);
     }
 
     ~Impl() {
@@ -322,7 +345,7 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
     // PreparedAudio is already destroyed, so the lane may be reused.
     static void finish_audio_task(AudioRun &run, std::exception_ptr error, Json payload) noexcept {
         {
-            std::lock_guard lock(publication_gate.state_mutex);
+            base::LockGuard lock(publication_gate.state_mutex);
             --publication_gate.active_tasks;
             run.state->state.store(ExecutionState::FINISHED, std::memory_order_release);
         }
@@ -348,7 +371,7 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
         PrepareGate gate = PrepareGate::PROCEED;
         bool need_complete = false;
         {
-            std::lock_guard lock(publication_gate.state_mutex);
+            base::LockGuard lock(publication_gate.state_mutex);
             if (publication_gate.closing.load(std::memory_order_acquire)) {
                 gate = PrepareGate::DROPPED_CLOSING;
                 need_complete = run->state->state.compare_exchange_strong(queued, ExecutionState::CANCELLED_QUEUED);
@@ -398,7 +421,7 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
                     run->request.document, run->request.expected_revision, [&](engrave::Document &document) -> Result<void> {
                         auto prepared =
                             prepare_audio_export(document, run->request, limits, cancelled, run->submitted, *run->timing, *runtime);
-                        if (!prepared) return std::unexpected(std::move(prepared.error()));
+                        if (!prepared) return base::Unexpected(std::move(prepared.error()));
                         run->prepared.emplace(std::move(*prepared));
                         return {};
                     });
@@ -429,7 +452,7 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
         std::exception_ptr error;
         Json payload{};
         const char *fatal_report_failure = nullptr;
-        std::vector<std::string> visible_paths;
+        base::Vec<base::String> visible_paths;
         PublicationScope publication;
         auto *execution = run->execution.get();
         const auto deadline = run->submitted + limits.deadline;
@@ -467,7 +490,7 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
         publication.release();
         if (fatal_report_failure) {
             {
-                std::lock_guard lock(publication_gate.state_mutex);
+                base::LockGuard lock(publication_gate.state_mutex);
                 --publication_gate.active_tasks;
                 run->state->state.store(ExecutionState::FINISHED, std::memory_order_release);
             }
@@ -480,9 +503,8 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
 
     // Admission matches dispatch(). While the lane is busy the export waits in
     // audio_queue, so cancelling it never touches the owner or the lane.
-    asio::awaitable<Json> audio_export(ExportRequest request, std::shared_ptr<std::atomic<bool>> request_cancel,
-                                       std::chrono::steady_clock::time_point submitted, std::shared_ptr<ExportTiming> timing,
-                                       std::shared_ptr<RequestExecution> execution) {
+    asio::awaitable<Json> audio_export(ExportRequest request, std::shared_ptr<std::atomic<bool>> request_cancel, base::TimePoint submitted,
+                                       std::shared_ptr<ExportTiming> timing, std::shared_ptr<RequestExecution> execution) {
         if (closing) throw asio::system_error(asio::error::operation_aborted);
         if (publication_gate.closing.load(std::memory_order_acquire)) {
             if (test_hooks_enabled()) {
@@ -593,11 +615,11 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
     // rethrow run outside catch$) so Win64 ASan unwinds cleanly alongside
     // -mllvm -asan-stack-dynamic-alloca=0.
     [[gnu::noinline]] Json run_live_export(const ExportRequest &request, const std::shared_ptr<std::atomic<bool>> &request_cancel,
-                                           const std::shared_ptr<ExportTiming> &timing, std::chrono::steady_clock::time_point submitted,
+                                           const std::shared_ptr<ExportTiming> &timing, base::TimePoint submitted,
                                            const std::shared_ptr<RequestExecution> &execution) {
         timing->add("owner_dispatch", submitted);
         Json payload;
-        std::vector<std::string> visible_paths;
+        base::Vec<base::String> visible_paths;
         PublicationScope publication;
         const auto deadline = submitted + limits.deadline;
         auto runtime = host->runtime_options();
@@ -621,7 +643,7 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
                     if (test_hooks_enabled() && !visible_paths.empty() && std::getenv("ENGRAVE_MCP_TEST_THROW_DOCUMENT_CALLBACK")) {
                         throw 42; // exercise the non-standard exception boundary too
                     }
-                    if (!output) return std::unexpected(std::move(output.error()));
+                    if (!output) return base::Unexpected(std::move(output.error()));
                     payload = std::move(*output);
                     return {};
                 });
@@ -677,7 +699,7 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
                 // The session thread releases queued closures immediately; a stale
                 // owner-queue entry can only observe Cancelled and return.
                 auto state = execution ? execution : std::make_shared<RequestExecution>();
-                auto task = std::make_shared<std::optional<Function>>(std::move(function));
+                auto task = std::make_shared<base::Optional<Function>>(std::move(function));
                 auto completion_handler = std::make_shared<decltype(handler)>(std::move(handler));
                 auto guard = std::make_shared<decltype(work)>(std::move(work));
                 auto complete = [self, executor, guard, slot, completion_handler, running_cancel,
@@ -722,7 +744,7 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
                     bool need_complete = false;
                     bool proceed = false;
                     {
-                        std::lock_guard lock(publication_gate.state_mutex);
+                        base::LockGuard lock(publication_gate.state_mutex);
                         if (publication_gate.closing.load(std::memory_order_acquire)) {
                             dropped_closing = true;
                             need_complete = state->state.compare_exchange_strong(queued, ExecutionState::CANCELLED_QUEUED);
@@ -760,7 +782,7 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
                     task->reset();
 
                     {
-                        std::lock_guard lock(publication_gate.state_mutex);
+                        base::LockGuard lock(publication_gate.state_mutex);
                         --publication_gate.active_tasks;
                         state->state.store(ExecutionState::FINISHED, std::memory_order_release);
                     }
@@ -789,20 +811,20 @@ void AsyncSession::shutdown() noexcept {
     if (impl_) impl_->shutdown();
 }
 
-asio::awaitable<Json> AsyncSession::call(std::string name, Json arguments, std::shared_ptr<RequestExecution> execution) {
+asio::awaitable<Json> AsyncSession::call(base::String name, Json arguments, std::shared_ptr<RequestExecution> execution) {
     auto self = impl_;
-    if (std::this_thread::get_id() != self->session_thread) throw std::logic_error("AsyncSession called from non-session thread");
+    if (base::this_thread::id() != self->session_thread) throw std::logic_error("AsyncSession called from non-session thread");
     if (self->closing) throw asio::system_error(asio::error::operation_aborted);
     if (test_hooks_enabled()) {
         if (name == "test_owner_state") co_return Json{{"ok", true}, {"busy", self->test_owner_busy.load()}};
         if (name == "test_owner_sleep") {
-            std::string barrier;
+            base::String barrier;
             if (arguments.is_object() && arguments.contains("barrier") && arguments.at("barrier").is_string()) {
-                barrier = arguments.at("barrier").get_string();
+                barrier = json_string(arguments.at("barrier"));
             }
-            std::int64_t ms = 2000;
+            i64 ms = 2000;
             if (arguments.is_object() && arguments.contains("ms") && arguments.at("ms").is_number()) {
-                ms = static_cast<std::int64_t>(std::clamp(arguments.at("ms").as<double>(), 1.0, 60000.0));
+                ms = static_cast<i64>(base::clamp(arguments.at("ms").as<double>(), 1.0, 60000.0));
             }
             co_return co_await self->dispatch([self, ms, barrier = std::move(barrier)] {
                 struct ClearBusy {
@@ -812,27 +834,27 @@ asio::awaitable<Json> AsyncSession::call(std::string name, Json arguments, std::
                 self->test_owner_busy.store(true);
                 const ClearBusy clear_busy{self->test_owner_busy};
                 if (!barrier.empty()) {
-                    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+                    const auto deadline = base::SteadyClock::now() + base::Duration::s(30);
                     while (!engrave::fs::exists(barrier)) {
                         if (self->stopping.load(std::memory_order_acquire)) {
                             throw asio::system_error(asio::error::operation_aborted);
                         }
-                        if (std::chrono::steady_clock::now() >= deadline) {
+                        if (base::SteadyClock::now() >= deadline) {
                             throw std::runtime_error("test owner barrier timed out");
                         }
-                        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                        base::this_thread::sleep_for(base::Duration::ms(1));
                     }
-                    return Json{{"ok", true}, {"barrier", barrier}};
+                    return Json{{"ok", true}, {"barrier", to_std_sv(barrier)}};
                 }
-                std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+                base::this_thread::sleep_for(base::Duration::ms(ms));
                 return Json{{"ok", true}, {"slept_ms", ms}};
             });
         }
     }
     const auto *spec = find_tool(name);
     if (!spec) co_return error_envelope(HostError{"InvalidArgument", "Unknown tool"});
-    const auto handler = handlers[static_cast<std::size_t>(spec->handler)];
-    const auto submitted = std::chrono::steady_clock::now();
+    const auto handler = handlers[static_cast<usize>(spec->handler)];
+    const auto submitted = base::SteadyClock::now();
     auto request_cancel = (spec->handler == HandlerId::EXPORT || spec->handler == HandlerId::EDIT ||
                            spec->handler == HandlerId::WRITE_PHRASE || spec->handler == HandlerId::CHECKPOINT) ?
                               std::make_shared<std::atomic<bool>>(false) :

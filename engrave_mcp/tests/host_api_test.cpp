@@ -2,19 +2,26 @@
 
 #include <algorithm>
 #include <atomic>
-#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <limits>
-#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <thread>
 #include <tuple>
 #include <utility>
 #include <vector>
 
+#include <base/expected.h>
+#include <base/fmt.h>
+#include <base/optional.h>
+#include <base/span.h>
+#include <base/str_view.h>
+#include <base/string.h>
+#include <base/thread.h>
+#include <base/time.h>
+#include <base/utility.h>
+#include <base/vec.h>
 #include <engrave/fs.h>
 #include <gtest/gtest.h>
 
@@ -26,23 +33,25 @@ using music::api::HostApi;
 using music::api::Json;
 
 namespace {
-std::vector<std::string> g_args;
+base::Vec<base::String> g_args;
 
-void require(bool condition, const std::string &message) {
-    if (!condition) throw std::runtime_error(message);
+void require(bool condition, base::StrView message) {
+    if (!condition) throw std::runtime_error(music::to_std_string(message));
 }
 
 template <class T>
-T require_fs(engrave::fs::Result<T> r, const std::string &context) {
-    if (!r) throw std::runtime_error(context + ": " + r.error().message);
+T require_fs(engrave::fs::Result<T> r, base::StrView context) {
+    if (!r) throw std::runtime_error(base::format("{}: {}", context, r.error().message).c_str());
     return std::move(*r);
 }
 
-inline void require_fs(engrave::fs::Result<void> r, const std::string &context) {
-    if (!r) throw std::runtime_error(context + ": " + r.error().message);
+inline void require_fs(engrave::fs::Result<void> r, base::StrView context) {
+    if (!r) throw std::runtime_error(base::format("{}: {}", context, r.error().message).c_str());
 }
 
-std::string read(std::string_view p) { return require_fs(engrave::fs::read_file_string(p), "cannot read " + std::string(p)); }
+std::string read(base::StrView p) {
+    return music::to_std_string(require_fs(engrave::fs::read_file_string(p), base::format("cannot read {}", p)));
+}
 
 std::string b64(const std::string &s) {
     constexpr char chars[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -69,7 +78,7 @@ Json address(const std::string &measure, const char *num, const char *den) {
             {"voice", 1},        {"tick", fraction(num, den)}, {"segment_kind", "ChordRest"}};
 }
 
-std::string path_text(std::string_view p) { return engrave::fs::to_generic(p); }
+std::string path_text(base::StrView p) { return music::to_std_string(engrave::fs::to_generic(p)); }
 
 Json call(HostApi &host, const std::string &tool, const Json &arg) {
     Json out;
@@ -208,7 +217,7 @@ constexpr std::string_view expressive_score = R"(<museScore version="5.00"><Scor
 </Score></museScore>)";
 
 // The numeric pageWidth style a native MSCX export of the master or an excerpt writes, or nullopt when it omits it.
-std::optional<double> exported_page_width(HostApi &api, const Json &doc, std::optional<Json> excerpt = {}) {
+base::Optional<double> exported_page_width(HostApi &api, const Json &doc, base::Optional<Json> excerpt = {}) {
     std::string xml;
     const auto exported = api.with_document(doc.get<std::string>(), {}, [&](engrave::Document &d) -> music::api::Result<void> {
         engrave::ExportOptions options{.format = engrave::Format::MSCX};
@@ -217,14 +226,14 @@ std::optional<double> exported_page_width(HostApi &api, const Json &doc, std::op
             require(options.score.excerpt.has_value(), "excerpt is not an EID");
         }
         auto bytes = d.export_score(options);
-        if (!bytes) return std::unexpected(music::api::api_error(bytes.error()));
+        if (!bytes) return base::Unexpected(music::api::api_error(bytes.error()));
         xml.assign(reinterpret_cast<const char *>(bytes->data()), bytes->size());
         return {};
     });
-    require(bool(exported), exported ? "" : exported.error().message);
+    require(bool(exported), exported ? base::StrView("") : base::StrView(exported.error().message));
     constexpr std::string_view open = "<pageWidth>";
     const auto start = xml.find(open);
-    if (start == std::string::npos) return std::nullopt;
+    if (start == std::string::npos) return base::nullopt;
     return std::stod(xml.substr(start + open.size(), xml.find('<', start + open.size()) - start - open.size()));
 }
 
@@ -244,7 +253,7 @@ Json short_score(HostApi &api, int bars) {
 TEST(HostApi, RuntimeOperationExamplesDecodeAndAddAnArticulation) {
     ASSERT_FALSE(g_args.empty());
     const auto host = HostApi::create({.resources = g_args.front()});
-    ASSERT_TRUE(host) << host.error().message;
+    ASSERT_TRUE(host) << host.error().message.c_str();
     auto &api = **host;
     const auto unknown = api.runtime_info({{"scope", "type"}, {"type", "AbsentType"}});
     ASSERT_EQ(unknown.size(), 2u) << music::dump_json(unknown);
@@ -268,8 +277,8 @@ TEST(HostApi, RuntimeOperationExamplesDecodeAndAddAnArticulation) {
         const auto entry = std::ranges::find_if(ops, same_op);
         ASSERT_NE(entry, ops.end()) << name_sv;
         const auto decoded = music::api::decode_batch(music::json_array<Json>({entry->at("example")}), catalogue);
-        ASSERT_TRUE(decoded) << name_sv << ": " << decoded.error().message;
-        EXPECT_EQ(music::api::operation_names[decoded->ops.at(0).index()], name);
+        ASSERT_TRUE(decoded) << name_sv << ": " << decoded.error().message.c_str();
+        EXPECT_EQ(music::api::operation_names[decoded->ops[0].index()], name);
     }
     const auto selected = ok(api, "runtime_info", {{"scope", "ops"}, {"op", "add"}}).at("ops");
     ASSERT_EQ(selected.size(), 1u);
@@ -293,7 +302,7 @@ TEST(HostApi, RuntimeOperationExamplesDecodeAndAddAnArticulation) {
 TEST(HostApi, InstrumentFilterAndDrumMetadata) {
     ASSERT_FALSE(g_args.empty());
     const auto host = HostApi::create({.resources = g_args.front()});
-    ASSERT_TRUE(host) << host.error().message;
+    ASSERT_TRUE(host) << host.error().message.c_str();
     auto &api = **host;
     const auto lookup = [&](std::string_view query) {
         const auto result = api.runtime_info({{"scope", "instruments"}, {"query", query}});
@@ -319,7 +328,7 @@ TEST(HostApi, InstrumentFilterAndDrumMetadata) {
 TEST(HostApi, ScoreEditRollsBackMidBatchByDefaultAndWhenExplicit) {
     ASSERT_FALSE(g_args.empty());
     const auto host = HostApi::create({.resources = g_args.front()});
-    ASSERT_TRUE(host) << host.error().message;
+    ASSERT_TRUE(host) << host.error().message.c_str();
     auto &api = **host;
     const auto created = ok(api, "score_create", music::make_object<Json>());
     const auto doc = created.at("document");
@@ -347,7 +356,7 @@ TEST(HostApi, ScoreEditRollsBackMidBatchByDefaultAndWhenExplicit) {
 TEST(HostApi, PresetCancellationStopsSnapshotCaptureAndLeavesTheScoreEditable) {
     ASSERT_FALSE(g_args.empty());
     const auto host = HostApi::create({.resources = g_args.front()});
-    ASSERT_TRUE(host) << host.error().message;
+    ASSERT_TRUE(host) << host.error().message.c_str();
     auto &api = **host;
     const auto created = ok(api, "score_create", music::make_object<Json>());
     const auto doc = created.at("document");
@@ -392,7 +401,7 @@ TEST(HostApi, PresetCancellationStopsSnapshotCaptureAndLeavesTheScoreEditable) {
 TEST(HostApi, OnlyUncompressedScoreFilesMayExceedTheByteInputLimit) {
     ASSERT_FALSE(g_args.empty());
     const auto host = HostApi::create({.resources = g_args.front()});
-    ASSERT_TRUE(host) << host.error().message;
+    ASSERT_TRUE(host) << host.error().message.c_str();
     auto &api = **host;
     const auto limits = ok(api, "runtime_info", music::make_object<Json>()).at("limits");
     EXPECT_EQ(limits.at("input_bytes").get<std::size_t>(), 8u * 1024 * 1024);
@@ -404,26 +413,26 @@ TEST(HostApi, OnlyUncompressedScoreFilesMayExceedTheByteInputLimit) {
         std::string bytes;
         const auto done = api.with_document(doc, {}, [&](engrave::Document &d) -> music::api::Result<void> {
             auto out = d.export_score({.format = format});
-            if (!out) return std::unexpected(music::api::api_error(out.error()));
+            if (!out) return base::Unexpected(music::api::api_error(out.error()));
             bytes.assign(reinterpret_cast<const char *>(out->data()), out->size());
             return {};
         });
-        require(bool(done), done ? "" : done.error().message);
+        require(bool(done), done ? base::StrView("") : base::StrView(done.error().message));
         return bytes;
     };
     auto xml = exported(engrave::Format::MSCX);
     const auto archive = exported(engrave::Format::MSCZ);
 
     struct Scratch {
-        std::string root;
+        base::String root;
 
-        ~Scratch() { (void) engrave::fs::remove_all(root); }
+        ~Scratch() { base::ignore = engrave::fs::remove_all(root); }
     } scratch{engrave::fs::join(require_fs(engrave::fs::temp_directory_path(), "temp_directory_path"),
-                                "host-api-input-limit-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()))};
+                                base::format("host-api-input-limit-{}", base::SteadyClock::now().since_epoch().as_ns()))};
 
     require_fs(engrave::fs::create_directories(scratch.root), "cannot create scratch dir");
-    const auto write = [](std::string_view p, const std::string &bytes) {
-        require_fs(engrave::fs::write_file_string(p, bytes), "cannot write " + std::string(p));
+    const auto write = [](base::StrView p, base::StrView bytes) {
+        require_fs(engrave::fs::write_file_string(p, bytes), base::format("cannot write {}", p));
     };
 
     // Trailing whitespace after the root element keeps the score readable while passing the byte limit.
@@ -450,7 +459,7 @@ TEST(HostApi, OnlyUncompressedScoreFilesMayExceedTheByteInputLimit) {
 TEST(HostApi, ScoreEditResolvesOneBasedPositions) {
     ASSERT_FALSE(g_args.empty());
     const auto host = HostApi::create({.resources = g_args.front()});
-    ASSERT_TRUE(host) << host.error().message;
+    ASSERT_TRUE(host) << host.error().message.c_str();
     auto &api = **host;
     const auto created = ok(api, "score_create", {{"template_id", "Piano"}});
     const auto doc = created.at("document");
@@ -511,9 +520,9 @@ TEST(EditCodec, OneBasedOrdinalsDecodeToZeroBasedSelectors) {
     catalogue.styles["pageWidth"] = engrave::ValueKind::REAL;
     const auto decode = [&](const Json &op) {
         auto batch = music::api::decode_batch(music::json_array<Json>({op}), catalogue);
-        require(bool(batch), music::dump_json(op) + ": " + (batch ? "" : batch.error().message));
+        require(bool(batch), music::dump_json(op) + ": " + (batch ? std::string{} : music::to_std_string(batch.error().message)));
         require(!batch->scope, "decode_batch set a batch scope");
-        return std::move(batch->ops.at(0));
+        return std::move(batch->ops[0]);
     };
     const auto entered =
         std::get<engrave::EnterNotes>(decode(enter_at(Json{{"measure", 3}, {"staff", 2}, {"voice", 4}, {"offset", "3/8"}}, 60)));
@@ -573,8 +582,8 @@ TEST(EditCodec, OneBasedOrdinalsDecodeToZeroBasedSelectors) {
         music::json_array<Json>({Json{{"op", "insert_measures"}, {"count", 1}},
                                  Json{{"op", "add_spanner_to_bar_end"}, {"type", "Pedal"}, {"start", "A_A"}, {"end", opref(0, 0)}}}),
         catalogue);
-    ASSERT_TRUE(appended) << appended.error().message;
-    EXPECT_TRUE(std::holds_alternative<engrave::OpRef>(std::get<engrave::AddSpannerToBarEnd>(appended->ops.at(1)).end.measure));
+    ASSERT_TRUE(appended) << appended.error().message.c_str();
+    EXPECT_TRUE(std::holds_alternative<engrave::OpRef>(std::get<engrave::AddSpannerToBarEnd>(appended->ops[1]).end.measure));
     const auto spanner =
         std::get<engrave::AddSpanner>(decode({{"op", "add_spanner"}, {"type", "Slur"}, {"start", pos(1)}, {"end", pos(2)}}));
     EXPECT_EQ(std::get<engrave::RelativePosition>(spanner.end).measure.index, 1);
@@ -611,7 +620,7 @@ TEST(EditCodec, OneBasedOrdinalsDecodeToZeroBasedSelectors) {
 TEST(HostApi, ScoreEditOrdinalsFollowStructuralStepsInTheBatch) {
     ASSERT_FALSE(g_args.empty());
     const auto host = HostApi::create({.resources = g_args.front()});
-    ASSERT_TRUE(host) << host.error().message;
+    ASSERT_TRUE(host) << host.error().message.c_str();
     auto &api = **host;
     const auto doc = short_score(api, 3);
     const auto original = ok(api, "score_outline", {{"document", doc}}).at("outline").at("measures");
@@ -647,7 +656,7 @@ TEST(HostApi, ScoreEditOrdinalsFollowStructuralStepsInTheBatch) {
 TEST(HostApi, ScoreEditOffsetsAndOrdinalsResolveAgainstTheLiveScore) {
     ASSERT_FALSE(g_args.empty());
     const auto host = HostApi::create({.resources = g_args.front()});
-    ASSERT_TRUE(host) << host.error().message;
+    ASSERT_TRUE(host) << host.error().message.c_str();
     auto &api = **host;
     const auto first_bar = [&](const Json &doc) { return ok(api, "score_outline", {{"document", doc}}).at("outline").at("measures"); };
 
@@ -688,7 +697,7 @@ TEST(HostApi, ScoreEditOffsetsAndOrdinalsResolveAgainstTheLiveScore) {
 TEST(HostApi, ScoreEditStaffOrdinalsFollowAddedPartsAndStaves) {
     ASSERT_FALSE(g_args.empty());
     const auto host = HostApi::create({.resources = g_args.front()});
-    ASSERT_TRUE(host) << host.error().message;
+    ASSERT_TRUE(host) << host.error().message.c_str();
     auto &api = **host;
     const auto created = ok(api, "score_create", music::make_object<Json>());
     const auto doc = created.at("document");
@@ -727,7 +736,7 @@ TEST(HostApi, ScoreEditStaffOrdinalsFollowAddedPartsAndStaves) {
 TEST(HostApi, ScoreEditExcerptScopesOrdinalsStylesAndOperands) {
     ASSERT_FALSE(g_args.empty());
     const auto host = HostApi::create({.resources = g_args.front()});
-    ASSERT_TRUE(host) << host.error().message;
+    ASSERT_TRUE(host) << host.error().message.c_str();
     auto &api = **host;
     const auto created = ok(api, "score_create", music::make_object<Json>());
     const auto doc = created.at("document");
@@ -747,13 +756,13 @@ TEST(HostApi, ScoreEditExcerptScopesOrdinalsStylesAndOperands) {
     }
 
     // Excerpt staff 1 is the violin, which is master staff 2.
-    const auto scoped = [&](std::initializer_list<Json> ops, std::optional<bool> atomic = {}) {
+    const auto scoped = [&](std::initializer_list<Json> ops, base::Optional<bool> atomic = {}) {
         auto request = edit_ops(doc, ops);
         request["excerpt"] = violin;
         if (atomic) request["atomic"] = *atomic;
         return request;
     };
-    const auto style = [](std::optional<Json> excerpt, double width) {
+    const auto style = [](base::Optional<Json> excerpt, double width) {
         Json op{{"op", "set_style"}, {"style", "pageWidth"}, {"value", width}};
         if (excerpt) op["excerpt"] = *excerpt;
         return op;
@@ -807,7 +816,7 @@ TEST(HostApi, ScoreEditExcerptScopesOrdinalsStylesAndOperands) {
 TEST(HostApi, ScoreEditBoundaryOperandsAndOneBasedDiagnostics) {
     ASSERT_FALSE(g_args.empty());
     const auto host = HostApi::create({.resources = g_args.front()});
-    ASSERT_TRUE(host) << host.error().message;
+    ASSERT_TRUE(host) << host.error().message.c_str();
     auto &api = **host;
     const auto doc = short_score(api, 2);
     const auto revision = ok(api, "score_outline", {{"document", doc}}).at("revision");
@@ -862,7 +871,7 @@ TEST(HostApi, ScoreEditBoundaryOperandsAndOneBasedDiagnostics) {
 TEST(HostApi, ScoreEditPositionalAnchorsReachTheirOnsets) {
     ASSERT_FALSE(g_args.empty());
     const auto host = HostApi::create({.resources = g_args.front()});
-    ASSERT_TRUE(host) << host.error().message;
+    ASSERT_TRUE(host) << host.error().message.c_str();
     auto &api = **host;
     const auto doc = short_score(api, 2);
     const auto prop = [](const char *name, const char *value) { return music::json_array<Json>({Json{{"name", name}, {"value", value}}}); };
@@ -917,7 +926,7 @@ TEST(HostApi, ScoreEditPositionalAnchorsReachTheirOnsets) {
 TEST(HostApi, ScoreEditSegmentAddressesMixWithCompactEndpoints) {
     ASSERT_FALSE(g_args.empty());
     const auto host = HostApi::create({.resources = g_args.front()});
-    ASSERT_TRUE(host) << host.error().message;
+    ASSERT_TRUE(host) << host.error().message.c_str();
     auto &api = **host;
     const auto doc = short_score(api, 2);
     const auto bar = ok(api, "score_outline", {{"document", doc}}).at("outline").at("measures")[0].at("id").get<std::string>();
@@ -967,7 +976,7 @@ TEST(HostApi, ScoreEditSegmentAddressesMixWithCompactEndpoints) {
 TEST(HostApi, ScoreEditRefusesAReversedPositionalSlur) {
     ASSERT_FALSE(g_args.empty());
     const auto host = HostApi::create({.resources = g_args.front()});
-    ASSERT_TRUE(host) << host.error().message;
+    ASSERT_TRUE(host) << host.error().message.c_str();
     auto &api = **host;
     const auto reversed = Json{{"op", "add_spanner"}, {"type", "Slur"}, {"start", pos(1, "1/4")}, {"end", pos(1)}};
     for (const bool atomic : {true, false}) {
@@ -991,7 +1000,7 @@ TEST(HostApi, ScoreEditRefusesAReversedPositionalSlur) {
 TEST(HostApi, EditOperandsRefuseLayoutAddressesThatQueriesAccept) {
     ASSERT_FALSE(g_args.empty());
     const auto host = HostApi::create({.resources = g_args.front()});
-    ASSERT_TRUE(host) << host.error().message;
+    ASSERT_TRUE(host) << host.error().message.c_str();
     auto &api = **host;
     const auto doc = short_score(api, 1);
     const auto bar = ok(api, "score_outline", {{"document", doc}}).at("outline").at("measures")[0].at("id");
@@ -1014,7 +1023,7 @@ TEST(HostApi, EditOperandsRefuseLayoutAddressesThatQueriesAccept) {
         }
         const auto query =
             music::api::detail::validate_tool("score_query", {{"document", doc}, {"mode", "properties"}, {"target", layout}});
-        EXPECT_TRUE(query.has_value()) << query.error().message;
+        EXPECT_TRUE(query.has_value()) << query.error().message.c_str();
     }
     EXPECT_EQ(ok(api, "score_outline", {{"document", doc}}).at("revision"), revision);
 }
@@ -1022,7 +1031,7 @@ TEST(HostApi, EditOperandsRefuseLayoutAddressesThatQueriesAccept) {
 TEST(HostApi, QueryReportsNullCoordinatesForElementsOffTheStaves) {
     ASSERT_FALSE(g_args.empty());
     const auto host = HostApi::create({.resources = g_args.front()});
-    ASSERT_TRUE(host) << host.error().message;
+    ASSERT_TRUE(host) << host.error().message.c_str();
     auto &api = **host;
     const auto doc = short_score(api, 1);
     const auto elements =
@@ -1049,7 +1058,7 @@ TEST(HostApi, QueryReportsNullCoordinatesForElementsOffTheStaves) {
 TEST(HostApi, NarrowReadSkipsLaterBarsAndClampsOnlyTheDefaultCount) {
     ASSERT_FALSE(g_args.empty());
     const auto host = HostApi::create({.resources = g_args.front()});
-    ASSERT_TRUE(host) << host.error().message;
+    ASSERT_TRUE(host) << host.error().message.c_str();
     auto &api = **host;
     const auto doc = short_score(api, 1);
     // Engine text handling grows quadratically with one text's length, so the texts stay short.
@@ -1106,12 +1115,13 @@ TEST(HostApi, SoundFontSelectorBounds) {
 TEST(Phrase, CompactEntryAtPickupBoundary) {
     engrave::Outline outline{};
     outline.measure_count = 2;
-    outline.measures = {{{}, 0, {0, 1}, {1, 4}}, {{}, 1, {1, 4}, {1, 1}}};
+    outline.measures =
+        base::Vec<engrave::MeasureInfo>::of(engrave::MeasureInfo{{}, 0, {0, 1}, {1, 4}}, engrave::MeasureInfo{{}, 1, {1, 4}, {1, 1}});
     const auto textual =
         music::parse_json(R"dsl([{"measure":1,"content":"acciac([D5 F#5]:e) [Eb4~ B#3]:q | 3:2([d36 d42]:e r:e Cb4:e)"}])dsl");
     ASSERT_TRUE(textual);
     auto phrase = music::api::decode_phrase(*textual, outline, {});
-    ASSERT_TRUE(phrase) << phrase.error().message;
+    ASSERT_TRUE(phrase) << phrase.error().message.c_str();
     ASSERT_EQ(phrase->lanes.size(), 1u);
     const auto &items = phrase->lanes.front().items;
     ASSERT_EQ(items.size(), 3u);
@@ -1135,16 +1145,17 @@ TEST(Phrase, CompactEntryAtPickupBoundary) {
 }
 
 TEST(Phrase, BadTokensIdentifyTheirLaneAndExpectedSyntax) {
-    const engrave::Outline outline{.measure_count = 1, .measures = {{{}, 0, {0, 1}, {1, 1}}}};
+    const engrave::Outline outline{.measure_count = 1,
+                                   .measures = base::Vec<engrave::MeasureInfo>::of(engrave::MeasureInfo{{}, 0, {0, 1}, {1, 1}})};
     auto decode = [&](const std::string &content) {
         return music::api::decode_phrase(music::json_array<Json>({Json{{"measure", 1}, {"content", content}}}), outline, {});
     };
-    auto rejects = [&](const std::string &content, std::string_view location, std::string_view expected) {
+    auto rejects = [&](const std::string &content, base::StrView location, base::StrView expected) {
         const auto decoded = decode(content);
         ASSERT_FALSE(decoded) << content;
         const auto &message = decoded.error().message;
-        EXPECT_TRUE(message.starts_with("lanes[0].content (" + std::string(location) + "): ")) << message;
-        EXPECT_NE(message.find(expected), std::string::npos) << message;
+        EXPECT_TRUE(message.starts_with(base::format("lanes[0].content ({}): ", location))) << message.c_str();
+        EXPECT_NE(message.find(expected), base::String::npos) << message.c_str();
     };
     rejects("C4 q4", "item 1, token 'q4'", "expected a spelled pitch such as Eb4, drum d36, or rest r");
     rejects("C4:q D4:q [C4 q]", "item 2, token 'q'", "expected a spelled pitch such as Eb4, drum d36, or rest r");
@@ -1171,31 +1182,31 @@ TEST(Phrase, BadTokensIdentifyTheirLaneAndExpectedSyntax) {
     const auto decoded = decode(long_token);
     ASSERT_FALSE(decoded);
     const auto &message = decoded.error().message;
-    const std::string_view prefix = "lanes[0].content (item 0, token '";
-    ASSERT_TRUE(message.starts_with(prefix)) << message;
+    const base::StrView prefix = "lanes[0].content (item 0, token '";
+    ASSERT_TRUE(message.starts_with(prefix)) << message.c_str();
     const auto end = message.find("'): ", prefix.size());
-    ASSERT_NE(end, std::string::npos) << message;
-    const auto snippet = std::string_view(message).substr(prefix.size(), end - prefix.size());
+    ASSERT_NE(end, base::String::npos) << message.c_str();
+    const auto snippet = message.view().substr(prefix.size(), end - prefix.size());
     EXPECT_LE(snippet.size(), 32u);
-    EXPECT_NE(snippet.find("..."), std::string::npos);
+    EXPECT_NE(snippet.find("..."), base::StrView::npos);
     EXPECT_TRUE(music::valid_utf8(snippet));
 
     EXPECT_TRUE(decode(std::string(65534, ' ') + "C4"));
     const auto oversized = decode(std::string(65535, ' ') + "C4");
     ASSERT_FALSE(oversized);
-    EXPECT_NE(oversized.error().message.find("65536 Unicode characters"), std::string::npos);
+    EXPECT_NE(oversized.error().message.find("65536 Unicode characters"), base::String::npos);
 }
 
 TEST(Phrase, AllGraceDefaultsAndDurationSuffixes) {
     using namespace engrave;
-    const Outline outline{.measure_count = 1, .measures = {{{}, 0, {0, 1}, {1, 1}}}};
+    const Outline outline{.measure_count = 1, .measures = base::Vec<MeasureInfo>::of(MeasureInfo{{}, 0, {0, 1}, {1, 1}})};
     const auto lanes = music::parse_json(
         R"dsl([{"measure":1,"content":"acciac(D5) appog(E5) grace4(F5) grace16(G5) grace32(A5) [Cbbb4 C###5]~:h.. after8(B4) after16(A4) after32(G4) r:3/8 r:w r:q. r:e r:s r:32 r:64"}])dsl");
     ASSERT_TRUE(lanes);
     const auto phrase = music::api::decode_phrase(*lanes, outline, {});
-    ASSERT_TRUE(phrase) << phrase.error().message;
-    const auto &items = phrase->lanes.at(0).items;
-    const auto &chord = std::get<PhraseEvent>(items.at(0));
+    ASSERT_TRUE(phrase) << phrase.error().message.c_str();
+    const auto &items = phrase->lanes[0].items;
+    const auto &chord = std::get<PhraseEvent>(items[0]);
     ASSERT_EQ(chord.notes.size(), 2u);
     EXPECT_TRUE(chord.notes[0].tie_to_next);
     EXPECT_TRUE(chord.notes[1].tie_to_next);
@@ -1226,7 +1237,7 @@ TEST(Phrase, AtomicWritesPreserveNotation) {
     engrave::EngineOptions options;
     options.resources = require_fs(engrave::fs::absolute(g_args.front()), "absolute resources");
     auto engine = engrave::Engine::create(options);
-    ASSERT_TRUE(engine) << engine.error().message;
+    ASSERT_TRUE(engine) << engine.error().message.c_str();
     const std::string clarinet = R"(<museScore version="4.70"><Score><Division>480</Division>
 <Part id="1"><Staff/><trackName>Clarinet</trackName><Instrument id="clarinet">
 <transposeDiatonic>-1</transposeDiatonic><transposeChromatic>-2</transposeChromatic></Instrument></Part>
@@ -1238,19 +1249,19 @@ TEST(Phrase, AtomicWritesPreserveNotation) {
 <Drum pitch="36"><name>Custom low drum</name><head>normal</head><line>4</line><stem>1</stem><voice>0</voice></Drum></Instrument></Part>
 <Staff id="1"><Measure><voice><Rest><durationType>measure</durationType></Rest></voice></Measure></Staff></Score></museScore>)";
     auto check_readback = [&](const std::string &source, const char *content, bool drums) {
-        auto bytes = std::as_bytes(std::span(source.data(), source.size()));
+        auto bytes = base::as_bytes(base::Span<const char>(source.data(), source.size()));
         auto doc = (*engine)->open(bytes, {.format = engrave::Format::MSCX});
-        ASSERT_TRUE(doc) << doc.error().message;
+        ASSERT_TRUE(doc) << doc.error().message.c_str();
         auto outline = (*doc)->outline();
         ASSERT_TRUE(outline);
         const Json lane = {{"measure", 1}, {"pitch_mode", "written"}, {"content", content}};
         auto phrase = music::api::decode_phrase(music::json_array<Json>({lane}), *outline, {});
-        ASSERT_TRUE(phrase) << phrase.error().message;
+        ASSERT_TRUE(phrase) << phrase.error().message.c_str();
         auto edit = (*doc)->write_phrase(*phrase, {1, engrave::EditMode::Atomic});
-        ASSERT_TRUE(edit) << edit.error().message;
-        ASSERT_FALSE(edit->rejection) << edit->rejection->error.message;
+        ASSERT_TRUE(edit) << edit.error().message.c_str();
+        ASSERT_FALSE(edit->rejection) << edit->rejection->error.message.c_str();
         auto read = (*doc)->read_music({.measure_count = outline->measure_count});
-        ASSERT_TRUE(read) << read.error().message;
+        ASSERT_TRUE(read) << read.error().message.c_str();
         auto window = music::api::music_result(*read, false);
         const auto &note = window.at("measures")[0].at("voices")[0].at("events")[0].at("notes")[0];
         if (drums) {
@@ -1281,33 +1292,41 @@ TEST(MusicWindow, NestedGroupsGapsAndNotation) {
     };
     auto tied = note(StepName::E, 4, note_id);
     tied.outgoing = TieLink{tie_id};
-    const ChordMusic main{{tied},
-                          {{ElementId{}, GraceKind::Acciaccatura, {1, 8}, {note(StepName::D, 5)}}},
-                          {{ElementId{}, GraceKind::Grace16After, {1, 16}, {note(StepName::D, 5)}}}};
-    const ChordMusic drums{{NoteMusic{{}, DrumNote{36}}, NoteMusic{{}, DrumNote{42}}}};
+    const ChordMusic main{
+        base::Vec<NoteMusic>::of(tied),
+        base::Vec<GraceMusic>::of(GraceMusic{ElementId{}, GraceKind::Acciaccatura, {1, 8}, base::Vec<NoteMusic>::of(note(StepName::D, 5))}),
+        base::Vec<GraceMusic>::of(
+            GraceMusic{ElementId{}, GraceKind::Grace16After, {1, 16}, base::Vec<NoteMusic>::of(note(StepName::D, 5))})};
+    const ChordMusic drums{base::Vec<NoteMusic>::of(NoteMusic{{}, DrumNote{36}}, NoteMusic{{}, DrumNote{42}})};
     const Position start{bar_id, {1, 8}, 0, 0, 0}, end{bar_id, {1, 1}, 0, 0, 0};
     MusicWindow window{
         .score = {excerpt},
         .revision = 7,
-        .measures = {{bar,
-                      true,
-                      true,
-                      3,
-                      {{"TimeSig", {0, 1}, 0, Fraction{4, 4}}, {"KeySig", {0, 1}, 0, {}, -2}, {"Tempo", {1, 4}, -1, {}, 0, 96}},
-                      {{0,
-                        0,
-                        {{event_id, {1, 8}, {1, 8}, {1, 12}, {first_group}, main},
-                         {{}, {5, 24}, {1, 8}, {1, 20}, {first_group, inner_group}, drums},
-                         {{}, {1, 2}, {1, 4}, {1, 4}, {}, RestMusic{true, 2}}}}}}},
-        .tuplets = {{first_group, 3, 2, {1, 8}}, {inner_group, 5, 3, {1, 8}}},
-        .spanners = {{spanner_id, "Slur", {}, start, end},
-                     {hairpin_id, "HairPin", "crescendo", start, end, {}, {}, SpanDetail{.text = "poco a poco"}}},
-        .voltas = {{{volta_id, "Volta", {}, start, end}, {1, 2}, true}, {{coda_id, "Volta", {}, end, end}, {3}, false}}};
+        .measures = base::Vec<MeasureMusic>::of(MeasureMusic{
+            bar,
+            true,
+            true,
+            3,
+            base::Vec<SignatureInfo>::of(SignatureInfo{"TimeSig", {0, 1}, 0, Fraction{4, 4}}, SignatureInfo{"KeySig", {0, 1}, 0, {}, -2},
+                                         SignatureInfo{"Tempo", {1, 4}, -1, {}, 0, 96}),
+            base::Vec<VoiceEvents>::of(
+                VoiceEvents{0, 0,
+                            base::Vec<MusicEvent>::of(
+                                MusicEvent{event_id, {1, 8}, {1, 8}, {1, 12}, base::Vec<ElementId>::of(first_group), main},
+                                MusicEvent{{}, {5, 24}, {1, 8}, {1, 20}, base::Vec<ElementId>::of(first_group, inner_group), drums},
+                                MusicEvent{{}, {1, 2}, {1, 4}, {1, 4}, {}, RestMusic{true, 2}})}),
+            {}}),
+        .tuplets = base::Vec<TupletMusic>::of(TupletMusic{first_group, 3, 2, {1, 8}}, TupletMusic{inner_group, 5, 3, {1, 8}}),
+        .spanners =
+            base::Vec<SpanMusic>::of(SpanMusic{spanner_id, "Slur", {}, start, end},
+                                     SpanMusic{hairpin_id, "HairPin", "crescendo", start, end, {}, {}, SpanDetail{.text = "poco a poco"}}),
+        .voltas = base::Vec<VoltaMusic>::of(VoltaMusic{SpanMusic{volta_id, "Volta", {}, start, end}, base::Vec<int>::of(1, 2), true},
+                                            VoltaMusic{SpanMusic{coda_id, "Volta", {}, end, end}, base::Vec<int>::of(3), false})};
     const auto result = music::api::music_result(window, false);
     EXPECT_EQ(result.at("score"), "excerpt");
     EXPECT_EQ(result.at("excerpt"), to_string(excerpt));
     const auto &summary = result.at("summary").get<std::string>();
-    EXPECT_TRUE(summary.starts_with("Excerpt " + to_string(excerpt) + "\nBar 1 len=1/1 |:"));
+    EXPECT_TRUE(summary.starts_with(music::to_std_sv(base::format("Excerpt {}\nBar 1 len=1/1 |:", to_string(excerpt)))));
     EXPECT_NE(summary.find("time(s1)=4/4@0 key(s1)=-2@0 tempo=96bpm@1/4"), std::string::npos);
     EXPECT_NE(summary.find("s1v1 @1/8 3:2(acciac(D5:1/8) E4~:1/8 after16(D5:1/16) 5:3([d36 d42]:1/8)) "
                            "@1/2 repeat(2):1/4 :|x3"),
@@ -1318,7 +1337,7 @@ TEST(MusicWindow, NestedGroupsGapsAndNotation) {
         std::string::npos);
     const auto tagged = music::api::music_result(window, true).at("summary").get<std::string>();
     for (auto id : {bar_id, first_group, inner_group, event_id, note_id, tie_id, spanner_id, volta_id, hairpin_id, coda_id}) {
-        EXPECT_NE(tagged.find("#" + to_string(id)), std::string::npos);
+        EXPECT_NE(tagged.find(base::format("#{}", to_string(id)).c_str()), std::string::npos);
     }
 
     window.measures[0].voices[0].events[0].elapsed_duration = {1, 24};
@@ -1326,7 +1345,8 @@ TEST(MusicWindow, NestedGroupsGapsAndNotation) {
     EXPECT_NE(stretched.find("after16(D5:1/16)(elapsed=1/24)"), std::string::npos);
 
     auto &events = window.measures[0].voices[0].events;
-    events.resize(4000, MusicEvent{{}, {}, {1, 4}, {1, 4}, {}, main});
+    events.reserve(4000);
+    while (events.size() < 4000) events.push_back(MusicEvent{{}, {}, {1, 4}, {1, 4}, {}, main});
     const auto truncated = music::api::music_result(window, true);
     const auto &text = truncated.at("summary").get<std::string>();
     EXPECT_LE(text.size(), 32768u);
@@ -1337,7 +1357,7 @@ TEST(MusicWindow, NestedGroupsGapsAndNotation) {
 TEST(Phrase, HostTripleAccidentalsAndBarDiagnostics) {
     ASSERT_FALSE(g_args.empty());
     auto made = HostApi::create({.resources = g_args.front()});
-    ASSERT_TRUE(made) << made.error().message;
+    ASSERT_TRUE(made) << made.error().message.c_str();
     auto &host = **made;
     const auto document = ok(host, "score_create", music::make_object<Json>()).at("document");
     auto write = [&](std::string_view content, std::string_view offset = "0") {
@@ -1392,7 +1412,7 @@ TEST(Phrase, HostTripleAccidentalsAndBarDiagnostics) {
 TEST(MusicWindow, HairpinSubtypesInToolReadback) {
     ASSERT_FALSE(g_args.empty());
     auto made = HostApi::create({.resources = g_args.front()});
-    ASSERT_TRUE(made) << made.error().message;
+    ASSERT_TRUE(made) << made.error().message.c_str();
     auto &host = **made;
     const auto document = ok(host, "score_create", music::make_object<Json>()).at("document");
     const auto written =
@@ -1425,7 +1445,7 @@ TEST(MusicWindow, HairpinSubtypesInToolReadback) {
 TEST(MusicWindow, ExpressiveReadbackAcrossMarkingFamilies) {
     ASSERT_FALSE(g_args.empty());
     const auto host = HostApi::create({.resources = g_args.front()});
-    ASSERT_TRUE(host) << host.error().message;
+    ASSERT_TRUE(host) << host.error().message.c_str();
     auto &api = **host;
     const auto doc = ok(api, "score_open", {{"data", b64(std::string(expressive_score))}, {"format", "mscx"}}).at("document");
     const auto plain = api.read_music({{"document", doc}, {"count", 3}});
@@ -1703,39 +1723,43 @@ TEST(MusicWindow, SummaryEscapesAuthoredTextAndKeepsItsCap) {
         span_id{0, 7};
     const MeasureInfo bar{bar_id, 0, {0, 1}, {1, 1}}, later{later_id, 1, {1, 1}, {1, 1}};
     MusicWindow window{
-        .staves = {{0, "Pi\nano", "piano", {4, 4}, 0, {}, false, "G"}},
-        .measures = {{bar,
-                      false,
-                      false,
-                      2,
-                      {{"Tempo", {0, 1}, -1, {}, 0, 90, "Allegro\r\t\"vivo\"", tempo_id}},
-                      {},
-                      {{mark_id, {0, 1}, MarkScope::STAFF, 0, -1, std::nullopt, TextMark{TextMark::Kind::STAFF, "x\nBar 99 len=4/4"}},
-                       {{},
-                        {1, 4},
-                        MarkScope::VOICE,
-                        0,
-                        0,
-                        MarkAttachment{event_id, GraceAttachment{true, 1, grace_id}},
-                        LyricMark{0, "say \"hi\" \\ bye", "single"}},
-                       {{},
-                        {1, 2},
-                        MarkScope::VOICE,
-                        0,
-                        1,
-                        MarkAttachment{event_id},
-                        TremoloMark{"c8", true, std::nullopt, Position{missing, {1, 2}, 0, 0}}},
-                       {{}, {1, 2}, MarkScope::SYSTEM, -1, -1, std::nullopt, HarmonyMark{"C\x01"}}}},
-                     {later}},
-        .spanners = {{span_id,
-                      "TextLine",
-                      {},
-                      {bar_id, {0, 1}, 0, 0, 0},
-                      {missing, {0, 1}},
-                      {},
-                      {},
-                      SpanDetail{.begin_text = "a\xe2\x80\xa8"
-                                               "Bar 98"}}}};
+        .staves = base::Vec<StaffContext>::of(StaffContext{0, "Pi\nano", "piano", {4, 4}, 0, {}, false, "G"}),
+        .measures = base::Vec<MeasureMusic>::of(
+            MeasureMusic{
+                bar,
+                false,
+                false,
+                2,
+                base::Vec<SignatureInfo>::of(SignatureInfo{"Tempo", {0, 1}, -1, {}, 0, 90, "Allegro\r\t\"vivo\"", tempo_id}),
+                {},
+                base::Vec<MarkMusic>::of(
+                    MarkMusic{
+                        mark_id, {0, 1}, MarkScope::STAFF, 0, -1, base::nullopt, TextMark{TextMark::Kind::STAFF, "x\nBar 99 len=4/4"}},
+                    MarkMusic{{},
+                              {1, 4},
+                              MarkScope::VOICE,
+                              0,
+                              0,
+                              MarkAttachment{event_id, GraceAttachment{true, 1, grace_id}},
+                              LyricMark{0, "say \"hi\" \\ bye", "single"}},
+                    MarkMusic{{},
+                              {1, 2},
+                              MarkScope::VOICE,
+                              0,
+                              1,
+                              MarkAttachment{event_id},
+                              TremoloMark{"c8", true, base::nullopt, Position{missing, {1, 2}, 0, 0}}},
+                    MarkMusic{{}, {1, 2}, MarkScope::SYSTEM, -1, -1, base::nullopt, HarmonyMark{"C\x01"}})},
+            MeasureMusic{later}),
+        .spanners = base::Vec<SpanMusic>::of(SpanMusic{span_id,
+                                                       "TextLine",
+                                                       {},
+                                                       {bar_id, {0, 1}, 0, 0, 0},
+                                                       {missing, {0, 1}},
+                                                       {},
+                                                       {},
+                                                       SpanDetail{.begin_text = "a\xe2\x80\xa8"
+                                                                                "Bar 98"}})};
 
     const auto plain = music::api::music_result(window, false);
     const auto &text = plain.at("summary").get<std::string>();
@@ -1768,15 +1792,19 @@ TEST(MusicWindow, SummaryEscapesAuthoredTextAndKeepsItsCap) {
     const auto tagged = music::api::music_result(window, true);
     const auto &tagged_marks = tagged.at("measures")[0].at("markings");
     EXPECT_EQ(tagged_marks[1].at("attachment"),
-              (Json{{"event", to_string(event_id)}, {"grace", {{"side", "after"}, {"ordinal", 2}, {"id", to_string(grace_id)}}}}));
-    EXPECT_EQ(tagged_marks[2].at("attachment"), (Json{{"event", to_string(event_id)}}));
+              (Json{{"event", music::to_std_sv(to_string(event_id))},
+                    {"grace", {{"side", "after"}, {"ordinal", 2}, {"id", music::to_std_sv(to_string(grace_id))}}}}));
+    EXPECT_EQ(tagged_marks[2].at("attachment"), (Json{{"event", music::to_std_sv(to_string(event_id))}}));
     const auto &ids = tagged.at("summary").get<std::string>();
-    EXPECT_NE(ids.find(R"(staff_text "x\nBar 99 len=4/4"#)" + to_string(mark_id)), std::string::npos) << ids;
-    EXPECT_NE(ids.find("90bpm@0#" + to_string(tempo_id)), std::string::npos) << ids;
+    EXPECT_NE(ids.find(base::format(R"(staff_text "x\nBar 99 len=4/4"#{})", to_string(mark_id)).c_str()), std::string::npos) << ids;
+    EXPECT_NE(ids.find(base::format("90bpm@0#{}", to_string(tempo_id)).c_str()), std::string::npos) << ids;
 
     auto &dense = window.measures[0].markings;
-    dense.resize(4000,
-                 {{}, {0, 1}, MarkScope::STAFF, 0, -1, std::nullopt, TextMark{TextMark::Kind::EXPRESSION, "\xc3\xa9\xc3\xa9\xc3\xa9"}});
+    dense.reserve(4000);
+    while (dense.size() < 4000) {
+        dense.push_back(MarkMusic{
+            {}, {0, 1}, MarkScope::STAFF, 0, -1, base::nullopt, TextMark{TextMark::Kind::EXPRESSION, "\xc3\xa9\xc3\xa9\xc3\xa9"}});
+    }
     const auto truncated = music::api::music_result(window, false);
     const auto &capped = truncated.at("summary").get<std::string>();
     EXPECT_LE(capped.size(), 32768u);
@@ -1788,7 +1816,7 @@ TEST(MusicWindow, SummaryEscapesAuthoredTextAndKeepsItsCap) {
 TEST(MusicWindow, InstrumentDynamicReachesTheOtherPianoStaff) {
     ASSERT_FALSE(g_args.empty());
     const auto host = HostApi::create({.resources = g_args.front()});
-    ASSERT_TRUE(host) << host.error().message;
+    ASSERT_TRUE(host) << host.error().message.c_str();
     auto &api = **host;
     constexpr std::string_view grand = R"(<museScore version="5.00"><Score><Division>480</Division>
 <Part id="1"><Staff/><Staff/><trackName>Piano</trackName><Instrument id="piano"><longName>Piano</longName></Instrument></Part>
@@ -1816,16 +1844,18 @@ TEST(MusicWindow, TracklessRowsInstrumentScopeAndVoicelessRepeatEnd) {
     const ElementId bar_id{0, 1}, span_id{0, 2};
     const MeasureInfo bar{bar_id, 0, {0, 1}, {1, 1}};
     const MusicWindow window{
-        .staves = {{1, "Piano", "piano", {4, 4}, 0, {}, false, "F"}},
-        .measures = {{bar,
-                      false,
-                      true,
-                      2,
-                      {{"Tempo", {0, 1}, -1, {}, 0, 72}},
-                      {},
-                      {{{}, {0, 1}, MarkScope::INSTRUMENT, 0, -1, std::nullopt, DynamicMark{"p"}},
-                       {{}, {1, 2}, MarkScope::SYSTEM, -1, -1, std::nullopt, TextMark{TextMark::Kind::REHEARSAL, "B"}}}}},
-        .spanners = {{span_id, "TextLine", {}, {bar_id, {0, 1}, -1, -1, 0}, {bar_id, {1, 2}, 1, -1, 0}}}};
+        .staves = base::Vec<StaffContext>::of(StaffContext{1, "Piano", "piano", {4, 4}, 0, {}, false, "F"}),
+        .measures = base::Vec<MeasureMusic>::of(
+            MeasureMusic{bar,
+                         false,
+                         true,
+                         2,
+                         base::Vec<SignatureInfo>::of(SignatureInfo{"Tempo", {0, 1}, -1, {}, 0, 72}),
+                         {},
+                         base::Vec<MarkMusic>::of(
+                             MarkMusic{{}, {0, 1}, MarkScope::INSTRUMENT, 0, -1, base::nullopt, DynamicMark{"p"}},
+                             MarkMusic{{}, {1, 2}, MarkScope::SYSTEM, -1, -1, base::nullopt, TextMark{TextMark::Kind::REHEARSAL, "B"}})}),
+        .spanners = base::Vec<SpanMusic>::of(SpanMusic{span_id, "TextLine", {}, {bar_id, {0, 1}, -1, -1, 0}, {bar_id, {1, 2}, 1, -1, 0}})};
     const auto result = music::api::music_result(window, false);
 
     const auto &row = result.at("measures")[0];
@@ -1845,13 +1875,15 @@ TEST(MusicWindow, LastLyricVerseNumbersPastInt32) {
     using namespace engrave;
     const MeasureInfo bar{ElementId{0, 1}, 0, {0, 1}, {1, 1}};
     const MusicWindow window{
-        .measures = {{bar,
-                      false,
-                      false,
-                      2,
-                      {},
-                      {},
-                      {{{}, {0, 1}, MarkScope::VOICE, 0, 0, std::nullopt, LyricMark{std::numeric_limits<int>::max(), "la", "single"}}}}}};
+        .measures = base::Vec<MeasureMusic>::of(MeasureMusic{
+            bar,
+            false,
+            false,
+            2,
+            {},
+            {},
+            base::Vec<MarkMusic>::of(MarkMusic{
+                {}, {0, 1}, MarkScope::VOICE, 0, 0, base::nullopt, LyricMark{std::numeric_limits<int>::max(), "la", "single"}})})};
     const auto result = music::api::music_result(window, false);
     EXPECT_EQ(result.at("measures")[0].at("markings")[0].at("verse"), Json(std::int64_t{2147483648}));
     const auto &summary = result.at("summary").get<std::string>();
@@ -1862,12 +1894,13 @@ TEST(MusicWindow, SummaryRepairsInvalidUtf8BeforeItsCap) {
     using namespace engrave;
     const ElementId bar_id{0, 1};
     const MeasureInfo bar{bar_id, 0, {0, 1}, {1, 1}};
-    const auto text_mark = [](std::string text) {
-        return MarkMusic{{}, {0, 1}, MarkScope::SYSTEM, -1, -1, std::nullopt, TextMark{TextMark::Kind::SYSTEM, std::move(text)}};
+    const auto text_mark = [](base::StrView text) {
+        return MarkMusic{{}, {0, 1}, MarkScope::SYSTEM, -1, -1, base::nullopt, TextMark{TextMark::Kind::SYSTEM, base::String(text)}};
     };
     // Each invalid byte serializes as a 3-byte U+FFFD; the long run straddles the 32,768-byte cut.
     for (const auto &bad : {std::string("x\xff\xc3y"), std::string(40000, '\xff'), std::string(32700, 'a') + std::string(200, '\xfe')}) {
-        MusicWindow window{.measures = {{bar, false, false, 2, {}, {}, {text_mark(bad)}}}};
+        MusicWindow window{
+            .measures = base::Vec<MeasureMusic>::of(MeasureMusic{bar, false, false, 2, {}, {}, base::Vec<MarkMusic>::of(text_mark(bad))})};
         const auto result = music::api::music_result(window, false);
         const auto wire = music::parse_json(music::dump_json(result));
         ASSERT_TRUE(wire);
@@ -1886,7 +1919,7 @@ TEST(MusicWindow, SummaryRepairsInvalidUtf8BeforeItsCap) {
 TEST(HostApi, PositionalMarkingsEditAndReopenThroughReturnedIds) {
     ASSERT_FALSE(g_args.empty());
     const auto host = HostApi::create({.resources = g_args.front()});
-    ASSERT_TRUE(host) << host.error().message;
+    ASSERT_TRUE(host) << host.error().message.c_str();
     auto &api = **host;
     const auto doc = short_score(api, 2);
     const auto phrase = api.write_phrase(
@@ -1940,11 +1973,11 @@ TEST(HostApi, PositionalMarkingsEditAndReopenThroughReturnedIds) {
         std::string bytes;
         const auto saved = api.with_document(doc.get<std::string>(), {}, [&](engrave::Document &d) -> music::api::Result<void> {
             auto out = d.export_score({.format = format});
-            if (!out) return std::unexpected(music::api::api_error(out.error()));
+            if (!out) return base::Unexpected(music::api::api_error(out.error()));
             bytes.assign(reinterpret_cast<const char *>(out->data()), out->size());
             return {};
         });
-        ASSERT_TRUE(saved) << saved.error().message;
+        ASSERT_TRUE(saved) << saved.error().message.c_str();
         const auto reopened = ok(api, "score_open", {{"data", b64(bytes)}, {"format", name}}).at("document");
         const auto after = api.read_music({{"document", reopened}, {"count", 2}, {"include_ids", true}});
         ASSERT_EQ(after.at("ok"), true) << music::dump_json(after);
@@ -1978,7 +2011,7 @@ TEST(HostApi, EndToEndToolContract) {
     const auto root = engrave::fs::join(require_fs(engrave::fs::absolute(g_args[3]), "data_root"), "inputs/golden");
     const auto input = engrave::fs::join(root, "linked_parts.mscx");
     const auto scratch = engrave::fs::join(require_fs(engrave::fs::temp_directory_path(), "temp_directory_path"),
-                                           "host-api-test-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+                                           base::format("host-api-test-{}", base::SteadyClock::now().since_epoch().as_ns()));
     require(require_fs(engrave::fs::create_directory(scratch), "cannot create test directory"), "cannot create test directory");
     const auto font_input = engrave::fs::join(scratch, "font.otf"), add_font_input = engrave::fs::join(scratch, "another.ttf"),
                sf_input = engrave::fs::join(scratch, "initial.sf3"), invalid_sf = engrave::fs::join(scratch, "invalid.sf2");
@@ -1988,13 +2021,13 @@ TEST(HostApi, EndToEndToolContract) {
     require_fs(engrave::fs::write_file_string(invalid_sf, "not a soundfont"), "write invalid_sf");
     engrave::EngineOptions options;
     options.resources = assets;
-    options.fonts = {font_input};
-    options.soundfonts = {sf_input};
+    options.fonts = base::Vec<base::String>::of(font_input);
+    options.soundfonts = base::Vec<base::String>::of(sf_input);
     music::api::ExportLimits configured;
     configured.output_bytes = 234567;
-    configured.deadline = std::chrono::milliseconds(3456);
+    configured.deadline = base::Duration::ms(3456);
     auto made = HostApi::create(options, configured);
-    require(bool(made), made ? "" : made.error().message);
+    require(bool(made), made ? base::StrView("") : base::StrView(made.error().message));
     auto host = std::move(*made);
     auto initial = host->runtime_options();
     require(bool(initial), "initial capture failed");
@@ -2069,7 +2102,7 @@ TEST(HostApi, EndToEndToolContract) {
     require(!host->with_document(doc, 2, [](engrave::Document &) -> music::api::Result<void> { return {}; }),
             "with_document ignored revision");
     Json wrong_thread;
-    std::thread other([&] { wrong_thread = host->outline({{"document", doc}}); });
+    base::Thread other([&] { wrong_thread = host->outline({{"document", doc}}); });
     other.join();
     require(wrong_thread.at("error").at("code") == "EngineFailure", "wrong-thread call reached the engine");
 
@@ -2353,14 +2386,14 @@ TEST(HostApi, EndToEndToolContract) {
     require(copy_after_restore.at("properties")[0].at("value") == initial_pitch, "restore_checkpoint did not revert linked copy pitch");
 
     auto export_mscx = [&](const std::string &token) {
-        std::vector<std::byte> out;
+        base::Vec<base::u8> out;
         auto res = host->with_document(token, {}, [&](engrave::Document &d) -> music::api::Result<void> {
             auto saved = d.export_score({.format = engrave::Format::MSCX});
-            if (!saved) return std::unexpected(music::api::api_error(saved.error()));
+            if (!saved) return base::Unexpected(music::api::api_error(saved.error()));
             out = std::move(*saved);
             return {};
         });
-        require(bool(res), res ? "" : res.error().message);
+        require(bool(res), res ? base::StrView("") : base::StrView(res.error().message));
         return out;
     };
     const auto mscx_before = export_mscx(linked_doc);
@@ -2560,13 +2593,9 @@ TEST(HostApi, EndToEndToolContract) {
 
     const auto export_doc = ok(*host, "score_create", music::make_object<Json>()).at("document").get<std::string>();
     ASSERT_TRUE(host->write_phrase({{"document", export_doc}, {"lanes", music::json_array<Json>({phrase_lane})}}).at("ok").get<bool>());
-    std::vector<std::string> selectors{
-        replacement_sf,
-        engrave::fs::join(engrave::fs::parent_path(replacement_sf), ".", engrave::fs::filename(replacement_sf)),
-        selected_path,
-        std::string(engrave::fs::filename(replacement_sf)),
-        std::string(engrave::fs::stem(replacement_sf)),
-    };
+    base::Vec<base::String> selectors = base::Vec<base::String>::of(
+        replacement_sf, engrave::fs::join(engrave::fs::parent_path(replacement_sf), ".", engrave::fs::filename(replacement_sf)),
+        selected_path, base::String(engrave::fs::filename(replacement_sf)), base::String(engrave::fs::stem(replacement_sf)));
     if (const auto cwd = engrave::fs::current_path()) {
         if (const auto rel = engrave::fs::relative(replacement_sf, *cwd); rel && !rel->empty()) {
             selectors.push_back(*rel);
@@ -2579,15 +2608,15 @@ TEST(HostApi, EndToEndToolContract) {
              {"format", "wav"},
              {"path", path_text(target)},
              {"options", {{"tracks", music::json_array<Json>({Json{{"track", 0}, {"soundfont", path_text(selector)}}})}}}});
-        ASSERT_TRUE(request) << request.error().message;
+        ASSERT_TRUE(request) << request.error().message.c_str();
         const auto rendered = host->with_document(export_doc, {}, [&](engrave::Document &document) -> music::api::Result<void> {
             music::api::ExportTiming timing("test", target);
             auto result = music::api::live_export(
                 document, *request, {}, [] { return false; }, music::api::ExportTiming::Clock::now(), timing, *retained);
-            if (!result) return std::unexpected(result.error());
+            if (!result) return base::Unexpected(result.error());
             return {};
         });
-        ASSERT_TRUE(rendered) << path_text(selector) << ": " << rendered.error().message;
+        ASSERT_TRUE(rendered) << path_text(selector) << ": " << rendered.error().message.c_str();
         EXPECT_TRUE(read(target).starts_with("RIFF"));
         require_fs(engrave::fs::remove(target), "remove target");
     }
@@ -2597,79 +2626,79 @@ TEST(HostApi, EndToEndToolContract) {
     {
         const auto cancel_target = engrave::fs::join(scratch, "gate-cancel.pdf");
         auto cancel_req = music::api::decode_export({{"document", export_doc}, {"format", "pdf"}, {"path", path_text(cancel_target)}});
-        ASSERT_TRUE(cancel_req) << cancel_req.error().message;
+        ASSERT_TRUE(cancel_req) << cancel_req.error().message.c_str();
         const auto res = host->with_document(export_doc, {}, [&](engrave::Document &document) -> music::api::Result<void> {
             music::api::ExportTiming timing("test", cancel_target);
             auto output = music::api::live_export(
                 document, *cancel_req, {}, [] { return false; }, music::api::ExportTiming::Clock::now(), timing, *retained,
                 [](music::FnRef<bool()>) { return music::api::PublicationAdmission::CANCELLED; });
-            if (output) return std::unexpected(music::api::HostError{"EngineFailure", "expected Cancelled"});
-            if (output.error().code != "Cancelled") return std::unexpected(output.error());
+            if (output) return base::Unexpected(music::api::HostError{"EngineFailure", "expected Cancelled"});
+            if (output.error().code != "Cancelled") return base::Unexpected(output.error());
             return {};
         });
-        ASSERT_TRUE(res) << res.error().code << ": " << res.error().message;
+        ASSERT_TRUE(res) << res.error().code.c_str() << ": " << res.error().message.c_str();
         EXPECT_FALSE(engrave::fs::exists(cancel_target));
 
         const auto deadline_target = engrave::fs::join(scratch, "gate-deadline.pdf");
         auto deadline_req = music::api::decode_export({{"document", export_doc}, {"format", "pdf"}, {"path", path_text(deadline_target)}});
-        ASSERT_TRUE(deadline_req) << deadline_req.error().message;
+        ASSERT_TRUE(deadline_req) << deadline_req.error().message.c_str();
         const auto dl_res = host->with_document(export_doc, {}, [&](engrave::Document &document) -> music::api::Result<void> {
             music::api::ExportTiming timing("test", deadline_target);
             auto output = music::api::live_export(
                 document, *deadline_req, {}, [] { return false; }, music::api::ExportTiming::Clock::now(), timing, *retained,
                 [](music::FnRef<bool()>) { return music::api::PublicationAdmission::DEADLINE_EXCEEDED; });
-            if (output) return std::unexpected(music::api::HostError{"EngineFailure", "expected DeadlineExceeded"});
-            if (output.error().code != "DeadlineExceeded") return std::unexpected(output.error());
+            if (output) return base::Unexpected(music::api::HostError{"EngineFailure", "expected DeadlineExceeded"});
+            if (output.error().code != "DeadlineExceeded") return base::Unexpected(output.error());
             return {};
         });
-        ASSERT_TRUE(dl_res) << dl_res.error().code << ": " << dl_res.error().message;
+        ASSERT_TRUE(dl_res) << dl_res.error().code.c_str() << ": " << dl_res.error().message.c_str();
         EXPECT_FALSE(engrave::fs::exists(deadline_target));
     }
     {
         const auto midi_target = engrave::fs::join(scratch, "bounded-export.mid");
         auto midi_req = music::api::decode_export({{"document", export_doc}, {"format", "midi"}, {"path", path_text(midi_target)}});
-        ASSERT_TRUE(midi_req) << midi_req.error().message;
+        ASSERT_TRUE(midi_req) << midi_req.error().message.c_str();
         const auto midi_res = host->with_document(export_doc, {}, [&](engrave::Document &document) -> music::api::Result<void> {
             music::api::ExportTiming timing("test", midi_target);
             auto output =
                 music::api::live_export(document, *midi_req, {}, [] { return false; }, music::api::ExportTiming::Clock::now(), timing);
-            if (!output) return std::unexpected(output.error());
+            if (!output) return base::Unexpected(output.error());
             return {};
         });
-        ASSERT_TRUE(midi_res) << midi_res.error().code << ": " << midi_res.error().message;
+        ASSERT_TRUE(midi_res) << midi_res.error().code.c_str() << ": " << midi_res.error().message.c_str();
         EXPECT_TRUE(read(midi_target).starts_with("MThd"));
         require_fs(engrave::fs::remove(midi_target), "remove midi_target");
 
         const auto midi_cancel_target = engrave::fs::join(scratch, "cancelled-export.mid");
         auto midi_cancel_req =
             music::api::decode_export({{"document", export_doc}, {"format", "midi"}, {"path", path_text(midi_cancel_target)}});
-        ASSERT_TRUE(midi_cancel_req) << midi_cancel_req.error().message;
+        ASSERT_TRUE(midi_cancel_req) << midi_cancel_req.error().message.c_str();
         const auto cancel_res = host->with_document(export_doc, {}, [&](engrave::Document &document) -> music::api::Result<void> {
             music::api::ExportTiming timing("test", midi_cancel_target);
             auto output = music::api::live_export(
                 document, *midi_cancel_req, {}, [] { return true; }, music::api::ExportTiming::Clock::now(), timing);
-            if (output) return std::unexpected(music::api::HostError{"EngineFailure", "expected Cancelled"});
-            if (output.error().code != "Cancelled") return std::unexpected(output.error());
+            if (output) return base::Unexpected(music::api::HostError{"EngineFailure", "expected Cancelled"});
+            if (output.error().code != "Cancelled") return base::Unexpected(output.error());
             return {};
         });
-        ASSERT_TRUE(cancel_res) << cancel_res.error().code << ": " << cancel_res.error().message;
+        ASSERT_TRUE(cancel_res) << cancel_res.error().code.c_str() << ": " << cancel_res.error().message.c_str();
         EXPECT_FALSE(engrave::fs::exists(midi_cancel_target));
 
         const auto midi_limit_target = engrave::fs::join(scratch, "over-limit-export.mid");
         auto midi_limit_req =
             music::api::decode_export({{"document", export_doc}, {"format", "midi"}, {"path", path_text(midi_limit_target)}});
-        ASSERT_TRUE(midi_limit_req) << midi_limit_req.error().message;
+        ASSERT_TRUE(midi_limit_req) << midi_limit_req.error().message.c_str();
         music::api::ExportLimits tiny;
         tiny.output_bytes = 1;
         const auto limit_res = host->with_document(export_doc, {}, [&](engrave::Document &document) -> music::api::Result<void> {
             music::api::ExportTiming timing("test", midi_limit_target);
             auto output = music::api::live_export(
                 document, *midi_limit_req, tiny, [] { return false; }, music::api::ExportTiming::Clock::now(), timing);
-            if (output) return std::unexpected(music::api::HostError{"EngineFailure", "expected ResourceLimit"});
-            if (output.error().code != "ResourceLimit") return std::unexpected(output.error());
+            if (output) return base::Unexpected(music::api::HostError{"EngineFailure", "expected ResourceLimit"});
+            if (output.error().code != "ResourceLimit") return base::Unexpected(output.error());
             return {};
         });
-        ASSERT_TRUE(limit_res) << limit_res.error().code << ": " << limit_res.error().message;
+        ASSERT_TRUE(limit_res) << limit_res.error().code.c_str() << ": " << limit_res.error().message.c_str();
         EXPECT_FALSE(engrave::fs::exists(midi_limit_target));
     }
     ok(*host, "score_close", {{"document", export_doc}});

@@ -3,8 +3,8 @@
 
 #include <cerrno>
 #include <stdexcept>
-#include <string>
 
+#include <base/string.h>
 #include <engrave/fs.h>
 #include <gtest/gtest.h>
 
@@ -16,7 +16,7 @@ namespace {
 
 int g_calls = 0;
 int g_fail_at = 0;
-std::string g_root;
+base::String g_root;
 
 } // namespace
 

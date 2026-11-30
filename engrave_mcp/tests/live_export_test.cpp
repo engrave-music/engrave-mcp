@@ -1,9 +1,10 @@
 #include <cstdio>
 #include <stdexcept>
-#include <string>
-#include <string_view>
-#include <vector>
 
+#include <base/fmt.h>
+#include <base/str_view.h>
+#include <base/string.h>
+#include <base/vec.h>
 #include <engrave/fs.h>
 
 #include "api_output.h"
@@ -13,25 +14,25 @@ using namespace music::api;
 
 template <class T>
 T value(engrave::Result<T> r) {
-    if (!r) throw std::runtime_error(r.error().message);
+    if (!r) throw std::runtime_error(r.error().message.c_str());
     return std::move(*r);
 }
 
 template <class T>
 T value_fs(engrave::fs::Result<T> r) {
-    if (!r) throw std::runtime_error(r.error().message);
+    if (!r) throw std::runtime_error(r.error().message.c_str());
     return std::move(*r);
 }
 
 void value_fs(engrave::fs::Result<void> r) {
-    if (!r) throw std::runtime_error(r.error().message);
+    if (!r) throw std::runtime_error(r.error().message.c_str());
 }
 
-std::vector<std::byte> read(std::string_view p) { return value_fs(engrave::fs::read_file_bytes(p)); }
+base::Vec<base::u8> read(base::StrView p) { return value_fs(engrave::fs::read_file_bytes(p)); }
 
 int main(int argc, char **argv) {
     try {
-        if (argc != 6 || std::string(argv[1]) != "--partial-write") {
+        if (argc != 6 || base::StrView(argv[1]) != "--partial-write") {
             throw std::runtime_error(
                 "partial: no content comparison; use tests/integration/test_live_export.py --direct-binary BINARY (file-writing "
                 "mode: live_export_test --partial-write RESOURCES OUTPUT DATA_ROOT CREATED_MUSICXML)");
@@ -44,7 +45,7 @@ int main(int argc, char **argv) {
         value_fs(engrave::fs::create_directories(root));
         const auto data_root = value_fs(engrave::fs::absolute(argv[4]));
         const auto created_fixture = value_fs(engrave::fs::absolute(argv[5]));
-        std::vector<std::string> fixtures;
+        base::Vec<base::String> fixtures;
         for (auto &entry : value_fs(engrave::fs::list_directory(engrave::fs::join(data_root, "inputs/golden")))) {
             fixtures.push_back(std::move(entry.path));
         }
@@ -58,20 +59,21 @@ int main(int argc, char **argv) {
             const auto ext = engrave::fs::extension(fixture);
             if (ext != ".mscx" && ext != ".mscz" && ext != ".musicxml" && ext != ".mid" && ext != ".gp" && ext != ".mnx") continue;
             auto doc = value(engine->open(value_fs(engrave::fs::absolute(fixture))));
-            const auto out = engrave::fs::join(root, engrave::fs::path_equal(fixture, created_fixture) ? std::string_view("created.json") :
+            const auto out = engrave::fs::join(root, engrave::fs::path_equal(fixture, created_fixture) ? base::StrView("created.json") :
                                                                                                          engrave::fs::filename(fixture));
             value_fs(engrave::fs::create_directories(out));
             for (const char *fmt : {"svg", "pdf", "png", "mscx", "mscz", "midi"}) {
-                const bool svg = std::string(fmt) == "svg" || std::string(fmt) == "png", pdf = std::string(fmt) == "pdf";
+                const base::StrView fmt_sv(fmt);
+                const bool svg = fmt_sv == "svg" || fmt_sv == "png", pdf = fmt_sv == "pdf";
                 auto target = engrave::fs::join(out, fmt);
                 if (svg) value_fs(engrave::fs::create_directories(target));
                 auto request = decode_export(
                     {{"document", "doc-oracle-1"},
                      {"format", fmt},
                      {"options", svg || pdf ? Json{{"first_page", 0}, {"last_page", pdf ? -1 : 0}} : music::make_object<Json>()},
-                     {"path", engrave::fs::to_generic(target)}});
-                if (!request) throw std::runtime_error(request.error().message);
-                std::vector<std::byte> expected;
+                     {"path", music::to_std_sv(engrave::fs::to_generic(target))}});
+                if (!request) throw std::runtime_error(request.error().message.c_str());
+                base::Vec<base::u8> expected;
                 if (svg || pdf) {
                     auto rendered = value(doc->render(request->render_options));
                     expected = pdf ? std::move(rendered.document) : std::move(rendered.pages[0]);
@@ -80,7 +82,7 @@ int main(int argc, char **argv) {
                 }
                 ExportTiming timing("oracle", target);
                 auto actual = live_export(*doc, *request, ExportLimits{}, [] { return false; }, ExportTiming::Clock::now(), timing);
-                if (!actual) throw std::runtime_error(actual.error().message);
+                if (!actual) throw std::runtime_error(actual.error().message.c_str());
                 auto denied_request = *request;
                 denied_request.destination.path = engrave::fs::join(out, svg ? "cancel-dir" : "cancel-file");
                 if (svg) value_fs(engrave::fs::create_directories(denied_request.destination.path));
@@ -94,13 +96,13 @@ int main(int argc, char **argv) {
                 tiny.output_bytes = 1;
                 auto limited = live_export(*doc, denied_request, tiny, [] { return false; }, ExportTiming::Clock::now(), timing);
                 if (limited || limited.error().code != "ResourceLimit") throw std::runtime_error("output limit failed");
-                const auto path = actual->at("artifacts")[0].at("path").get<std::string>();
-                if (std::string(fmt) == "mscz" || pdf) {
+                const auto path = music::json_string(actual->at("artifacts")[0].at("path"));
+                if (fmt_sv == "mscz" || pdf) {
                     // PDF has volatile Cairo metadata, including compressed streams.
                     // The Python harness compares complete golden.describe_pdf descriptors.
                     value_fs(engrave::fs::write_file_bytes(engrave::fs::join(out, pdf ? "direct.pdf" : "direct.mscz"), expected));
                 } else if (read(path) != expected) {
-                    throw std::runtime_error("direct byte mismatch: " + fixture + "/" + fmt);
+                    throw std::runtime_error(base::format("direct byte mismatch: {}/{}", fixture, fmt).c_str());
                 }
             }
         }
