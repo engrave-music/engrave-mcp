@@ -819,12 +819,10 @@ asio::awaitable<Json> AsyncSession::call(base::String name, Json arguments, std:
         if (name == "test_owner_state") co_return json_obj({{"ok", true}, {"busy", self->test_owner_busy.load()}});
         if (name == "test_owner_sleep") {
             base::String barrier;
-            if (arguments.is_object() && arguments.contains("barrier") && json_at(arguments, "barrier").is_string()) {
-                barrier = json_string(json_at(arguments, "barrier"));
-            }
+            if (const auto *b = arguments["barrier"].try_string()) barrier = *b;
             i64 ms = 2000;
-            if (arguments.is_object() && arguments.contains("ms") && json_at(arguments, "ms").is_number()) {
-                ms = static_cast<i64>(base::clamp(json_as<double>(json_at(arguments, "ms")), 1.0, 60000.0));
+            if (const auto v = arguments["ms"].try_f64()) {
+                ms = static_cast<i64>(base::clamp(*v, 1.0, 60000.0));
             }
             co_return co_await self->dispatch([self, ms, barrier = base::move(barrier)] {
                 struct ClearBusy {
@@ -885,7 +883,7 @@ asio::awaitable<Json> AsyncSession::call(base::String name, Json arguments, std:
             context.host = self->host.get();
             context.cancelled = request_cancel.get();
             auto result = handler(&context, arguments);
-            if (request_cancel && result.contains("error") && json_at(json_at(result, "error"), "code") == "Cancelled") {
+            if (request_cancel && result["error"]["code"].str_or() == "Cancelled") {
                 throw asio::system_error(asio::error::operation_aborted);
             }
             return result;

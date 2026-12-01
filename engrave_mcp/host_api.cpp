@@ -179,9 +179,10 @@ Result<engrave::Format> input_format(base::StrView s) {
 
 template <class T>
 Json encoded_array(const base::Vec<T> &values) {
-    Json result = make_array<Json>();
-    for (const auto &value : values) json_push(result, encode(value));
-    return result;
+    base::JsonArray result;
+    result.reserve(values.size());
+    for (const auto &value : values) result.push_back(encode(value));
+    return Json(base::move(result));
 }
 
 Result<Json> describe(engrave::Engine &engine, const Json &j, base::StrView scope) {
@@ -194,7 +195,7 @@ Result<Json> describe(engrave::Engine &engine, const Json &j, base::StrView scop
 
 base::Vec<base::String> json_strings(const Json &array) {
     base::Vec<base::String> result;
-    for (const auto &item : array.as_array()) result.push_back(json_string(item));
+    for (const auto &item : array.elements()) result.push_back(json_string(item));
     return result;
 }
 
@@ -432,7 +433,7 @@ Json HostApi::query(const Json &j) {
             if (!target) return base::Unexpected(base::move(target.error()));
             auto out = (*doc)->get(*target, j.contains("props") ? json_strings(json_at(j, "props")) : base::Vec<base::String>{});
             if (!out) return document_error(out.error(), token);
-            result["properties"] = encoded_array(*out);
+            json_set(result, "properties", encoded_array(*out));
         } else if (mode == "page_count") {
             engrave::ScoreSel selection{};
             if (j.contains("excerpt")) {
@@ -442,7 +443,7 @@ Json HostApi::query(const Json &j) {
             }
             auto out = (*doc)->page_count(selection);
             if (!out) return document_error(out.error(), token);
-            result["pages"] = *out;
+            json_set(result, "pages", *out);
         } else {
             engrave::ScoreSel selection{};
             if (j.contains("excerpt")) {
@@ -452,7 +453,7 @@ Json HostApi::query(const Json &j) {
             }
             auto out = (*doc)->audio_tracks(selection);
             if (!out) return document_error(out.error(), token);
-            result["audio_tracks"] = encode(*out);
+            json_set(result, "audio_tracks", encode(*out));
         }
         return result;
     });
@@ -479,7 +480,7 @@ Json HostApi::read_music(const Json &j) {
         for (auto key : {"staves", "voices"}) {
             if (!j.contains(key)) continue;
             auto &indices = base::StrView(key) == "staves" ? range.staves : range.voices;
-            for (const auto &n : json_at(j, key).as_array()) indices.push_back(json_as<int>(n) - 1);
+            for (const auto &n : json_at(j, key).elements()) indices.push_back(json_as<int>(n) - 1);
         }
         auto window = (*doc)->read_music(range);
         if (!window) return document_error(window.error(), token);
@@ -583,7 +584,7 @@ Json HostApi::edit(const Json &j, const std::atomic<bool> *cancelled) {
         }
         auto result = encode(*out);
         if (!json_value<bool>(j, "detail", false)) json_erase(result, "ops");
-        result["ok"] = true;
+        json_set(result, "ok", true);
         return result;
     });
 }
@@ -671,23 +672,23 @@ const char *default_op_field_doc(OpFieldKind kind) {
 }
 
 Json operation_catalogue(base::StrView requested) {
-    Json entries = make_array<Json>();
+    base::JsonArray entries;
     for (const OpSpec &spec : op_specs()) {
         if (!requested.empty() && requested != spec.name) continue;
-        Json fields = make_object<Json>();
-        Json required = make_array<Json>();
+        base::JsonObject fields = base::JsonObject::sorted();
+        base::JsonArray required;
         for (const OpFieldSpec &field : spec.fields) {
-            fields[field.name] = field.doc_override ? field.doc_override : default_op_field_doc(field.kind);
-            if (field.required) json_push(required, field.name);
+            fields.set(field.name, field.doc_override ? field.doc_override : default_op_field_doc(field.kind));
+            if (field.required) required.emplace_back(field.name);
         }
         Json example = spec.example();
-        example["op"] = spec.name;
-        json_push(
-            entries,
-            json_obj(
-                {{"op", spec.name}, {"fields", base::move(fields)}, {"required", base::move(required)}, {"example", base::move(example)}}));
+        json_set(example, "op", spec.name);
+        entries.push_back(json_obj({{"op", spec.name},
+                                    {"fields", Json(base::move(fields))},
+                                    {"required", Json(base::move(required))},
+                                    {"example", base::move(example)}}));
     }
-    return entries;
+    return Json(base::move(entries));
 }
 
 Json HostApi::runtime_info(const Json &j) {
@@ -696,7 +697,7 @@ Json HostApi::runtime_info(const Json &j) {
         if (auto ok = detail::validate_tool("runtime_info", j); !ok) return base::Unexpected(base::move(ok.error()));
         const auto scope = json_value<base::String>(j, "scope", "overview");
         Json catalog = make_object<Json>();
-        if (scope == "templates") catalog["templates"] = encoded_array(impl_->engine->templates());
+        if (scope == "templates") json_set(catalog, "templates", encoded_array(impl_->engine->templates()));
         if (scope == "type" || scope == "types" || scope == "styles") {
             auto description = describe(*impl_->engine, j, scope);
             if (!description) return base::Unexpected(base::move(description.error()));
@@ -705,40 +706,42 @@ Json HostApi::runtime_info(const Json &j) {
         if (scope == "ops") {
             auto ops = operation_catalogue(json_value<base::String>(j, "op", {}));
             if (ops.empty()) return base::Unexpected(invalid_error("op: unknown operation; expected a registered edit operation"));
-            catalog["ops"] = base::move(ops);
+            json_set(catalog, "ops", base::move(ops));
         }
         if (scope == "instruments") {
-            Json instruments = make_array<Json>();
+            base::JsonArray instruments;
             const auto query = ascii_lower(json_value<base::String>(j, "query", {}));
             for (const auto &i : impl_->engine->instruments()) {
                 if (!query.empty() && !ascii_lower(i.id).contains(query) && !ascii_lower(i.name).contains(query) &&
                     !ascii_lower(i.group_id).contains(query)) {
                     continue;
                 }
-                Json drums = make_array<Json>();
+                base::JsonArray drums;
+                drums.reserve(i.drums.size());
                 for (const auto &d : i.drums) {
-                    json_push(drums, json_obj({{"key", d.key}, {"name", d.name}, {"line", d.line}, {"voice", d.default_voice + 1}}));
+                    drums.push_back(json_obj({{"key", d.key}, {"name", d.name}, {"line", d.line}, {"voice", d.default_voice + 1}}));
                 }
-                json_push(instruments,
-                          json_obj({{"id", i.id},
-                                    {"name", i.name},
-                                    {"group_id", i.group_id},
-                                    {"staff_count", i.staff_count},
-                                    {"uses_drumset", i.uses_drumset},
-                                    {"transpose", json_obj({{"diatonic", i.transpose.diatonic}, {"chromatic", i.transpose.chromatic}})},
-                                    {"drums", base::move(drums)}}));
+                instruments.push_back(
+                    json_obj({{"id", i.id},
+                              {"name", i.name},
+                              {"group_id", i.group_id},
+                              {"staff_count", i.staff_count},
+                              {"uses_drumset", i.uses_drumset},
+                              {"transpose", json_obj({{"diatonic", i.transpose.diatonic}, {"chromatic", i.transpose.chromatic}})},
+                              {"drums", Json(base::move(drums))}}));
             }
-            catalog["instruments"] = base::move(instruments);
+            json_set(catalog, "instruments", Json(base::move(instruments)));
         }
         auto caps = impl_->engine->capabilities();
         auto opts = impl_->asset_options();
         caps.soundfonts = opts.soundfonts;
-        Json fonts = make_array<Json>();
-        for (const auto &path : opts.fonts) json_push(fonts, detail::path_text(path));
+        base::JsonArray fonts;
+        fonts.reserve(opts.fonts.size());
+        for (const auto &path : opts.fonts) fonts.emplace_back(detail::path_text(path));
         Json result = json_obj({{"ok", true},
                                 {"tool_revision", "3"},
                                 {"capabilities", encode(caps)},
-                                {"fonts", base::move(fonts)},
+                                {"fonts", Json(base::move(fonts))},
                                 {"limits", json_obj({{"input_bytes", engrave::max_input_bytes},
                                                      {"uncompressed_file_bytes", engrave::max_uncompressed_file_bytes},
                                                      {"base64_chars", ((engrave::max_input_bytes + 2) / 3) * 4},
@@ -784,7 +787,7 @@ Json HostApi::configure(const Json &j) {
         if (replace_soundfonts) {
             next->soundfonts.clear();
             base::Vec<base::String> paths;
-            for (const auto &item : json_at(j, "soundfonts").as_array()) {
+            for (const auto &item : json_at(j, "soundfonts").elements()) {
                 auto p = detail::path(item);
                 if (!p) return base::Unexpected(base::move(p.error()));
                 auto f = copy_asset(*p);

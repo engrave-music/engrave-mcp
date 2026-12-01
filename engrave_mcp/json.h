@@ -20,6 +20,9 @@ namespace music {
 inline namespace host_json {
 
 using Json = base::Json;
+using JsonRef = base::JsonRef;
+using JsonArray = base::JsonArray;
+using JsonObject = base::JsonObject;
 
 [[nodiscard]] inline std::string_view to_std_sv(base::StrView s) noexcept { return std::string_view(s.data(), s.size()); }
 
@@ -36,45 +39,47 @@ template <class J = Json>
 }
 
 [[nodiscard]] inline Json json_obj(std::initializer_list<std::pair<base::StrView, Json>> entries) {
-    Json object = Json::sorted_object();
-    if (entries.size() == 0) return object;
-    auto &map = object.as_object();
+    base::JsonObject map = base::JsonObject::sorted();
+    if (entries.size() == 0) return Json(base::move(map));
     map.reserve(entries.size());
     for (const auto &[key, value] : entries) map.push_back(base::String(key), value);
     map.sort_keys();
-    return object;
+    return Json(base::move(map));
 }
 
 template <class J = Json, class... V>
 [[nodiscard]] inline J json_array(V &&...values) {
-    J array = make_array<J>();
+    base::JsonArray elements;
     if constexpr (sizeof...(V) > 0) {
-        auto &elements = array.as_array();
         elements.reserve(sizeof...(V));
         (elements.emplace_back(J(base::forward<V>(values))), ...);
     }
-    return array;
+    return J(base::move(elements));
 }
 
 template <class J = Json>
 [[nodiscard]] inline J json_array(std::initializer_list<J> values) {
-    J array = make_array<J>();
+    base::JsonArray elements;
     if (values.size() > 0) {
-        auto &elements = array.as_array();
         elements.reserve(values.size());
         for (const auto &value : values) elements.push_back(value);
     }
-    return array;
+    return J(base::move(elements));
 }
 
 template <class J, class V>
 inline void json_push(J &array, V &&value) {
-    array.push_back(J(base::forward<V>(value)));
+    if (auto *elements = array.try_array()) elements->emplace_back(J(base::forward<V>(value)));
+}
+
+template <class V>
+inline void json_set(Json &object, base::StrView key, V &&value) {
+    if (auto *map = object.try_object()) map->set(key, Json(base::forward<V>(value)));
 }
 
 template <class J>
 inline void json_erase(J &object, base::StrView key) {
-    if (object.is_object() && !object.empty()) object.as_object().erase(key);
+    if (auto *map = object.try_object()) map->erase(key);
 }
 
 [[nodiscard]] inline Json &json_at(Json &object, base::StrView key) {
@@ -87,56 +92,71 @@ inline void json_erase(J &object, base::StrView key) {
     throw std::out_of_range("json_at: key not found");
 }
 
-[[nodiscard]] inline base::StrView json_sv(const Json &value) {
-    if (!value.is_string()) throw std::runtime_error("json_sv: expected string");
-    return value.as_str();
+[[nodiscard]] inline const Json &json_at(base::JsonRef object, base::StrView key) {
+    if (const Json *found = object.find(key)) return *found;
+    throw std::out_of_range("json_at: key not found");
 }
 
-[[nodiscard]] inline base::String json_string(const Json &value) {
-    if (!value.is_string()) throw std::runtime_error("json_string: expected string");
-    return value.as_string();
+[[nodiscard]] inline base::StrView json_sv(base::JsonRef value) {
+    if (const auto s = value.try_str()) return *s;
+    throw std::runtime_error("json_sv: expected string");
 }
+
+[[nodiscard]] inline base::StrView json_sv(const Json &value) { return json_sv(base::JsonRef(value)); }
+
+[[nodiscard]] inline base::String json_string(base::JsonRef value) {
+    if (const auto *s = value.try_string()) return *s;
+    throw std::runtime_error("json_string: expected string");
+}
+
+[[nodiscard]] inline base::String json_string(const Json &value) { return json_string(base::JsonRef(value)); }
+
+[[nodiscard]] inline bool json_is_int(base::JsonRef value) noexcept { return value.is_int() || value.is_uint(); }
 
 [[nodiscard]] inline bool json_is_int(const Json &value) noexcept { return value.is_int() || value.is_uint(); }
 
 template <class T>
-[[nodiscard]] inline T json_as(const Json &value) {
+[[nodiscard]] inline T json_as(base::JsonRef value) {
     if constexpr (base::SameAs<T, Json>) {
-        return value;
+        if (!value) throw std::runtime_error("json_as: missing value");
+        return *value.ptr();
     } else if constexpr (base::SameAs<T, bool>) {
-        if (!value.is_bool()) throw std::runtime_error("json_as: expected bool");
-        return value.as_bool();
+        if (const auto v = value.try_bool()) return *v;
+        throw std::runtime_error("json_as: expected bool");
     } else if constexpr (base::SameAs<T, base::String>) {
-        if (!value.is_string()) throw std::runtime_error("json_as: expected string");
-        return value.as_string();
+        if (const auto *s = value.try_string()) return *s;
+        throw std::runtime_error("json_as: expected string");
     } else if constexpr (base::SameAs<T, base::StrView>) {
-        if (!value.is_string()) throw std::runtime_error("json_as: expected string");
-        return value.as_str();
+        if (const auto s = value.try_str()) return *s;
+        throw std::runtime_error("json_as: expected string");
     } else if constexpr (base::SameAs<T, std::string>) {
-        if (!value.is_string()) throw std::runtime_error("json_as: expected string");
-        return to_std_string(value.as_str());
+        if (const auto s = value.try_str()) return to_std_string(*s);
+        throw std::runtime_error("json_as: expected string");
     } else if constexpr (base::SameAs<T, std::string_view>) {
-        if (!value.is_string()) throw std::runtime_error("json_as: expected string");
-        return to_std_sv(value.as_str());
+        if (const auto s = value.try_str()) return to_std_sv(*s);
+        throw std::runtime_error("json_as: expected string");
     } else if constexpr (base::FloatingPoint<T>) {
-        if (!value.is_number()) throw std::runtime_error("json_as: expected number");
-        return static_cast<T>(value.as_f64());
-    } else if constexpr (base::Integral<T>) {
-        if (value.is_int()) return static_cast<T>(value.as_i64());
-        if (value.is_uint()) return static_cast<T>(value.as_u64());
-        if (value.is_double()) return static_cast<T>(value.as_f64());
+        if (const auto v = value.try_f64()) return static_cast<T>(*v);
         throw std::runtime_error("json_as: expected number");
+    } else if constexpr (base::Integral<T>) {
+        if (const auto v = value.try_int<T>()) return *v;
+        throw std::runtime_error("json_as: expected integer");
     } else {
         static_assert(sizeof(T) == 0, "unsupported json_as target type");
     }
 }
 
+template <class T>
+[[nodiscard]] inline T json_as(const Json &value) {
+    return json_as<T>(base::JsonRef(value));
+}
+
 // A missing key returns the fallback; wrong-typed present values throw.
 template <class T, class J = Json>
 [[nodiscard]] inline T json_value(const J &object, base::StrView key, T fallback) {
-    const J *found = object.find(key);
+    const Json *found = object.find(key);
     if (!found) return fallback;
-    if constexpr (base::SameAs<T, J>) {
+    if constexpr (base::SameAs<T, Json>) {
         return *found;
     } else {
         return json_as<T>(*found);
@@ -145,8 +165,10 @@ template <class T, class J = Json>
 
 template <class J>
 inline void json_merge(J &target, const J &source) {
-    if (!target.is_object() || !source.is_object()) return;
-    for (const auto &[key, value] : source.as_object()) target[key.view()] = value;
+    auto *dst = target.try_object();
+    const auto *src = source.try_object();
+    if (!dst || !src) return;
+    for (const auto &[key, value] : *src) dst->set(key.view(), value);
 }
 
 // Repair emits one U+FFFD per maximal invalid subsequence.

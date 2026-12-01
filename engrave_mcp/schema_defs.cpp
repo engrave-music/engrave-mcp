@@ -31,95 +31,89 @@ struct ToolDef {
 };
 
 [[gnu::noinline]] Json str_list(std::initializer_list<base::StrView> values) {
-    Json arr = make_array<Json>();
-    if (values.size() == 0) return arr;
-    auto &items = arr.as_array();
+    base::JsonArray items;
     items.reserve(values.size());
     for (const base::StrView v : values) items.emplace_back(v);
-    return arr;
+    return Json(base::move(items));
 }
 
 [[gnu::noinline]] Json int_list(std::initializer_list<int> values) {
-    Json arr = make_array<Json>();
-    if (values.size() == 0) return arr;
-    auto &items = arr.as_array();
+    base::JsonArray items;
     items.reserve(values.size());
     for (const int v : values) items.emplace_back(v);
-    return arr;
+    return Json(base::move(items));
 }
 
 [[gnu::noinline]] Json schema_array(Json item) {
-    Json out = make_object<Json>();
-    out["type"] = "array";
-    out["items"] = base::move(item);
-    return out;
+    base::JsonObject out = base::JsonObject::sorted();
+    out.set("type", "array");
+    out.set("items", base::move(item));
+    return Json(base::move(out));
 }
 
 [[gnu::noinline]] Json choices(std::initializer_list<base::StrView> values) {
-    Json out = make_object<Json>();
-    out["type"] = "string";
-    out["enum"] = str_list(values);
-    return out;
+    base::JsonObject out = base::JsonObject::sorted();
+    out.set("type", "string");
+    out.set("enum", str_list(values));
+    return Json(base::move(out));
 }
 
 [[gnu::noinline]] Json alternatives(std::initializer_list<SchemaBuilder> builders, const char *description) {
-    Json arr = make_array<Json>();
-    if (builders.size() > 0) {
-        auto &items = arr.as_array();
-        items.reserve(builders.size());
-        for (const SchemaBuilder build : builders) items.push_back(build());
-    }
+    base::JsonArray items;
+    items.reserve(builders.size());
+    for (const SchemaBuilder build : builders) items.push_back(build());
 
-    Json out = make_object<Json>();
-    out["anyOf"] = base::move(arr);
-    out["description"] = description;
-    return out;
+    base::JsonObject out = base::JsonObject::sorted();
+    out.set("anyOf", Json(base::move(items)));
+    out.set("description", description);
+    return Json(base::move(out));
 }
 
 [[gnu::noinline]] Json integer(int low, int high) {
-    Json out = make_object<Json>();
-    out["type"] = "integer";
-    out["minimum"] = low;
-    out["maximum"] = high;
-    return out;
+    base::JsonObject out = base::JsonObject::sorted();
+    out.set("type", "integer");
+    out.set("minimum", low);
+    out.set("maximum", high);
+    return Json(base::move(out));
 }
 
 [[gnu::noinline]] Json number_range(int low, int high) {
-    Json out = make_object<Json>();
-    out["type"] = "number";
-    out["minimum"] = low;
-    out["maximum"] = high;
-    return out;
+    base::JsonObject out = base::JsonObject::sorted();
+    out.set("type", "number");
+    out.set("minimum", low);
+    out.set("maximum", high);
+    return Json(base::move(out));
 }
 
 [[gnu::noinline]] Json object_from(base::Span<const FieldSpec> fields, std::initializer_list<base::StrView> required) {
-    Json props = make_object<Json>();
-    for (const FieldSpec &field : fields) props[field.key] = field.build();
+    base::JsonObject props = base::JsonObject::sorted();
+    props.reserve(fields.size());
+    for (const FieldSpec &field : fields) props.set(field.key, field.build());
 
-    Json out = make_object<Json>();
-    out["type"] = "object";
-    out["properties"] = base::move(props);
-    out["required"] = str_list(required);
-    out["additionalProperties"] = false;
-    return out;
+    base::JsonObject out = base::JsonObject::sorted();
+    out.set("type", "object");
+    out.set("properties", Json(base::move(props)));
+    out.set("required", str_list(required));
+    out.set("additionalProperties", false);
+    return Json(base::move(out));
 }
 
 [[gnu::noinline]] Json described(Json schema, const char *description) {
-    schema["description"] = description;
+    json_set(schema, "description", description);
     return schema;
 }
 
 [[gnu::noinline]] Json str_max(int max_length) {
-    Json out = make_object<Json>();
-    out["type"] = "string";
-    out["maxLength"] = max_length;
-    return out;
+    base::JsonObject out = base::JsonObject::sorted();
+    out.set("type", "string");
+    out.set("maxLength", max_length);
+    return Json(base::move(out));
 }
 
 [[gnu::noinline]] Json primitive_type(const char *type_name) {
-    Json out = make_object<Json>();
-    out["type"] = type_name;
-    return out;
+    base::JsonObject out = base::JsonObject::sorted();
+    out.set("type", type_name);
+    return Json(base::move(out));
 }
 
 Json text_schema() { return str_max(4096); }
@@ -141,11 +135,11 @@ Json offset_fraction_schema() { return described(fraction_schema(), "Exact whole
 Json time_sig_schema() { return described(fraction_schema(), "Written time signature, e.g. 6/8; keeps its numerator and denominator."); }
 
 Json revision_schema() {
-    Json out = make_object<Json>();
-    out["type"] = "string";
-    out["pattern"] = "^(0|[1-9][0-9]*)$";
-    out["maxLength"] = 20;
-    return out;
+    base::JsonObject out = base::JsonObject::sorted();
+    out.set("type", "string");
+    out.set("pattern", "^(0|[1-9][0-9]*)$");
+    out.set("maxLength", 20);
+    return Json(base::move(out));
 }
 
 Json boolean_schema() { return primitive_type("boolean"); }
@@ -276,10 +270,10 @@ Json pos_schema() { return alternatives({compact_pos_schema, segment_addr_schema
 Json soundfont_schema() { return alternatives({idx_schema, text_schema, null_type_schema}, "SoundFont index, path, name, or null."); }
 
 Json bit_depth_schema() {
-    Json out = make_object<Json>();
-    out["type"] = "integer";
-    out["enum"] = int_list({0, 16, 24, 32});
-    return out;
+    base::JsonObject out = base::JsonObject::sorted();
+    out.set("type", "integer");
+    out.set("enum", int_list({0, 16, 24, 32}));
+    return Json(base::move(out));
 }
 
 Json track_array_schema() {
@@ -335,7 +329,7 @@ Json query_schema() {
 
 Json lane_content_schema() {
     Json content = long_text_schema();
-    content["description"] = base::String(phrase_grammar) + " " + phrase_grace_defaults;
+    json_set(content, "description", base::String(phrase_grammar) + " " + phrase_grace_defaults);
     return content;
 }
 
@@ -345,20 +339,19 @@ Json lanes_schema() {
         {"voice", voice_schema}, {"pitch_mode", pitch_mode_schema},  {"content", lane_content_schema},
     };
     Json lanes = schema_array(object_from(fields, {"measure", "content"}));
-    lanes["minItems"] = 1;
+    json_set(lanes, "minItems", 1);
     return lanes;
 }
 
 Json op_name_schema() {
-    Json arr = make_array<Json>();
-    auto &items = arr.as_array();
+    base::JsonArray items;
     items.reserve(op_specs().size());
     for (const OpSpec &spec : op_specs()) items.emplace_back(spec.name);
 
-    Json out = make_object<Json>();
-    out["type"] = "string";
-    out["enum"] = base::move(arr);
-    return out;
+    base::JsonObject out = base::JsonObject::sorted();
+    out.set("type", "string");
+    out.set("enum", Json(base::move(items)));
+    return Json(base::move(out));
 }
 
 Json pitches_array_schema() {
@@ -481,17 +474,18 @@ Json ops_schema() {
             if (!inserted && it->second != build) throw std::logic_error("conflicting op field schema");
         }
     }
-    Json props = make_object<Json>();
-    for (const auto &[key, build] : builders) props[key] = build();
+    base::JsonObject props = base::JsonObject::sorted();
+    props.reserve(builders.size());
+    for (const auto &[key, build] : builders) props.set(key, build());
 
-    Json item = make_object<Json>();
-    item["type"] = "object";
-    item["properties"] = base::move(props);
-    item["required"] = str_list({"op"});
-    item["additionalProperties"] = false;
+    base::JsonObject item = base::JsonObject::sorted();
+    item.set("type", "object");
+    item.set("properties", Json(base::move(props)));
+    item.set("required", str_list({"op"}));
+    item.set("additionalProperties", false);
 
-    Json ops = schema_array(base::move(item));
-    ops["maxItems"] = 1024;
+    Json ops = schema_array(Json(base::move(item)));
+    json_set(ops, "maxItems", 1024);
     return ops;
 }
 
@@ -600,18 +594,18 @@ Json runtime_configure_schema() {
 }
 
 [[gnu::noinline]] Json build_tool(const ToolDef &def) {
-    Json annotations = make_object<Json>();
-    annotations["readOnlyHint"] = def.read;
-    annotations["destructiveHint"] = def.destructive;
-    annotations["idempotentHint"] = def.read;
-    annotations["openWorldHint"] = false;
+    base::JsonObject annotations = base::JsonObject::sorted();
+    annotations.set("readOnlyHint", def.read);
+    annotations.set("destructiveHint", def.destructive);
+    annotations.set("idempotentHint", def.read);
+    annotations.set("openWorldHint", false);
 
-    Json entry = make_object<Json>();
-    entry["name"] = def.name;
-    entry["description"] = def.description;
-    entry["inputSchema"] = def.schema();
-    entry["annotations"] = base::move(annotations);
-    return entry;
+    base::JsonObject entry = base::JsonObject::sorted();
+    entry.set("name", def.name);
+    entry.set("description", def.description);
+    entry.set("inputSchema", def.schema());
+    entry.set("annotations", Json(base::move(annotations)));
+    return Json(base::move(entry));
 }
 
 } // namespace
@@ -640,11 +634,10 @@ Json declared_tools() {
         {"score_write_phrase", "Enter one or more musical lanes together in an atomic edit.", score_write_phrase_schema, false, true},
         {"runtime_configure", "Add a font or replace the ordered SoundFont list.", runtime_configure_schema, false, true},
     };
-    Json tools = make_array<Json>();
-    auto &items = tools.as_array();
+    base::JsonArray items;
     items.reserve(sizeof(defs) / sizeof(defs[0]));
     for (const ToolDef &def : defs) items.push_back(build_tool(def));
-    return tools;
+    return Json(base::move(items));
 }
 
 } // namespace music::api

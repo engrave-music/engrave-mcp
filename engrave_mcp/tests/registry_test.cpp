@@ -4,10 +4,12 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <variant>
 
 #include <base/array.h>
 #include <base/box.h>
 #include <base/fmt.h>
+#include <base/json_reflect.h>
 #include <base/str_view.h>
 #include <base/string.h>
 #include <base/traits.h>
@@ -43,8 +45,10 @@ TEST(Registry, SyntheticPublicationBoundary) {
     const base::String path = "/" + base::String(3000, '"') + "/page.svg";
     const Json artifact = music::json_obj({{"mime", "image/svg+xml"}, {"path", path}, {"size", "1"}});
     auto report = [&](int count) {
-        payload["artifacts"] = music::make_array<Json>();
-        for (int page = 0; page < count; ++page) music::json_push(payload["artifacts"], artifact);
+        music::JsonArray artifacts;
+        artifacts.reserve(static_cast<base::usize>(count));
+        for (int page = 0; page < count; ++page) artifacts.push_back(artifact);
+        music::json_set(payload, "artifacts", Json(base::move(artifacts)));
         return music::export_report_bound(payload);
     };
     int low = 0, high = 4096;
@@ -68,7 +72,7 @@ TEST(Registry, SyntheticPublicationBoundary) {
     EXPECT_LE(music::dump_json(modern_response).size() + 1, limit);
 
     Json paths = music::make_array<Json>();
-    for (const auto &entry : music::json_at(payload, "artifacts").as_array()) music::json_push(paths, music::json_at(entry, "path"));
+    for (const auto &entry : payload["artifacts"].elements()) music::json_push(paths, music::json_at(entry, "path"));
     Json fallback_result =
         music::make_tool_result(music::json_obj({{"ok", false},
                                                  {"error", music::json_obj({{"code", "EngineFailure"},
@@ -93,18 +97,18 @@ TEST(Registry, MusicSummaryAndTypedEvents) {
     const Json payload = music::json_obj(
         {{"ok", true}, {"revision", "2"}, {"summary", "Bar 1  s1v1 Eb4:3/4"}, {"measures", music::json_array<Json>({bar})}});
     auto result = music::make_tool_result(payload);
-    EXPECT_EQ(music::json_at(music::json_at(result, "content")[0], "text"), "Bar 1  s1v1 Eb4:3/4");
-    EXPECT_EQ(music::json_at(music::json_at(result, "structuredContent"), "measures")[0], bar);
-    EXPECT_FALSE(music::json_at(result, "structuredContent").contains("summary"));
+    EXPECT_EQ(music::json_sv(result["content"][0]["text"]), "Bar 1  s1v1 Eb4:3/4");
+    EXPECT_EQ(music::json_as<Json>(result["structuredContent"]["measures"][0]), bar);
+    EXPECT_FALSE(result["structuredContent"].contains("summary"));
     const Json large = music::json_obj({{"ok", true}, {"types", music::json_array(base::String(300u * 1024u, 'x'))}});
     const auto large_structured = music::make_tool_result(large);
-    EXPECT_LT(music::json_sv(music::json_at(music::json_at(large_structured, "content")[0], "text")).size(), 1024u);
+    EXPECT_LT(music::json_sv(large_structured["content"][0]["text"]).size(), 1024u);
     EXPECT_EQ(music::json_at(large_structured, "structuredContent"), large);
 }
 
 TEST(Registry, DslSchemaDescribesItsEntryGrammar) {
     const auto tools = declared_tools();
-    for (const auto &tool : tools.as_array()) {
+    for (const auto &tool : tools.elements()) {
         if (music::json_at(tool, "name") != "score_write_phrase") continue;
         EXPECT_TRUE(music::json_as<bool>(music::json_at(music::json_at(tool, "annotations"), "destructiveHint")));
         const auto &lane =
@@ -701,53 +705,68 @@ TEST(Vocabulary, HashContainersTransparentStringLookup) {
 }
 
 TEST(Vocabulary, SortedJsonObject) {
+    static_assert(sizeof(base::JsonArray) == 24 && sizeof(base::JsonObject) == 24);
+    static_assert(sizeof(base::Json) == 32 && sizeof(base::JsonRef) == 8);
+    static_assert(base::TriviallyRelocatable<base::JsonArray> && base::TriviallyRelocatable<base::JsonObject>);
+
     music::Json empty = music::make_object<music::Json>();
     EXPECT_TRUE(empty.empty());
     EXPECT_EQ(empty.size(), 0u);
-    EXPECT_TRUE(empty.as_object().is_sorted());
-    EXPECT_EQ(empty.as_object().begin(), empty.as_object().end());
-    EXPECT_EQ(empty.as_object().find(std::string_view("missing")), empty.as_object().end());
+    EXPECT_TRUE(empty.is_sorted_object());
+    const auto *empty_obj = empty.try_object();
+    ASSERT_NE(empty_obj, nullptr);
+    EXPECT_TRUE(empty_obj->is_sorted());
+    EXPECT_EQ(empty_obj->begin(), empty_obj->end());
+    EXPECT_EQ(empty_obj->find(std::string_view("missing")), empty_obj->end());
     EXPECT_EQ(music::dump_json(empty), "{}");
 
     music::Json obj = music::make_object<music::Json>();
-    obj["zeta"] = 3;
-    obj["alpha"] = 1;
-    obj["mu"] = 2;
-    EXPECT_TRUE(obj.as_object().is_sorted());
+    music::json_set(obj, "zeta", 3);
+    music::json_set(obj, "alpha", 1);
+    music::json_set(obj, "mu", 2);
+    EXPECT_TRUE(obj.is_sorted_object());
     EXPECT_EQ(music::dump_json(obj), R"({"alpha":1,"mu":2,"zeta":3})");
 
     const music::Json dedup = music::json_obj({{"z", 1}, {"a", 2}, {"a", 3}});
-    EXPECT_TRUE(dedup.as_object().is_sorted());
+    EXPECT_TRUE(dedup.is_sorted_object());
     EXPECT_EQ(music::dump_json(dedup), R"({"a":3,"z":1})");
 
     const std::string_view sv = "mu";
     EXPECT_TRUE(obj.contains(sv));
     EXPECT_EQ(music::json_value<int>(obj, sv, -1), 2);
+    EXPECT_EQ(obj[sv].try_int<int>(), base::Optional<int>(2));
+    EXPECT_FALSE(obj["missing"][0]["deep"].exists());
+    EXPECT_EQ(obj["missing"][0]["deep"].i64_or(99), 99);
     music::json_erase(obj, sv);
     EXPECT_FALSE(obj.contains(sv));
     EXPECT_EQ(music::dump_json(obj), R"({"alpha":1,"zeta":3})");
 
     music::Json copy = obj;
-    copy["beta"] = 4;
+    music::json_set(copy, "beta", 4);
     EXPECT_EQ(music::dump_json(obj), R"({"alpha":1,"zeta":3})");
     EXPECT_EQ(music::dump_json(copy), R"({"alpha":1,"beta":4,"zeta":3})");
 
     const auto parsed = music::parse_json(R"({"b":2,"a":1,"nested":{"y":true,"x":null}})");
     ASSERT_TRUE(parsed.has_value());
-    EXPECT_TRUE(parsed->as_object().is_sorted());
+    EXPECT_TRUE(parsed->is_sorted_object());
+    EXPECT_EQ((*parsed)["nested"]["y"].try_bool(), base::Optional<bool>(true));
+    EXPECT_TRUE((*parsed)["nested"]["x"].is_null());
     EXPECT_EQ(music::dump_json(*parsed), R"({"a":1,"b":2,"nested":{"x":null,"y":true}})");
 
     // Nested sub-object self-assignment must survive destroying the outer map.
     music::Json moved_nested = *parsed;
-    moved_nested = base::move(moved_nested["nested"]);
+    ASSERT_NE(moved_nested.find("nested"), nullptr);
+    moved_nested = base::move(*moved_nested.find("nested"));
     EXPECT_EQ(music::dump_json(moved_nested), R"({"x":null,"y":true})");
 
     music::Json copied_nested = *parsed;
-    copied_nested = copied_nested["nested"];
+    ASSERT_NE(copied_nested.find("nested"), nullptr);
+    copied_nested = *copied_nested.find("nested");
     EXPECT_EQ(music::dump_json(copied_nested), R"({"x":null,"y":true})");
 
     music::Json empty_child_owner = music::json_obj({{"child", music::make_object<music::Json>()}, {"keep", 1}});
-    empty_child_owner = empty_child_owner["child"];
+    ASSERT_NE(empty_child_owner.find("child"), nullptr);
+    empty_child_owner = *empty_child_owner.find("child");
     EXPECT_EQ(music::dump_json(empty_child_owner), "{}");
 }
 
@@ -792,6 +811,78 @@ TEST(Vocabulary, BaseStringHashAndNullEmptyStrView) {
     const auto it_key = transparent_map.find(key_sv);
     ASSERT_NE(it_key, transparent_map.end());
     EXPECT_EQ(it_key->second, 88);
+}
+
+} // namespace
+
+namespace registry_reflect_smoke {
+
+enum class Mode : base::u8 { READ, WRITE };
+using Selector = std::variant<base::i32, base::String>;
+
+struct WireSample {
+    base::String title{};
+    Mode mode = Mode::READ;
+    base::i32 count = 1;
+    base::JsonNullable<Selector> selector{};
+    base::Optional<base::i32> optional_slot{};
+};
+
+} // namespace registry_reflect_smoke
+
+namespace base {
+
+template <>
+struct JsonEnum<registry_reflect_smoke::Mode> {
+    using M = registry_reflect_smoke::Mode;
+    static constexpr Array<Pair<StrView, M>, 2> table{{{"read", M::READ}, {"write", M::WRITE}}};
+};
+
+template <>
+struct JsonMeta<registry_reflect_smoke::Selector> {
+    static constexpr bool by_kind = true;
+};
+
+template <>
+struct JsonMeta<registry_reflect_smoke::WireSample> {
+    using T = registry_reflect_smoke::WireSample;
+    static constexpr auto order = JsonFieldOrder::Sorted;
+    static constexpr auto fields =
+        json_fields(json_field(&T::title, json_max_chars(16)), json_field(&T::count, json_default, json_range(1, 64)),
+                    json_field(&T::optional_slot, json_emit_null));
+};
+
+} // namespace base
+
+namespace {
+
+TEST(Vocabulary, JsonReflectHostSmoke) {
+    using namespace registry_reflect_smoke;
+
+    const auto decoded = base::from_json<WireSample>(R"({"title":"Nocturne","mode":"write","count":8,"selector":"piano.sf3"})");
+    ASSERT_TRUE(decoded) << decoded.error().detail.c_str();
+    EXPECT_EQ(decoded->title, "Nocturne");
+    EXPECT_EQ(decoded->mode, Mode::WRITE);
+    EXPECT_EQ(decoded->count, 8);
+    ASSERT_TRUE(decoded->selector.has_value());
+    ASSERT_TRUE(std::holds_alternative<base::String>(decoded->selector.value()));
+    EXPECT_EQ(std::get<base::String>(decoded->selector.value()), "piano.sf3");
+    EXPECT_FALSE(decoded->optional_slot.has_value());
+
+    const music::Json dom = base::to_json_dom(*decoded);
+    EXPECT_TRUE(dom.is_sorted_object());
+    EXPECT_EQ(music::dump_json(dom), R"({"count":8,"mode":"write","optional_slot":null,"selector":"piano.sf3","title":"Nocturne"})");
+    EXPECT_EQ(base::to_json(*decoded), R"({"count":8,"mode":"write","optional_slot":null,"selector":"piano.sf3","title":"Nocturne"})");
+
+    const auto with_null = base::from_json_dom<WireSample>(music::json_obj({{"title", "Etude"}, {"mode", "read"}, {"selector", nullptr}}));
+    ASSERT_TRUE(with_null) << with_null.error().detail.c_str();
+    EXPECT_EQ(with_null->count, 1);
+    EXPECT_TRUE(with_null->selector.is_null());
+
+    const auto bad_range = base::from_json_dom<WireSample>(music::json_obj({{"title", "Etude"}, {"mode", "read"}, {"count", 99}}));
+    ASSERT_FALSE(bad_range);
+    EXPECT_EQ(bad_range.error().path, "count");
+    EXPECT_EQ(bad_range.error().code, base::JsonErrorCode::ConstraintViolated);
 }
 
 } // namespace

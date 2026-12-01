@@ -98,7 +98,7 @@ int main(int argc, char **argv) {
                 tiny.output_bytes = 1;
                 auto limited = live_export(*doc, denied_request, tiny, [] { return false; }, ExportTiming::Clock::now(), timing);
                 if (limited || limited.error().code != "ResourceLimit") throw std::runtime_error("output limit failed");
-                const auto path = music::json_string(music::json_at(music::json_at(*actual, "artifacts")[0], "path"));
+                const auto path = music::json_string((*actual)["artifacts"][0]["path"]);
                 if (fmt_sv == "mscz" || pdf) {
                     // PDF has volatile Cairo metadata, including compressed streams.
                     // The Python harness compares complete golden.describe_pdf descriptors.

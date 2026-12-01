@@ -125,30 +125,29 @@ Result<void> decode_field(const Json &j, const OpFieldSpec &spec, FieldT &target
     } else if constexpr (base::SameAs<T, int> || base::SameAs<T, base::Optional<int>>) {
         target = json_as<i32>(json_at(j, spec.name));
     } else if constexpr (base::SameAs<T, base::Vec<engrave::Pitch>>) {
-        for (const auto &p : json_at(j, spec.name).as_array()) {
-            target.push_back({json_as<i32>(json_at(p, "pitch")),
-                              p.contains("tpc") ? base::Optional<i32>(json_as<i32>(json_at(p, "tpc"))) : base::nullopt});
+        for (const auto &p : json_at(j, spec.name).elements()) {
+            target.push_back({json_as<i32>(p["pitch"]), p.contains("tpc") ? base::Optional<i32>(json_as<i32>(p["tpc"])) : base::nullopt});
         }
     } else if constexpr (base::SameAs<T, base::Vec<engrave::DrumKey>>) {
-        for (const auto &key : json_at(j, spec.name).as_array()) target.push_back({json_as<int>(key)});
+        for (const auto &key : json_at(j, spec.name).elements()) target.push_back({json_as<int>(key)});
     } else if constexpr (base::SameAs<T, base::Vec<engrave::Ref>>) {
-        for (const auto &p : json_at(j, spec.name).as_array()) {
+        for (const auto &p : json_at(j, spec.name).elements()) {
             auto r = detail::ref(p, true, ctx.index);
             if (!r) return base::Unexpected(base::move(r.error()));
             target.push_back(base::move(*r));
         }
     } else if constexpr (base::SameAs<T, base::Vec<int>>) {
-        for (const auto &n : json_at(j, spec.name).as_array()) target.push_back(json_as<int>(n));
+        for (const auto &n : json_at(j, spec.name).elements()) target.push_back(json_as<int>(n));
     } else if constexpr (base::SameAs<T, engrave::Value>) {
         const base::StrView descriptor = spec.kind == OpFieldKind::STYLE_VALUE ? "style" : "property";
         auto val = decode_property_value(j, descriptor, ctx.path, ctx.catalogue);
         if (!val) return base::Unexpected(base::move(val.error()));
         target = base::move(*val);
     } else if constexpr (base::SameAs<T, base::Vec<base::Pair<base::String, engrave::Value>>>) {
-        for (const auto &item : json_at(j, spec.name).as_array()) {
+        for (const auto &item : json_at(j, spec.name).elements()) {
             auto val = decode_property_value(item, "name", base::format("{}.props[{}]", ctx.path, target.size()), ctx.catalogue);
             if (!val) return base::Unexpected(base::move(val.error()));
-            target.emplace_back(json_string(json_at(item, "name")), base::move(*val));
+            target.emplace_back(json_string(item["name"]), base::move(*val));
         }
     } else {
         static_assert(sizeof(T) == 0, "unsupported op field type");
@@ -194,13 +193,14 @@ Result<engrave::Op> decode_op(const Json &j, usize index, const ValueCatalogue &
 } // namespace
 
 Result<engrave::Batch> decode_batch(const Json &ops, const ValueCatalogue &catalogue) {
-    if (!ops.is_array() || ops.size() > 1024) {
+    const auto *ops_arr = ops.try_array();
+    if (!ops_arr || ops_arr->size() > 1024) {
         return base::Unexpected(HostError{"InvalidArgument", "ops must be an array of at most 1024 operations"});
     }
     engrave::Batch batch;
-    batch.ops.reserve(ops.size());
-    for (usize i = 0; i < ops.size(); ++i) {
-        auto op = decode_op(ops[i], i, catalogue);
+    batch.ops.reserve(ops_arr->size());
+    for (usize i = 0; i < ops_arr->size(); ++i) {
+        auto op = decode_op((*ops_arr)[i], i, catalogue);
         if (!op) {
             auto err = base::move(op.error());
             err.op_index = i;

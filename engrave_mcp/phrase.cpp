@@ -32,8 +32,9 @@ base::Unexpected<HostError> reject(const base::String &path, StrView expected) {
 base::String indexed(const base::String &path, usize i) { return base::format("{}[{}]", path, i); }
 
 Result<void> fields(const Json &j, const base::String &path, std::initializer_list<StrView> keys) {
-    if (!j.is_object()) return reject(path, "an object");
-    for (const auto &[key, value] : j.as_object()) {
+    const auto *obj = j.try_object();
+    if (!obj) return reject(path, "an object");
+    for (const auto &[key, value] : *obj) {
         base::ignore = value;
         if (base::find(keys.begin(), keys.end(), key.view()) == keys.end()) return reject(path + "." + key.view(), "a supported field");
     }
@@ -46,21 +47,22 @@ Result<const Json *> required(const Json &j, const char *key, const base::String
 }
 
 Result<base::Span<const Json>> items(const Json &j, const base::String &path) {
-    if (!j.is_array()) return reject(path, "an array");
-    const auto &arr = j.as_array();
-    return base::Span<const Json>{arr.data(), arr.size()};
+    const auto *arr = j.try_array();
+    if (!arr) return reject(path, "an array");
+    return base::Span<const Json>{arr->data(), arr->size()};
 }
 
 Result<StrView> string(const Json &j, const base::String &path, usize limit = 4096) {
-    if (!j.is_string()) return reject(path, "a string");
-    const auto value = json_sv(j);
-    if (utf8_exceeds_length(value, limit)) return reject(path, base::format("at most {} Unicode characters", limit));
-    return value;
+    const auto value = j.try_str();
+    if (!value) return reject(path, "a string");
+    if (utf8_exceeds_length(*value, limit)) return reject(path, base::format("at most {} Unicode characters", limit));
+    return *value;
 }
 
 Result<int> number(const Json &j, const base::String &path, int low, int high) {
-    if (!json_is_int(j) || json_as<double>(j) < low || json_as<double>(j) > high) return reject(path, "an integer in range");
-    return json_as<int>(j);
+    const auto value = j.try_int<int>();
+    if (!value || *value < low || *value > high) return reject(path, "an integer in range");
+    return *value;
 }
 
 base::Optional<int> decimal(StrView token) {

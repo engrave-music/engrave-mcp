@@ -136,23 +136,20 @@ bool json_nesting_exceeds(base::StrView text, int max_depth) {
     return false;
 }
 
-bool is_valid_id(const Json &id) { return id.is_string() || json_is_int(id); }
+bool is_valid_id(base::JsonRef id) noexcept { return id.is_string() || json_is_int(id); }
 
-bool has_modern_meta_key(const Json &meta) {
+bool has_modern_meta_key(base::JsonRef meta) noexcept {
     return meta.contains(k_protocol_version_key) || meta.contains(k_client_capabilities_key) || meta.contains(k_client_info_key) ||
            meta.contains(k_log_level_key);
 }
 
-bool valid_client_info(const Json &info) {
-    return info.is_object() && info.contains("name") && json_at(info, "name").is_string() && info.contains("version") &&
-           json_at(info, "version").is_string();
-}
+bool valid_client_info(base::JsonRef info) noexcept { return info.is_object() && info["name"].is_string() && info["version"].is_string(); }
 
-bool valid_log_level(const Json &level) {
-    if (!level.is_string()) return false;
-    const base::StrView value = json_sv(level);
-    return value == "debug" || value == "info" || value == "notice" || value == "warning" || value == "error" || value == "critical" ||
-           value == "alert" || value == "emergency";
+bool valid_log_level(base::JsonRef level) noexcept {
+    const auto value = level.try_str();
+    if (!value) return false;
+    return *value == "debug" || *value == "info" || *value == "notice" || *value == "warning" || *value == "error" ||
+           *value == "critical" || *value == "alert" || *value == "emergency";
 }
 
 Json supported_versions() { return json_array(k_modern_version, k_latest_legacy_version, k_oldest_legacy_version); }
@@ -181,8 +178,10 @@ base::String server_instructions() {
 }
 
 void add_cache_fields(Json &result) {
-    result["ttlMs"] = 3600000;
-    result["cacheScope"] = "public";
+    auto *obj = result.try_object();
+    if (!obj) return;
+    obj->set("ttlMs", 3600000);
+    obj->set("cacheScope", "public");
 }
 
 struct ReaderEvent {
@@ -275,7 +274,7 @@ struct Session : std::enable_shared_from_this<Session> {
 
     void start_threads() {
         auto self = shared_from_this();
-        writer_thread_ = base::Thread([self](base::StopToken) { self->writer_main(); });
+        writer_thread_ = base::Thread([self] { self->writer_main(); });
         reader_thread_ = base::Thread([self](base::StopToken stop) { self->reader_main(stop); });
     }
 
@@ -763,8 +762,11 @@ private:
                 result = make_tool_result(payload, true);
             } catch (...) {
                 Json paths = make_array<Json>();
-                if (const Json *artifacts = payload.find("artifacts"); artifacts && artifacts->is_array()) {
-                    for (const auto &a : artifacts->as_array()) json_push(paths, json_at(a, "path"));
+                if (const auto *artifacts = payload["artifacts"].try_array()) {
+                    base::JsonArray list;
+                    list.reserve(artifacts->size());
+                    for (const auto &a : *artifacts) list.push_back(json_at(a, "path"));
+                    paths = Json(base::move(list));
                 } else {
                     paths = json_value<Json>(json_at(payload, "error"), "published_artifacts", make_array<Json>());
                 }
@@ -1083,11 +1085,11 @@ private:
     asio::awaitable<WireStatus> send_result_status(const Json &id, Json result, bool modern = false) {
         try {
             if (modern) add_modern_result_fields(result);
-            Json response = make_object<Json>();
-            response["jsonrpc"] = "2.0";
-            response["id"] = id;
-            response["result"] = base::move(result);
-            co_return co_await send_wire(response);
+            base::JsonObject response = base::JsonObject::sorted();
+            response.set("jsonrpc", "2.0");
+            response.set("id", id);
+            response.set("result", base::move(result));
+            co_return co_await send_wire(Json(base::move(response)));
         } catch (...) {
             fatal_shutdown("cannot build MCP result response");
             co_return WireStatus::FAILED;
@@ -1096,12 +1098,16 @@ private:
 
     asio::awaitable<bool> send_error(const Json &id, int code, base::StrView message, Json data = nullptr) {
         try {
-            Json error = make_object<Json>();
-            error["jsonrpc"] = "2.0";
-            error["id"] = is_valid_id(id) ? id : Json(nullptr);
-            error["error"] = json_obj({{"code", code}, {"message", message}});
-            if (!data.is_null()) error["error"]["data"] = base::move(data);
-            const WireStatus status = co_await send_wire(error);
+            base::JsonObject err_obj = base::JsonObject::sorted();
+            err_obj.set("code", code);
+            err_obj.set("message", message);
+            if (!data.is_null()) err_obj.set("data", base::move(data));
+
+            base::JsonObject error = base::JsonObject::sorted();
+            error.set("jsonrpc", "2.0");
+            error.set("id", is_valid_id(id) ? id : Json(nullptr));
+            error.set("error", Json(base::move(err_obj)));
+            const WireStatus status = co_await send_wire(Json(base::move(error)));
             if (status == WireStatus::TOO_LARGE) {
                 fatal_shutdown("MCP error response exceeded the 16 MiB limit");
             }
@@ -1250,25 +1256,21 @@ private:
         base::String protocol_error_message;
         Json protocol_error_id = nullptr;
         try {
-            if (!req.contains("jsonrpc") || !req["jsonrpc"].is_string() || json_sv(req["jsonrpc"]) != "2.0") {
-                Json fallback_id = nullptr;
-                if (req.contains("id") && is_valid_id(req["id"])) {
-                    fallback_id = req["id"];
-                }
-                co_return co_await send_error(fallback_id, -32600, "Invalid Request: invalid or missing jsonrpc version");
+            const base::JsonRef id_ref = req["id"];
+            auto fallback_id = [&]() -> Json { return is_valid_id(id_ref) ? *id_ref.ptr() : Json(nullptr); };
+
+            if (const auto version = req["jsonrpc"].try_str(); !version || *version != "2.0") {
+                co_return co_await send_error(fallback_id(), -32600, "Invalid Request: invalid or missing jsonrpc version");
             }
 
-            if (!req.contains("method") || !req["method"].is_string()) {
-                Json fallback_id = nullptr;
-                if (req.contains("id") && is_valid_id(req["id"])) {
-                    fallback_id = req["id"];
-                }
-                co_return co_await send_error(fallback_id, -32600, "Invalid Request: method must be a string");
+            const auto method_sv = req["method"].try_str();
+            if (!method_sv) {
+                co_return co_await send_error(fallback_id(), -32600, "Invalid Request: method must be a string");
             }
 
-            base::String method = json_string(req["method"]);
+            base::String method(*method_sv);
 
-            if (!req.contains("id")) {
+            if (!id_ref) {
                 if (method == "notifications/initialized") {
                     if (state_ == ServerState::INITIALIZED_PENDING) {
                         state_ = ServerState::READY;
@@ -1279,10 +1281,10 @@ private:
                 co_return true;
             }
 
-            const Json &id = req["id"];
-            if (!is_valid_id(id)) {
+            if (!is_valid_id(id_ref)) {
                 co_return co_await send_error(nullptr, -32600, "Invalid Request: id must be a string or integer");
             }
+            const Json &id = *id_ref.ptr();
 
             for (const auto &call : inflight_) {
                 if (call->id == id) {
@@ -1294,39 +1296,37 @@ private:
             }
 
             Json params = make_object<Json>();
-            if (req.contains("params")) {
-                if (!req["params"].is_object()) {
+            if (const base::JsonRef req_params = req["params"]) {
+                if (!req_params.is_object()) {
                     co_return co_await send_error(id, -32602, "Invalid params: must be an object");
                 }
-                params = req["params"];
+                params = *req_params.ptr();
             }
 
-            if (params.contains("_meta") && !json_at(params, "_meta").is_object()) {
+            const base::JsonRef meta = params["_meta"];
+            if (meta && !meta.is_object()) {
                 co_return co_await send_error(id, -32602, "Invalid params: _meta must be an object");
             }
-            const bool has_meta = params.contains("_meta");
-            const bool modern =
-                method == "server/discover" || (method != "initialize" && has_meta && has_modern_meta_key(json_at(params, "_meta")));
+            const bool modern = method == "server/discover" || (method != "initialize" && meta && has_modern_meta_key(meta));
             if (modern) {
-                if (!has_meta) {
+                if (!meta) {
                     co_return co_await send_error(id, -32602, "Invalid params: _meta object required");
                 }
-                const auto &meta = json_at(params, "_meta");
-                if (!meta.contains(k_protocol_version_key) || !json_at(meta, k_protocol_version_key).is_string()) {
+                const auto requested = meta[k_protocol_version_key].try_str();
+                if (!requested) {
                     co_return co_await send_error(id, -32602, "Invalid params: _meta protocol version string required");
                 }
-                const auto requested = json_sv(json_at(meta, k_protocol_version_key));
-                if (requested != k_modern_version) {
-                    Json data = json_obj({{"supported", supported_versions()}, {"requested", requested}});
+                if (*requested != k_modern_version) {
+                    Json data = json_obj({{"supported", supported_versions()}, {"requested", *requested}});
                     co_return co_await send_error(id, -32022, "Unsupported protocol version", base::move(data));
                 }
-                if (!meta.contains(k_client_capabilities_key) || !json_at(meta, k_client_capabilities_key).is_object()) {
+                if (!meta[k_client_capabilities_key].is_object()) {
                     co_return co_await send_error(id, -32602, "Invalid params: _meta client capabilities object required");
                 }
-                if (meta.contains(k_client_info_key) && !valid_client_info(json_at(meta, k_client_info_key))) {
+                if (const base::JsonRef client_info = meta[k_client_info_key]; client_info && !valid_client_info(client_info)) {
                     co_return co_await send_error(id, -32602, "Invalid params: _meta client info requires name and version strings");
                 }
-                if (meta.contains(k_log_level_key) && !valid_log_level(json_at(meta, k_log_level_key))) {
+                if (const base::JsonRef log_level = meta[k_log_level_key]; log_level && !valid_log_level(log_level)) {
                     co_return co_await send_error(id, -32602, "Invalid params: _meta logLevel must be a valid logging level");
                 }
             }
@@ -1345,20 +1345,22 @@ private:
                 if (state_ != ServerState::UNINITIALIZED) {
                     co_return co_await send_error(id, -32600, "Server already initialized");
                 }
-                if (!params.contains("protocolVersion") || !params["protocolVersion"].is_string()) {
+                const auto proto_ver = params["protocolVersion"].try_str();
+                if (!proto_ver) {
                     co_return co_await send_error(id, -32602, "Invalid params: protocolVersion string required");
                 }
-                if (!params.contains("capabilities") || !params["capabilities"].is_object()) {
+                if (!params["capabilities"].is_object()) {
                     co_return co_await send_error(id, -32602, "Invalid params: capabilities object required");
                 }
-                if (!params.contains("clientInfo") || !params["clientInfo"].is_object()) {
+                const base::JsonRef client_info = params["clientInfo"];
+                if (!client_info.is_object()) {
                     co_return co_await send_error(id, -32602, "Invalid params: clientInfo object required");
                 }
-                if (!valid_client_info(json_at(params, "clientInfo"))) {
+                if (!valid_client_info(client_info)) {
                     co_return co_await send_error(id, -32602, "Invalid params: clientInfo name and version strings required");
                 }
 
-                base::StrView version = json_sv(json_at(params, "protocolVersion"));
+                base::StrView version = *proto_ver;
                 if (version != k_oldest_legacy_version) version = k_latest_legacy_version;
                 const auto instructions = server_instructions();
                 Json result = json_obj({{"protocolVersion", version},
@@ -1401,9 +1403,9 @@ private:
 
                 Json tools_list = make_array<Json>();
                 if (tools_raw.is_array()) {
-                    tools_list = tools_raw;
-                } else if (tools_raw.is_object() && tools_raw.contains("tools") && tools_raw["tools"].is_array()) {
-                    tools_list = tools_raw["tools"];
+                    tools_list = base::move(tools_raw);
+                } else if (const base::JsonRef nested = tools_raw["tools"]; nested.is_array()) {
+                    tools_list = *nested.ptr();
                 }
 
                 Json result = json_obj({{"tools", base::move(tools_list)}});
@@ -1418,17 +1420,18 @@ private:
                 if (!modern && state_ != ServerState::READY) {
                     co_return co_await send_error(id, -32600, "Tools available only after initialized notification");
                 }
-                if (!params.contains("name") || !params["name"].is_string()) {
+                const auto tool_name_sv = params["name"].try_str();
+                if (!tool_name_sv) {
                     co_return co_await send_error(id, -32602, "Invalid params: tool name required and must be a string");
                 }
 
-                base::String tool_name = json_string(params["name"]);
+                base::String tool_name(*tool_name_sv);
                 Json arguments = make_object<Json>();
-                if (params.contains("arguments")) {
-                    if (!params["arguments"].is_object()) {
+                if (const base::JsonRef args_ref = params["arguments"]) {
+                    if (!args_ref.is_object()) {
                         co_return co_await send_error(id, -32602, "Invalid params: arguments must be an object");
                     }
-                    arguments = params["arguments"];
+                    arguments = *args_ref.ptr();
                 }
 
                 if (inflight_.size() >= k_max_inflight_calls) {
@@ -1446,14 +1449,14 @@ private:
         } catch (const std::out_of_range &e) {
             protocol_error_code = -32600;
             protocol_error_message = base::String("Malformed request: ") + e.what();
-            if (req.is_object() && req.contains("id") && is_valid_id(req["id"])) {
-                protocol_error_id = req["id"];
+            if (const base::JsonRef id_ref = req["id"]; is_valid_id(id_ref)) {
+                protocol_error_id = *id_ref.ptr();
             }
         } catch (...) {
             protocol_error_code = -32603;
             protocol_error_message = "Internal error";
-            if (req.is_object() && req.contains("id") && is_valid_id(req["id"])) {
-                protocol_error_id = req["id"];
+            if (const base::JsonRef id_ref = req["id"]; is_valid_id(id_ref)) {
+                protocol_error_id = *id_ref.ptr();
             }
         }
 
@@ -1462,12 +1465,8 @@ private:
 
     void handle_cancelled(const Json &req) noexcept {
         try {
-            const Json *params = req.find("params");
-            if (!params || !params->is_object()) {
-                return;
-            }
-            const Json *request_id_ptr = params->find("requestId");
-            if (!request_id_ptr || !is_valid_id(*request_id_ptr)) {
+            const base::JsonRef request_id_ref = req["params"]["requestId"];
+            if (!is_valid_id(request_id_ref)) {
                 return;
             }
 
@@ -1476,7 +1475,7 @@ private:
             // has a payload it disables incoming cancellation, so a late
             // cancellation can neither discard the payload nor replace it
             // with an error.
-            const Json &request_id = *request_id_ptr;
+            const Json &request_id = *request_id_ref.ptr();
             CallStatePtr target;
             for (const auto &call : inflight_) {
                 if (call->id == request_id) {
@@ -1655,7 +1654,7 @@ private:
                 maybe_finish_graceful();
                 co_return;
             }
-            if (!payload.is_object() || !payload.contains("ok") || !payload["ok"].is_bool()) {
+            if (!payload["ok"].is_bool()) {
                 co_await deliver_tool_error(call, "EngineFailure", "Tool result must be an envelope with a boolean ok field");
                 co_return;
             }
@@ -1703,7 +1702,11 @@ private:
         base::String bounded_message(message);
         bounded_message.resize(utf8_prefix(bounded_message, 16384));
         auto result = make_tool_result(json_obj({{"ok", false}, {"error", json_obj({{"code", code}, {"message", bounded_message}})}}));
-        result["content"][0]["text"] = bounded_message;
+        if (auto *content = result.find("content")) {
+            if (auto *arr = content->try_array(); arr && !arr->empty()) {
+                json_set((*arr)[0], "text", bounded_message);
+            }
+        }
         return result;
     }
 

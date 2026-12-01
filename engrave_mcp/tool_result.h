@@ -20,9 +20,12 @@ inline Json server_info() { return json_obj({{"name", "engrave-mcp"}, {"version"
 inline Json server_info_meta() { return json_obj({{"io.modelcontextprotocol/serverInfo", server_info()}}); }
 
 inline void add_modern_result_fields(Json &result) {
-    result["resultType"] = "complete";
-    if (!result.contains("_meta") || !json_at(result, "_meta").is_object()) result["_meta"] = make_object<Json>();
-    json_at(result, "_meta")["io.modelcontextprotocol/serverInfo"] = server_info();
+    auto *obj = result.try_object();
+    if (!obj) return;
+    obj->set("resultType", "complete");
+    Json *meta = obj->find_value("_meta");
+    if (!meta || !meta->is_object()) meta = &obj->set("_meta", Json::sorted_object());
+    meta->try_object()->set("io.modelcontextprotocol/serverInfo", server_info());
 }
 
 // The text cap leaves room for the typed payload within the wire budget.
@@ -31,8 +34,8 @@ inline Json make_tool_result(Json payload, bool publication = false) {
         throw std::runtime_error("Injected failure inside completed export wrapper");
     }
     base::String text;
-    if (payload.contains("summary")) {
-        text = json_string(json_at(payload, "summary"));
+    if (const Json *summary = payload.find("summary")) {
+        text = json_string(*summary);
         json_erase(payload, "summary");
     }
     if (text.empty()) {
@@ -40,41 +43,42 @@ inline Json make_tool_result(Json payload, bool publication = false) {
         text.assign(dumped.data(), dumped.size());
     }
     if (text.size() > (256u * 1024u)) {
-        if (payload.contains("error")) {
-            const auto &e = json_at(payload, "error");
-            text = base::format("{}: {}", json_sv(json_at(e, "code")), json_sv(json_at(e, "message")));
+        if (const base::JsonRef e = payload["error"]) {
+            text = base::format("{}: {}", json_sv(e["code"]), json_sv(e["message"]));
         } else {
             text = "Result exceeds the text budget. Read structuredContent or request a smaller range.";
-            if (payload.is_object()) {
-                for (const auto &[key, field] : payload.as_object()) {
-                    if (field.is_array()) base::format_to(text, " {}={} items.", key.view(), field.size());
-                }
+            for (const auto &[key, field] : payload.members()) {
+                if (field.is_array()) base::format_to(text, " {}={} items.", key.view(), field.size());
             }
-            if (payload.contains("next_cursor")) {
-                base::format_to(text, " next_cursor={}", base::StrView(music::dump_json(json_at(payload, "next_cursor"))));
+            if (const Json *cursor = payload.find("next_cursor")) {
+                base::format_to(text, " next_cursor={}", base::StrView(music::dump_json(*cursor)));
             }
             for (auto key : {"document", "revision", "source_revision"}) {
-                if (payload.contains(key)) base::format_to(text, " {}={}", key, base::StrView(music::dump_json(json_at(payload, key))));
+                if (const Json *val = payload.find(key)) base::format_to(text, " {}={}", key, base::StrView(music::dump_json(*val)));
             }
         }
     }
-    Json content_item = make_object<Json>();
-    content_item["type"] = "text";
-    content_item["text"] = text;
+    base::JsonObject content_item = base::JsonObject::sorted();
+    content_item.set("type", "text");
+    content_item.set("text", base::move(text));
 
-    const Json *ok = payload.find("ok");
-    Json result = make_object<Json>();
-    result["content"] = json_array(base::move(content_item));
-    result["isError"] = ok && ok->is_bool() && !ok->as_bool();
-    result["structuredContent"] = base::move(payload);
-    return result;
+    const auto ok = payload["ok"].try_bool();
+    base::JsonObject result = base::JsonObject::sorted();
+    result.set("content", json_array(Json(base::move(content_item))));
+    result.set("isError", ok.has_value() && !*ok);
+    result.set("structuredContent", base::move(payload));
+    return Json(base::move(result));
 }
 
 inline usize export_report_bound(const Json &payload) {
     // Budget the full payload as text so the bound remains monotonic when a
     // smaller visible subset falls below the text cutoff.
     auto result = make_tool_result(payload);
-    result["content"][0]["text"] = music::dump_json(payload);
+    if (auto *content = result.find("content")) {
+        if (auto *arr = content->try_array(); arr && !arr->empty()) {
+            json_set((*arr)[0], "text", music::dump_json(payload));
+        }
+    }
     add_modern_result_fields(result);
     // Reserve the request-line budget for a string RPC id and room for the
     // JSON-RPC frame and publication wrapper fallback.

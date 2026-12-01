@@ -13,6 +13,7 @@
 #include <base/expected.h>
 #include <base/fmt.h>
 #include <base/json.h>
+#include <base/json_reflect.h>
 #include <base/optional.h>
 #include <base/span.h>
 #include <base/str_view.h>
@@ -37,10 +38,54 @@
 #include "tool_result.h"
 #include "utf8_text.h"
 
+namespace music::api::output_wire {
+
+struct PageSizeWire {
+    double width = 0;
+    double height = 0;
+};
+
+struct ArtifactWire {
+    base::String mime{};
+    base::String path{};
+    u64 size = 0;
+};
+
+} // namespace music::api::output_wire
+
+namespace base {
+
+template <>
+struct JsonMeta<engrave::PositionElement> {
+    static constexpr auto order = JsonFieldOrder::Sorted;
+};
+
+template <>
+struct JsonMeta<engrave::PositionEvent> {
+    static constexpr auto order = JsonFieldOrder::Sorted;
+};
+
+template <>
+struct JsonMeta<music::api::output_wire::PageSizeWire> {
+    static constexpr auto order = JsonFieldOrder::Sorted;
+};
+
+template <>
+struct JsonMeta<music::api::output_wire::ArtifactWire> {
+    static constexpr auto order = JsonFieldOrder::Sorted;
+};
+
+} // namespace base
+
 namespace music::api {
 
 namespace {
+using detail::ExportFormatWire;
+using detail::ExportOptionsWire;
 using detail::invalid_error;
+using detail::ScoreExportWire;
+using output_wire::ArtifactWire;
+using output_wire::PageSizeWire;
 
 constexpr usize k_diagnostic_limit = 16384;
 
@@ -74,13 +119,6 @@ HostError with_destination(HostError error, base::StrView requested) {
     return error;
 }
 
-template <class T>
-void assign_if(const Json &j, const char *key, T &out) {
-    const Json *found = j.find(key);
-    if (!found) return;
-    out = json_as<T>(*found);
-}
-
 // Keep only one position object at a time in the JSON encoder. The engine's
 // payload and this byte vector coexist and share the reserved output byte limit.
 Result<base::Vec<u8>> position_json(const engrave::Positions &positions, const engrave::CaptureOptions &capture) {
@@ -108,20 +146,7 @@ Result<base::Vec<u8>> position_json(const engrave::Positions &positions, const e
         }
         first = false;
         writer.clear();
-        writer.begin_object();
-        writer.key("id");
-        writer.write_int(e.id);
-        writer.key("page");
-        writer.write_int(e.page);
-        writer.key("sx");
-        writer.write_f64(e.sx);
-        writer.key("sy");
-        writer.write_f64(e.sy);
-        writer.key("x");
-        writer.write_f64(e.x);
-        writer.key("y");
-        writer.write_f64(e.y);
-        writer.end_object();
+        base::to_json(writer, e);
         if (auto ok = append(writer.view()); !ok) return base::Unexpected(base::move(ok.error()));
     }
     if (auto ok = append("],\"events\":["); !ok) return base::Unexpected(base::move(ok.error()));
@@ -132,49 +157,83 @@ Result<base::Vec<u8>> position_json(const engrave::Positions &positions, const e
         }
         first = false;
         writer.clear();
-        writer.begin_object();
-        writer.key("elid");
-        writer.write_int(e.elid);
-        writer.key("position");
-        writer.write_int(e.position);
-        writer.end_object();
+        base::to_json(writer, e);
         if (auto ok = append(writer.view()); !ok) return base::Unexpected(base::move(ok.error()));
     }
     writer.clear();
-    writer.begin_object();
-    writer.key("height");
-    writer.write_f64(positions.page_height);
-    writer.key("width");
-    writer.write_f64(positions.page_width);
-    writer.end_object();
+    base::to_json(writer, PageSizeWire{positions.page_width, positions.page_height});
     if (auto ok = append("],\"page_size\":"); !ok) return base::Unexpected(base::move(ok.error()));
     if (auto ok = append(writer.view()); !ok) return base::Unexpected(base::move(ok.error()));
     if (auto ok = append("}"); !ok) return base::Unexpected(base::move(ok.error()));
     return result;
 }
 
-base::Optional<engrave::Format> score_format(base::StrView s) {
-    if (s == "mscz") return engrave::Format::MSCZ;
-    if (s == "mscx") return engrave::Format::MSCX;
-    if (s == "musicxml") return engrave::Format::MUSIC_XML;
-    if (s == "mxl") return engrave::Format::MXL;
-    if (s == "midi") return engrave::Format::MIDI;
-    return base::nullopt;
+base::StrView export_format_name(ExportFormatWire fmt) noexcept {
+    for (const auto &[name, val] : base::JsonEnum<ExportFormatWire>::table) {
+        if (val == fmt) return name;
+    }
+    assert(false);
+    base::unreachable();
 }
 
-base::Optional<engrave::RenderFormat> render_format(base::StrView s) {
-    if (s == "pdf") return engrave::RenderFormat::PDF;
-    if (s == "png") return engrave::RenderFormat::PNG;
-    if (s == "svg") return engrave::RenderFormat::SVG;
-    return base::nullopt;
+base::Optional<engrave::Format> score_format(ExportFormatWire fmt) noexcept {
+    switch (fmt) {
+        case ExportFormatWire::Mscz: return engrave::Format::MSCZ;
+        case ExportFormatWire::Mscx: return engrave::Format::MSCX;
+        case ExportFormatWire::MusicXml: return engrave::Format::MUSIC_XML;
+        case ExportFormatWire::Mxl: return engrave::Format::MXL;
+        case ExportFormatWire::Midi: return engrave::Format::MIDI;
+        default: return base::nullopt;
+    }
 }
 
-base::Optional<engrave::AudioFormat> audio_format(base::StrView s) {
-    if (s == "wav") return engrave::AudioFormat::WAV;
-    if (s == "flac") return engrave::AudioFormat::FLAC;
-    if (s == "opus") return engrave::AudioFormat::OPUS;
-    if (s == "mp3") return engrave::AudioFormat::MP3;
-    return base::nullopt;
+base::Optional<engrave::RenderFormat> render_format(ExportFormatWire fmt) noexcept {
+    switch (fmt) {
+        case ExportFormatWire::Pdf: return engrave::RenderFormat::PDF;
+        case ExportFormatWire::Png: return engrave::RenderFormat::PNG;
+        case ExportFormatWire::Svg: return engrave::RenderFormat::SVG;
+        default: return base::nullopt;
+    }
+}
+
+base::Optional<engrave::AudioFormat> audio_format(ExportFormatWire fmt) noexcept {
+    switch (fmt) {
+        case ExportFormatWire::Wav: return engrave::AudioFormat::WAV;
+        case ExportFormatWire::Flac: return engrave::AudioFormat::FLAC;
+        case ExportFormatWire::Opus: return engrave::AudioFormat::OPUS;
+        case ExportFormatWire::Mp3: return engrave::AudioFormat::MP3;
+        default: return base::nullopt;
+    }
+}
+
+Result<void> check_export_options_for_format(const ExportOptionsWire &opts, ExportFormatWire fmt) {
+    const bool is_midi = fmt == ExportFormatWire::Midi;
+    const bool is_native = fmt == ExportFormatWire::Mscx || fmt == ExportFormatWire::Mscz;
+    const bool is_png = fmt == ExportFormatWire::Png;
+    const bool is_render = render_format(fmt).has_value();
+    const bool is_audio = audio_format(fmt).has_value();
+    const auto unsupported = [&](base::StrView key) -> Result<void> {
+        return base::Unexpected(
+            invalid_error(base::format("options.{}: unsupported for {}; expected a format-specific option", key, export_format_name(fmt))));
+    };
+    if (!opts.midi_expand_repeats.is_absent() && !is_midi) return unsupported("midi_expand_repeats");
+    if (!opts.midi_rpns.is_absent() && !is_midi) return unsupported("midi_rpns");
+    if (!opts.native_version.is_absent() && !is_native) return unsupported("native_version");
+    if (!opts.dpi.is_absent() && !is_png) return unsupported("dpi");
+    if (!opts.transparent.is_absent() && !is_png) return unsupported("transparent");
+    if (!opts.first_page.is_absent() && !is_render) return unsupported("first_page");
+    if (!opts.last_page.is_absent() && !is_render) return unsupported("last_page");
+    if (!opts.background.is_absent() && !is_render) return unsupported("background");
+    if (!opts.bitrate_kbps.is_absent() && !is_audio) return unsupported("bitrate_kbps");
+    if (!opts.bit_depth.is_absent() && !is_audio) return unsupported("bit_depth");
+    if (!opts.use_repeats.is_absent() && !is_audio) return unsupported("use_repeats");
+    if (!opts.master_volume_db.is_absent() && !is_audio) return unsupported("master_volume_db");
+    if (!opts.master_balance.is_absent() && !is_audio) return unsupported("master_balance");
+    if (!opts.tracks.is_absent() && !is_audio) return unsupported("tracks");
+    if (!opts.reverb.is_absent() && !is_audio) return unsupported("reverb");
+    if (!opts.reverb_send.is_absent() && !is_audio) return unsupported("reverb_send");
+    if (!opts.sample_rate.is_absent() && !is_audio) return unsupported("sample_rate");
+    return {};
 }
 
 Result<engrave::SoundFontSelection> resolve_soundfont(const engrave::SoundFontSelection &selection, const RuntimeOptions &runtime) {
@@ -251,117 +310,108 @@ Result<engrave::AudioOptions> effective_mix(engrave::Document &document, const E
 
 Result<ExportRequest> decode_export(const Json &j) {
     auto destination_error = [&](HostError error) -> Result<ExportRequest> {
-        if (j.contains("path") && json_at(j, "path").is_string()) {
-            error.message = destination_message(json_sv(json_at(j, "path")), error.message);
+        if (const auto p = j["path"].try_str()) {
+            error.message = destination_message(*p, error.message);
         }
         return base::Unexpected(base::move(error));
     };
-    if (auto ok = detail::validate_tool("score_export", j); !ok) return destination_error(base::move(ok.error()));
+    auto parsed = base::from_json_dom<ScoreExportWire>(j);
+    if (!parsed) return destination_error(detail::decode_error(parsed.error()));
+    auto &wire = *parsed;
+
     ExportRequest result;
-    result.document = json_string(json_at(j, "document"));
-    if (j.contains("expected_revision")) {
-        auto revision = decode_revision(json_at(j, "expected_revision"));
-        if (!revision) return base::Unexpected(base::move(revision.error()));
-        result.expected_revision = *revision;
-    }
-    const auto format = json_sv(json_at(j, "format"));
-    result.destination.directory = format == "png" || format == "svg";
-    auto dest_path = detail::path(json_at(j, "path"));
-    if (!dest_path) return destination_error(base::move(dest_path.error()));
-    result.destination.path = base::move(*dest_path);
-    result.destination.requested_path = json_string(json_at(j, "path"));
+    result.document = base::move(wire.document);
+    if (wire.expected_revision.has_value()) result.expected_revision = wire.expected_revision.value().value;
+
+    const auto fmt = wire.format;
+    result.destination.directory = fmt == ExportFormatWire::Png || fmt == ExportFormatWire::Svg;
+    if (!engrave::fs::is_valid_utf8(wire.path)) return destination_error(invalid_error("path is not valid UTF-8"));
+    result.destination.path = wire.path;
+    result.destination.requested_path = base::move(wire.path);
     if (result.destination.path.empty()) return destination_error(invalid_error("destination path is empty"));
-    const auto options = json_value<Json>(j, "options", make_object<Json>());
-    const auto render_fmt = render_format(format);
-    const auto audio_fmt = audio_format(format);
-    for (const auto &[key, value] : options.as_object()) {
-        base::ignore = value;
-        bool valid = false;
-        if (key == "midi_expand_repeats" || key == "midi_rpns") {
-            valid = format == "midi";
-        } else if (key == "native_version") {
-            valid = format == "mscx" || format == "mscz";
-        } else if (key == "dpi" || key == "transparent") {
-            valid = format == "png";
-        } else if (key == "first_page" || key == "last_page" || key == "background") {
-            valid = render_fmt.has_value();
-        } else {
-            valid = audio_fmt.has_value();
-        }
-        if (!valid) {
-            return destination_error(
-                invalid_error(base::format("options.{}: unsupported for {}; expected a format-specific option", key, format)));
-        }
+
+    const ExportOptionsWire *opts = wire.options.try_value();
+    if (opts) {
+        if (auto ok = check_export_options_for_format(*opts, fmt); !ok) return destination_error(base::move(ok.error()));
     }
+
     engrave::ScoreSel selection{};
-    if (j.contains("excerpt")) {
-        auto sel = detail::score(j);
-        if (!sel) return destination_error(base::move(sel.error()));
-        selection = *sel;
-    }
-    if (auto score_fmt = score_format(format)) {
+    if (wire.excerpt.has_value()) selection.excerpt = wire.excerpt.value();
+
+    if (const auto score_fmt = score_format(fmt)) {
         result.kind = ExportKind::SCORE;
         auto &o = result.score_options;
         o.score = selection;
         o.format = *score_fmt;
-        assign_if(options, "midi_expand_repeats", o.midi_expand_repeats);
-        assign_if(options, "midi_rpns", o.midi_rpns);
-        assign_if(options, "native_version", o.native_version);
-    } else if (render_fmt) {
+        if (opts) {
+            if (opts->midi_expand_repeats.has_value()) o.midi_expand_repeats = opts->midi_expand_repeats.value();
+            if (opts->midi_rpns.has_value()) o.midi_rpns = opts->midi_rpns.value();
+            if (opts->native_version.has_value()) o.native_version = opts->native_version.value();
+        }
+    } else if (const auto render_fmt = render_format(fmt)) {
         result.kind = ExportKind::RENDER;
         auto &o = result.render_options;
         o.score = selection;
         o.format = *render_fmt;
-        assign_if(options, "first_page", o.first_page);
-        assign_if(options, "last_page", o.last_page);
-        assign_if(options, "dpi", o.dpi);
+        if (opts) {
+            if (opts->first_page.has_value()) o.first_page = opts->first_page.value();
+            if (opts->last_page.has_value()) o.last_page = opts->last_page.value();
+            if (opts->dpi.has_value()) o.dpi = opts->dpi.value();
+        }
         if (o.format == engrave::RenderFormat::PNG) {
-            o.background = !json_value<bool>(options, "transparent", false);
+            const bool transparent = opts && opts->transparent.has_value() ? opts->transparent.value() : false;
+            o.background = !transparent;
             o.transparent = false;
         }
-        assign_if(options, "background", o.background);
-        assign_if(options, "transparent", o.transparent);
+        if (opts) {
+            if (opts->background.has_value()) o.background = opts->background.value();
+            if (opts->transparent.has_value()) o.transparent = opts->transparent.value();
+        }
         if (o.last_page != -1 && o.last_page < o.first_page) return destination_error(invalid_error("last_page precedes first_page"));
-    } else if (audio_fmt) {
+    } else if (const auto audio_fmt = audio_format(fmt)) {
         result.kind = ExportKind::AUDIO;
         auto &o = result.audio_options;
         o.score = selection;
         o.format = *audio_fmt;
-        assign_if(options, "bitrate_kbps", o.bitrate_kbps);
-        assign_if(options, "bit_depth", o.bit_depth);
-        assign_if(options, "use_repeats", o.use_repeats);
-        assign_if(options, "reverb", o.reverb);
-        assign_if(options, "reverb_send", o.reverb_send);
-        assign_if(options, "sample_rate", o.sample_rate);
-        if (options.contains("master_volume_db")) o.master_volume_db = json_as<f64>(json_at(options, "master_volume_db"));
-        if (options.contains("master_balance")) o.master_balance = json_as<f64>(json_at(options, "master_balance"));
-        if (options.contains("tracks")) {
-            for (const auto &t : json_at(options, "tracks").as_array()) {
-                engrave::AudioTrackOptions track;
-                track.track = json_as<i32>(json_at(t, "track"));
-                if (t.contains("volume_db")) track.volume_db = json_as<f64>(json_at(t, "volume_db"));
-                if (t.contains("balance")) track.balance = json_as<f64>(json_at(t, "balance"));
-                if (t.contains("mute")) track.mute = json_as<bool>(json_at(t, "mute"));
-                if (t.contains("solo")) track.solo = json_as<bool>(json_at(t, "solo"));
-                if (t.contains("preset")) track.preset = json_string(json_at(t, "preset"));
-                if (t.contains("soundfont") && !json_at(t, "soundfont").is_null()) {
-                    const auto &sf = json_at(t, "soundfont");
-                    track.soundfont =
-                        sf.is_string() ? engrave::SoundFontSelection(json_string(sf)) : engrave::SoundFontSelection(json_as<i32>(sf));
+        if (opts) {
+            if (opts->bitrate_kbps.has_value()) o.bitrate_kbps = opts->bitrate_kbps.value();
+            if (opts->bit_depth.has_value()) o.bit_depth = opts->bit_depth.value();
+            if (opts->use_repeats.has_value()) o.use_repeats = opts->use_repeats.value();
+            if (opts->reverb.has_value()) o.reverb = opts->reverb.value();
+            if (opts->reverb_send.has_value()) o.reverb_send = opts->reverb_send.value();
+            if (opts->sample_rate.has_value()) o.sample_rate = opts->sample_rate.value();
+            if (opts->master_volume_db.has_value()) o.master_volume_db = opts->master_volume_db.value();
+            if (opts->master_balance.has_value()) o.master_balance = opts->master_balance.value();
+            if (opts->tracks.has_value()) {
+                for (const auto &t : opts->tracks.value()) {
+                    engrave::AudioTrackOptions track;
+                    track.track = t.track;
+                    if (t.volume_db.has_value()) track.volume_db = t.volume_db.value();
+                    if (t.balance.has_value()) track.balance = t.balance.value();
+                    if (t.mute.has_value()) track.mute = t.mute.value();
+                    if (t.solo.has_value()) track.solo = t.solo.value();
+                    if (t.preset.has_value()) track.preset = t.preset.value();
+                    if (t.soundfont.has_value()) {
+                        if (const auto *idx = std::get_if<i32>(&t.soundfont.value())) {
+                            track.soundfont = engrave::SoundFontSelection{*idx};
+                        } else {
+                            track.soundfont = engrave::SoundFontSelection{std::get<base::String>(t.soundfont.value())};
+                        }
+                    }
+                    o.tracks.push_back(base::move(track));
                 }
-                o.tracks.push_back(base::move(track));
             }
         }
     } else {
         result.kind = ExportKind::POSITIONS;
         result.position_score = selection;
-        result.position_kind = format == "measure_positions" ? engrave::PositionKind::MEASURE : engrave::PositionKind::SEGMENT;
+        result.position_kind = fmt == ExportFormatWire::MeasurePositions ? engrave::PositionKind::MEASURE : engrave::PositionKind::SEGMENT;
     }
     return result;
 }
 
 Json encode(const Artifact &artifact) {
-    return json_obj({{"mime", artifact.mime}, {"path", detail::path_text(artifact.path)}, {"size", artifact.size}});
+    return base::to_json_dom(ArtifactWire{artifact.mime, detail::path_text(artifact.path), artifact.size});
 }
 
 namespace {
