@@ -763,8 +763,8 @@ private:
                 result = make_tool_result(payload, true);
             } catch (...) {
                 Json paths = make_array<Json>();
-                if (payload.contains("artifacts")) {
-                    for (const auto &a : json_at(payload, "artifacts").as_array()) json_push(paths, json_at(a, "path"));
+                if (const Json *artifacts = payload.find("artifacts"); artifacts && artifacts->is_array()) {
+                    for (const auto &a : artifacts->as_array()) json_push(paths, json_at(a, "path"));
                 } else {
                     paths = json_value<Json>(json_at(payload, "error"), "published_artifacts", make_array<Json>());
                 }

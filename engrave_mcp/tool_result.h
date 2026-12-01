@@ -45,8 +45,10 @@ inline Json make_tool_result(Json payload, bool publication = false) {
             text = base::format("{}: {}", json_sv(json_at(e, "code")), json_sv(json_at(e, "message")));
         } else {
             text = "Result exceeds the text budget. Read structuredContent or request a smaller range.";
-            for (const auto &[key, field] : payload.as_object()) {
-                if (field.is_array()) base::format_to(text, " {}={} items.", key.view(), field.size());
+            if (payload.is_object()) {
+                for (const auto &[key, field] : payload.as_object()) {
+                    if (field.is_array()) base::format_to(text, " {}={} items.", key.view(), field.size());
+                }
             }
             if (payload.contains("next_cursor")) {
                 base::format_to(text, " next_cursor={}", base::StrView(music::dump_json(json_at(payload, "next_cursor"))));

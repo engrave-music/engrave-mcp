@@ -145,6 +145,7 @@ template <class T, class J = Json>
 
 template <class J>
 inline void json_merge(J &target, const J &source) {
+    if (!target.is_object() || !source.is_object()) return;
     for (const auto &[key, value] : source.as_object()) target[key.view()] = value;
 }
 
