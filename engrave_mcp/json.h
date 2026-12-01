@@ -40,7 +40,7 @@ template <class J = Json>
     if (entries.size() == 0) return object;
     auto &map = object.as_object();
     map.reserve(entries.size());
-    for (const auto &[key, value] : entries) map.entries.emplace_back(base::String(key), value);
+    for (const auto &[key, value] : entries) map.push_back(base::String(key), value);
     map.sort_keys();
     return object;
 }

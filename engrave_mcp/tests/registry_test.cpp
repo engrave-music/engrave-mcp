@@ -702,6 +702,11 @@ TEST(Vocabulary, HashContainersTransparentStringLookup) {
 
 TEST(Vocabulary, SortedJsonObject) {
     static_assert(sizeof(music::Json) == 32);
+    static_assert(sizeof(base::JsonArray) == 24);
+    static_assert(sizeof(base::JsonObject) == 24);
+    static_assert(base::TriviallyRelocatable<music::Json>);
+    static_assert(base::TriviallyRelocatable<base::JsonArray>);
+    static_assert(base::TriviallyRelocatable<base::JsonObject>);
     static_assert(base::is_nothrow_move_constructible_v<music::Json>);
     static_assert(base::is_nothrow_move_assignable_v<music::Json>);
     static_assert(base::is_nothrow_move_constructible_v<base::JsonObject>);
@@ -710,6 +715,7 @@ TEST(Vocabulary, SortedJsonObject) {
     music::Json empty = music::make_object<music::Json>();
     EXPECT_TRUE(empty.empty());
     EXPECT_EQ(empty.size(), 0u);
+    EXPECT_TRUE(empty.as_object().is_sorted());
     EXPECT_EQ(empty.as_object().begin(), empty.as_object().end());
     EXPECT_EQ(empty.as_object().find(std::string_view("missing")), empty.as_object().end());
     EXPECT_EQ(music::dump_json(empty), "{}");
@@ -718,7 +724,12 @@ TEST(Vocabulary, SortedJsonObject) {
     obj["zeta"] = 3;
     obj["alpha"] = 1;
     obj["mu"] = 2;
+    EXPECT_TRUE(obj.as_object().is_sorted());
     EXPECT_EQ(music::dump_json(obj), R"({"alpha":1,"mu":2,"zeta":3})");
+
+    const music::Json dedup = music::json_obj({{"z", 1}, {"a", 2}, {"a", 3}});
+    EXPECT_TRUE(dedup.as_object().is_sorted());
+    EXPECT_EQ(music::dump_json(dedup), R"({"a":3,"z":1})");
 
     const std::string_view sv = "mu";
     EXPECT_TRUE(obj.contains(sv));
@@ -734,6 +745,7 @@ TEST(Vocabulary, SortedJsonObject) {
 
     const auto parsed = music::parse_json(R"({"b":2,"a":1,"nested":{"y":true,"x":null}})");
     ASSERT_TRUE(parsed.has_value());
+    EXPECT_TRUE(parsed->as_object().is_sorted());
     EXPECT_EQ(music::dump_json(*parsed), R"({"a":1,"b":2,"nested":{"x":null,"y":true}})");
 
     // Nested sub-object self-assignment must survive destroying the outer map.

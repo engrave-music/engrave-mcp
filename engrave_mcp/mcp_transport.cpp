@@ -1462,11 +1462,12 @@ private:
 
     void handle_cancelled(const Json &req) noexcept {
         try {
-            if (!req.contains("params") || !req["params"].is_object()) {
+            const Json *params = req.find("params");
+            if (!params || !params->is_object()) {
                 return;
             }
-            const Json &params = req["params"];
-            if (!params.contains("requestId") || !is_valid_id(params["requestId"])) {
+            const Json *request_id_ptr = params->find("requestId");
+            if (!request_id_ptr || !is_valid_id(*request_id_ptr)) {
                 return;
             }
 
@@ -1475,7 +1476,7 @@ private:
             // has a payload it disables incoming cancellation, so a late
             // cancellation can neither discard the payload nor replace it
             // with an error.
-            const Json &request_id = params["requestId"];
+            const Json &request_id = *request_id_ptr;
             CallStatePtr target;
             for (const auto &call : inflight_) {
                 if (call->id == request_id) {

@@ -4,7 +4,7 @@
 namespace music { inline namespace host_json {
 
 base::Optional<Json> parse_json(base::StrView text) {
-    auto parsed = base::parse_json(text, {}, /*sorted_objects=*/true);
+    auto parsed = base::parse_json(text, {.sort_keys = true});
     if (!parsed) return base::nullopt;
     return base::Optional<Json>(base::move(*parsed));
 }
