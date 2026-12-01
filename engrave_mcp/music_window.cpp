@@ -507,7 +507,11 @@ Json music_result(const engrave::MusicWindow &w, bool ids) {
                 events_arr.emplace_back(base::move(j));
             }
             summary.append(base::String(open_tuplets.size(), ')'));
-            voices_arr.push_back(json_obj({{"staff", v.staff + 1}, {"voice", v.voice + 1}, {"events", Json(base::move(events_arr))}}));
+            base::JsonObject voice_obj = base::JsonObject::sorted();
+            voice_obj.set("events", Json(base::move(events_arr)));
+            voice_obj.set("staff", v.staff + 1);
+            voice_obj.set("voice", v.voice + 1);
+            voices_arr.emplace_back(base::move(voice_obj));
         }
         bar.set("voices", Json(base::move(voices_arr)));
         if (!m.voices.empty()) summary.append(repeat_end);
@@ -560,15 +564,17 @@ Json music_result(const engrave::MusicWindow &w, bool ids) {
         voltas_arr.emplace_back(base::move(j));
     }
     if (summary.text.ends_with('\n')) summary.text.pop_back();
-    return json_obj({{"ok", true},
-                     {"revision", base::format("{}", w.revision)},
-                     {"score", w.score.excerpt ? "excerpt" : "master"},
-                     {"excerpt", w.score.excerpt ? Json(to_string(*w.score.excerpt)) : Json(nullptr)},
-                     {"staves", Json(base::move(staves_arr))},
-                     {"measures", Json(base::move(measures_arr))},
-                     {"tuplets", Json(base::move(tuplets_arr))},
-                     {"spanners", Json(base::move(spanners_arr))},
-                     {"voltas", Json(base::move(voltas_arr))},
-                     {"summary", base::move(summary.text)}});
+    base::JsonObject out = base::JsonObject::sorted();
+    out.set("excerpt", w.score.excerpt ? Json(to_string(*w.score.excerpt)) : Json(nullptr));
+    out.set("measures", Json(base::move(measures_arr)));
+    out.set("ok", true);
+    out.set("revision", base::format("{}", w.revision));
+    out.set("score", w.score.excerpt ? "excerpt" : "master");
+    out.set("spanners", Json(base::move(spanners_arr)));
+    out.set("staves", Json(base::move(staves_arr)));
+    out.set("summary", base::move(summary.text));
+    out.set("tuplets", Json(base::move(tuplets_arr)));
+    out.set("voltas", Json(base::move(voltas_arr)));
+    return Json(base::move(out));
 }
 } // namespace music::api

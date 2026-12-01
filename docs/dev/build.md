@@ -28,9 +28,11 @@ Linux (validated on Ubuntu 24.04.5 x86_64):
 - Git and Pixi (`bazel` / `bazelisk` via Pixi).
 - WSL is not supported.
 
-JSON: both host and engine use **`<base/json.h>`** (`base::Json`, `base::JsonReader`,
-and `base::JsonWriter` from `@base` in `MODULE.bazel`) for pull parsing,
-streaming serialization, UTF-8 repair, and the 32-byte JSON DOM.
+JSON: both host and engine use **`<base/json.h>`** and **`<base/json_reflect.h>`**
+(`base::Json`, `base::JsonRef`, `base::JsonReader`, `base::JsonWriter`, and
+Clang 23 struct reflection via `<base/reflect.h>` from `@base` in `MODULE.bazel`)
+for typed struct serde, pull parsing, streaming serialization, UTF-8 repair, and
+the 32-byte JSON DOM.
 
 ## Initial Checkout and Setup
 

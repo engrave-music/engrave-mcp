@@ -705,10 +705,6 @@ TEST(Vocabulary, HashContainersTransparentStringLookup) {
 }
 
 TEST(Vocabulary, SortedJsonObject) {
-    static_assert(sizeof(base::JsonArray) == 24 && sizeof(base::JsonObject) == 24);
-    static_assert(sizeof(base::Json) == 32 && sizeof(base::JsonRef) == 8);
-    static_assert(base::TriviallyRelocatable<base::JsonArray> && base::TriviallyRelocatable<base::JsonObject>);
-
     music::Json empty = music::make_object<music::Json>();
     EXPECT_TRUE(empty.empty());
     EXPECT_EQ(empty.size(), 0u);

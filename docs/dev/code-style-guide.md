@@ -66,7 +66,7 @@ Never introduce `virtual` functions, abstract base classes, or vtable hierarchie
   - `muse::BTreeMap`, `muse::BTreeSet`, `muse::BTreeMultiMap`, `muse::BTreeMultiSet` (`"global/btree.h"` in `vendor/engrave`, backed by `gtl::btree_*`) for large or dynamically mutated ordered containers (`BTreeMap` provides aliasing-safe `insert_or_assign`).
   - `muse::FlatMap` (`"global/flatmap.h"`, backed uniformly by `base::Vec`) and `muse::FlatSet` (`"global/flatset.h"`, backed by `amc::FlatSet`) for small or monotonically built ordered data in `vendor/engrave`.
   - `muse::SlabPool` (`"global/slab_pool.h"` in `vendor/engrave`, backed by `base::Vec<base::Box<Chunk>>`) for pointer-stable homogeneous typed pools indexed by compact `uint32_t` slots with re-entrant `detach`/`finish_destroy` teardown and ASan slot poisoning.
-- **JSON via `<base/json.h>`**: Prefer streaming `base::JsonReader` / `base::JsonWriter` for fixed wire/archive schemas and typed models (such as MNX, automation, and articulation profiles), and `base::Json` for dynamic payloads. Public `<engrave/...>` headers must not expose any JSON library.
+- **JSON via `<base/json.h>` and `<base/json_reflect.h>`**: Prefer reflected structs (`base::from_json` / `base::to_json`, `JsonMeta`, `JsonEnum`, `JsonCodec`, `JsonNullable`) for typed wire and schema models (such as MNX and MCP tool payloads), total `base::JsonRef` (`try_*`, `try_int<T>`, `*_or`, `elements()`, `members()`) for dynamic or lenient DOM access, and streaming `base::JsonReader` / `base::JsonWriter` for selective partial reads or budget-checked streaming output. Public `<engrave/...>` headers must not expose any JSON or reflection header.
 - **No Boost**: Do not introduce Boost dependencies.
 
 ## Headers

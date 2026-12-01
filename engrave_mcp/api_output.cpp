@@ -178,38 +178,38 @@ base::StrView export_format_name(ExportFormatWire fmt) noexcept {
 
 base::Optional<engrave::Format> score_format(ExportFormatWire fmt) noexcept {
     switch (fmt) {
-        case ExportFormatWire::Mscz: return engrave::Format::MSCZ;
-        case ExportFormatWire::Mscx: return engrave::Format::MSCX;
-        case ExportFormatWire::MusicXml: return engrave::Format::MUSIC_XML;
-        case ExportFormatWire::Mxl: return engrave::Format::MXL;
-        case ExportFormatWire::Midi: return engrave::Format::MIDI;
+        case ExportFormatWire::MSCZ: return engrave::Format::MSCZ;
+        case ExportFormatWire::MSCX: return engrave::Format::MSCX;
+        case ExportFormatWire::MUSIC_XML: return engrave::Format::MUSIC_XML;
+        case ExportFormatWire::MXL: return engrave::Format::MXL;
+        case ExportFormatWire::MIDI: return engrave::Format::MIDI;
         default: return base::nullopt;
     }
 }
 
 base::Optional<engrave::RenderFormat> render_format(ExportFormatWire fmt) noexcept {
     switch (fmt) {
-        case ExportFormatWire::Pdf: return engrave::RenderFormat::PDF;
-        case ExportFormatWire::Png: return engrave::RenderFormat::PNG;
-        case ExportFormatWire::Svg: return engrave::RenderFormat::SVG;
+        case ExportFormatWire::PDF: return engrave::RenderFormat::PDF;
+        case ExportFormatWire::PNG: return engrave::RenderFormat::PNG;
+        case ExportFormatWire::SVG: return engrave::RenderFormat::SVG;
         default: return base::nullopt;
     }
 }
 
 base::Optional<engrave::AudioFormat> audio_format(ExportFormatWire fmt) noexcept {
     switch (fmt) {
-        case ExportFormatWire::Wav: return engrave::AudioFormat::WAV;
-        case ExportFormatWire::Flac: return engrave::AudioFormat::FLAC;
-        case ExportFormatWire::Opus: return engrave::AudioFormat::OPUS;
-        case ExportFormatWire::Mp3: return engrave::AudioFormat::MP3;
+        case ExportFormatWire::WAV: return engrave::AudioFormat::WAV;
+        case ExportFormatWire::FLAC: return engrave::AudioFormat::FLAC;
+        case ExportFormatWire::OPUS: return engrave::AudioFormat::OPUS;
+        case ExportFormatWire::MP3: return engrave::AudioFormat::MP3;
         default: return base::nullopt;
     }
 }
 
 Result<void> check_export_options_for_format(const ExportOptionsWire &opts, ExportFormatWire fmt) {
-    const bool is_midi = fmt == ExportFormatWire::Midi;
-    const bool is_native = fmt == ExportFormatWire::Mscx || fmt == ExportFormatWire::Mscz;
-    const bool is_png = fmt == ExportFormatWire::Png;
+    const bool is_midi = fmt == ExportFormatWire::MIDI;
+    const bool is_native = fmt == ExportFormatWire::MSCX || fmt == ExportFormatWire::MSCZ;
+    const bool is_png = fmt == ExportFormatWire::PNG;
     const bool is_render = render_format(fmt).has_value();
     const bool is_audio = audio_format(fmt).has_value();
     const auto unsupported = [&](base::StrView key) -> Result<void> {
@@ -324,7 +324,7 @@ Result<ExportRequest> decode_export(const Json &j) {
     if (wire.expected_revision.has_value()) result.expected_revision = wire.expected_revision.value().value;
 
     const auto fmt = wire.format;
-    result.destination.directory = fmt == ExportFormatWire::Png || fmt == ExportFormatWire::Svg;
+    result.destination.directory = fmt == ExportFormatWire::PNG || fmt == ExportFormatWire::SVG;
     if (!engrave::fs::is_valid_utf8(wire.path)) return destination_error(invalid_error("path is not valid UTF-8"));
     result.destination.path = wire.path;
     result.destination.requested_path = base::move(wire.path);
@@ -405,7 +405,7 @@ Result<ExportRequest> decode_export(const Json &j) {
     } else {
         result.kind = ExportKind::POSITIONS;
         result.position_score = selection;
-        result.position_kind = fmt == ExportFormatWire::MeasurePositions ? engrave::PositionKind::MEASURE : engrave::PositionKind::SEGMENT;
+        result.position_kind = fmt == ExportFormatWire::MEASURE_POSITIONS ? engrave::PositionKind::MEASURE : engrave::PositionKind::SEGMENT;
     }
     return result;
 }

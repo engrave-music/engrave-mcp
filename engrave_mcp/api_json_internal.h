@@ -148,26 +148,26 @@ struct ExportOptionsWire {
 };
 
 enum class ExportFormatWire : u8 {
-    Mscz,
-    Mscx,
-    MusicXml,
-    Mxl,
-    Midi,
-    Pdf,
-    Png,
-    Svg,
-    Wav,
-    Flac,
-    Opus,
-    Mp3,
-    MeasurePositions,
-    SegmentPositions,
+    MSCZ,
+    MSCX,
+    MUSIC_XML,
+    MXL,
+    MIDI,
+    PDF,
+    PNG,
+    SVG,
+    WAV,
+    FLAC,
+    OPUS,
+    MP3,
+    MEASURE_POSITIONS,
+    SEGMENT_POSITIONS,
 };
 
 struct ScoreExportWire {
     base::String document{};
     base::JsonNullable<WireRevision> expected_revision{};
-    ExportFormatWire format = ExportFormatWire::Mscz;
+    ExportFormatWire format = ExportFormatWire::MSCZ;
     base::String path{};
     base::JsonNullable<engrave::ElementId> excerpt{};
     base::JsonNullable<ExportOptionsWire> options{};
@@ -442,20 +442,20 @@ template <>
 struct JsonEnum<music::api::detail::ExportFormatWire> {
     using F = music::api::detail::ExportFormatWire;
     static constexpr Array<Pair<StrView, F>, 14> table{{
-        {"mscz", F::Mscz},
-        {"mscx", F::Mscx},
-        {"musicxml", F::MusicXml},
-        {"mxl", F::Mxl},
-        {"midi", F::Midi},
-        {"pdf", F::Pdf},
-        {"png", F::Png},
-        {"svg", F::Svg},
-        {"wav", F::Wav},
-        {"flac", F::Flac},
-        {"opus", F::Opus},
-        {"mp3", F::Mp3},
-        {"measure_positions", F::MeasurePositions},
-        {"segment_positions", F::SegmentPositions},
+        {"mscz", F::MSCZ},
+        {"mscx", F::MSCX},
+        {"musicxml", F::MUSIC_XML},
+        {"mxl", F::MXL},
+        {"midi", F::MIDI},
+        {"pdf", F::PDF},
+        {"png", F::PNG},
+        {"svg", F::SVG},
+        {"wav", F::WAV},
+        {"flac", F::FLAC},
+        {"opus", F::OPUS},
+        {"mp3", F::MP3},
+        {"measure_positions", F::MEASURE_POSITIONS},
+        {"segment_positions", F::SEGMENT_POSITIONS},
     }};
 };
 
