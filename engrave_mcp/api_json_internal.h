@@ -58,7 +58,7 @@ inline HostError decode_error(const base::JsonDecodeError &err, base::StrView pr
     }
     auto message = base::format("{}: {}", full_path, decode_error_detail(err));
     // Unknown field names may contain NUL. Preserve the original diagnostic prefix.
-    if (const usize nul = message.find('\0'); nul != base::String::npos) message.resize(nul);
+    if (const auto nul = message.find('\0')) message.resize(*nul);
     return invalid_error(base::move(message));
 }
 
@@ -139,7 +139,7 @@ inline Result<void> validate_xml_text(base::StrView value) {
             return base::Unexpected(invalid_error("text contains a character forbidden by XML 1.0"));
         }
     }
-    if (value.find("\xef\xbf\xbe") != base::StrView::npos || value.find("\xef\xbf\xbf") != base::StrView::npos) {
+    if (value.contains("\xef\xbf\xbe") || value.contains("\xef\xbf\xbf")) {
         return base::Unexpected(invalid_error("text contains a character forbidden by XML 1.0"));
     }
     return {};
@@ -159,9 +159,6 @@ base::StrView grace_kind_name(engrave::GraceKind kind);
 base::Optional<engrave::GraceKind> grace_kind(base::StrView name);
 Result<engrave::Value> value(const Json &j, engrave::ValueKind kind, base::StrView path);
 base::String path_text(base::StrView value);
-
-inline constexpr auto non_null_field = base::json_check(
-    [](const auto &v) -> base::StrView { return v.is_null() ? base::StrView("wrong type; expected a non-null value") : base::StrView{}; });
 
 inline constexpr auto filename_check = base::json_check([](const base::String &s) -> base::StrView {
     if (utf8_exceeds_length(s.view(), 4096)) return "text too long; expected at most 4096 Unicode characters";
@@ -210,32 +207,32 @@ inline constexpr auto bit_depth_check = base::json_check([](i32 v) -> base::StrV
 
 struct AudioTrackWire {
     i32 track = 0;
-    base::JsonNullable<f64> volume_db{};
-    base::JsonNullable<f64> balance{};
-    base::JsonNullable<bool> mute{};
-    base::JsonNullable<bool> solo{};
+    base::Optional<f64> volume_db{};
+    base::Optional<f64> balance{};
+    base::Optional<bool> mute{};
+    base::Optional<bool> solo{};
     base::JsonNullable<SoundFontSelector> soundfont{};
-    base::JsonNullable<base::String> preset{};
+    base::Optional<base::String> preset{};
 };
 
 struct ExportOptionsWire {
-    base::JsonNullable<bool> midi_expand_repeats{};
-    base::JsonNullable<bool> midi_rpns{};
-    base::JsonNullable<base::String> native_version{};
-    base::JsonNullable<i32> first_page{};
-    base::JsonNullable<i32> last_page{};
-    base::JsonNullable<i32> dpi{};
-    base::JsonNullable<bool> background{};
-    base::JsonNullable<bool> transparent{};
-    base::JsonNullable<i32> bitrate_kbps{};
-    base::JsonNullable<i32> bit_depth{};
-    base::JsonNullable<bool> use_repeats{};
-    base::JsonNullable<f64> master_volume_db{};
-    base::JsonNullable<f64> master_balance{};
-    base::JsonNullable<base::Vec<AudioTrackWire>> tracks{};
-    base::JsonNullable<bool> reverb{};
-    base::JsonNullable<f64> reverb_send{};
-    base::JsonNullable<i32> sample_rate{};
+    base::Optional<bool> midi_expand_repeats{};
+    base::Optional<bool> midi_rpns{};
+    base::Optional<base::String> native_version{};
+    base::Optional<i32> first_page{};
+    base::Optional<i32> last_page{};
+    base::Optional<i32> dpi{};
+    base::Optional<bool> background{};
+    base::Optional<bool> transparent{};
+    base::Optional<i32> bitrate_kbps{};
+    base::Optional<i32> bit_depth{};
+    base::Optional<bool> use_repeats{};
+    base::Optional<f64> master_volume_db{};
+    base::Optional<f64> master_balance{};
+    base::Optional<base::Vec<AudioTrackWire>> tracks{};
+    base::Optional<bool> reverb{};
+    base::Optional<f64> reverb_send{};
+    base::Optional<i32> sample_rate{};
 };
 
 enum class ExportFormatWire : u8 {
@@ -257,28 +254,28 @@ enum class ExportFormatWire : u8 {
 
 struct ScoreExportWire {
     base::String document{};
-    base::JsonNullable<WireRevision> expected_revision{};
+    base::Optional<WireRevision> expected_revision{};
     ExportFormatWire format = ExportFormatWire::MSCZ;
     base::String path{};
-    base::JsonNullable<engrave::ElementId> excerpt{};
-    base::JsonNullable<ExportOptionsWire> options{};
+    base::Optional<engrave::ElementId> excerpt{};
+    base::Optional<ExportOptionsWire> options{};
 };
 
 struct QueryFilterWire {
-    base::JsonNullable<engrave::ElementId> excerpt{};
+    base::Optional<engrave::ElementId> excerpt{};
     base::Vec<WireText<4096>> types{};
-    base::JsonNullable<i32> first_measure{};
-    base::JsonNullable<i32> measure_count{};
-    base::JsonNullable<engrave::ElementId> from_measure{};
-    base::JsonNullable<engrave::ElementId> to_measure{};
+    base::Optional<i32> first_measure{};
+    base::Optional<i32> measure_count{};
+    base::Optional<engrave::ElementId> from_measure{};
+    base::Optional<engrave::ElementId> to_measure{};
     base::Vec<WireInt<1, k_max_i32>> staves{};
     base::Vec<WireInt<1, 4>> voices{};
-    base::JsonNullable<engrave::Fraction> from_tick{};
-    base::JsonNullable<engrave::Fraction> to_tick{};
+    base::Optional<engrave::Fraction> from_tick{};
+    base::Optional<engrave::Fraction> to_tick{};
     base::Vec<WireText<4096>> props{};
     bool layout_boxes = false;
-    base::JsonNullable<usize> limit{};
-    base::JsonNullable<usize> cursor{};
+    base::Optional<usize> limit{};
+    base::Optional<usize> cursor{};
 };
 
 struct SegmentAddressWire {
@@ -290,12 +287,12 @@ struct SegmentAddressWire {
 };
 
 struct PageAddressWire {
-    base::JsonNullable<engrave::ElementId> excerpt{};
+    base::Optional<engrave::ElementId> excerpt{};
     i32 index = 0;
 };
 
 struct SystemAddressWire {
-    base::JsonNullable<engrave::ElementId> excerpt{};
+    base::Optional<engrave::ElementId> excerpt{};
     i32 page = 0;
     i32 index = 0;
 };
@@ -314,9 +311,9 @@ engrave::Ref query_target_from_wire(QueryTargetWire &&wire);
 
 struct RelativePositionWire {
     i32 measure = 0;
-    base::JsonNullable<engrave::Fraction> offset{};
-    base::JsonNullable<i32> staff{};
-    base::JsonNullable<i32> voice{};
+    base::Optional<engrave::Fraction> offset{};
+    base::Optional<i32> staff{};
+    base::Optional<i32> voice{};
 };
 
 struct OpRefWire {
@@ -326,7 +323,7 @@ struct OpRefWire {
 
 struct MidiNoteWire {
     i32 pitch = 0;
-    base::JsonNullable<i32> tpc{};
+    base::Optional<i32> tpc{};
 };
 
 struct NamedPropWire {
@@ -380,18 +377,18 @@ struct JsonCodec<engrave::Fraction> {
             return true;
         }
         const auto slash = s->find('/');
-        if (slash == StrView::npos) {
+        if (!slash) {
             err.code = JsonErrorCode::ConstraintViolated;
             err.detail.assign("invalid fraction; expected 0 or numerator/positive-denominator");
             return false;
         }
-        auto n = music::api::detail::signed_decimal(s->substr(0, slash));
+        auto n = music::api::detail::signed_decimal(s->substr(0, *slash));
         if (!n) {
             err.code = JsonErrorCode::ConstraintViolated;
             err.detail.assign("invalid fraction; expected 0 or numerator/positive-denominator");
             return false;
         }
-        auto d = music::api::detail::signed_decimal(s->substr(slash + 1));
+        auto d = music::api::detail::signed_decimal(s->substr(*slash + 1));
         if (!d || *d <= 0) {
             err.code = JsonErrorCode::ConstraintViolated;
             err.detail.assign("invalid fraction; expected 0 or numerator/positive-denominator");
@@ -706,58 +703,42 @@ struct JsonMeta<music::api::detail::SoundFontSelector> {
 template <>
 struct JsonMeta<music::api::detail::AudioTrackWire> {
     using T = music::api::detail::AudioTrackWire;
+    static constexpr auto null_policy = JsonNullPolicy::Reject;
     static constexpr auto fields =
         json_fields(json_field(&T::track, json_range(0, music::api::detail::k_max_i32)),
-                    json_field(&T::volume_db, music::api::detail::non_null_field, json_range(-120.0, 24.0)),
-                    json_field(&T::balance, music::api::detail::non_null_field, json_range(-1.0, 1.0)),
-                    json_field(&T::mute, music::api::detail::non_null_field), json_field(&T::solo, music::api::detail::non_null_field),
-                    json_field(&T::soundfont, music::api::detail::soundfont_check),
-                    json_field(&T::preset, music::api::detail::non_null_field, json_max_chars(4096)));
+                    json_field(&T::volume_db, json_range(-120.0, 24.0)), json_field(&T::balance, json_range(-1.0, 1.0)),
+                    json_field(&T::soundfont, music::api::detail::soundfont_check), json_field(&T::preset, json_max_chars(4096)));
 };
 
 template <>
 struct JsonMeta<music::api::detail::ExportOptionsWire> {
     using T = music::api::detail::ExportOptionsWire;
+    static constexpr auto null_policy = JsonNullPolicy::Reject;
     static constexpr auto fields = json_fields(
-        json_field(&T::midi_expand_repeats, music::api::detail::non_null_field),
-        json_field(&T::midi_rpns, music::api::detail::non_null_field),
-        json_field(&T::native_version, music::api::detail::non_null_field, json_max_chars(4096)),
-        json_field(&T::first_page, music::api::detail::non_null_field, json_range(0, music::api::detail::k_max_i32)),
-        json_field(&T::last_page, music::api::detail::non_null_field, json_range(-1, music::api::detail::k_max_i32)),
-        json_field(&T::dpi, music::api::detail::non_null_field, json_range(36, 1200)),
-        json_field(&T::background, music::api::detail::non_null_field), json_field(&T::transparent, music::api::detail::non_null_field),
-        json_field(&T::bitrate_kbps, music::api::detail::non_null_field, json_range(0, 512)),
-        json_field(&T::bit_depth, music::api::detail::non_null_field, json_range(0, 32), music::api::detail::bit_depth_check),
-        json_field(&T::use_repeats, music::api::detail::non_null_field),
-        json_field(&T::master_volume_db, music::api::detail::non_null_field, json_range(-120.0, 24.0)),
-        json_field(&T::master_balance, music::api::detail::non_null_field, json_range(-1.0, 1.0)),
-        json_field(&T::tracks, music::api::detail::non_null_field), json_field(&T::reverb, music::api::detail::non_null_field),
-        json_field(&T::reverb_send, music::api::detail::non_null_field),
-        json_field(&T::sample_rate, music::api::detail::non_null_field, json_range(1, 384000)));
+        json_field(&T::native_version, json_max_chars(4096)), json_field(&T::first_page, json_range(0, music::api::detail::k_max_i32)),
+        json_field(&T::last_page, json_range(-1, music::api::detail::k_max_i32)), json_field(&T::dpi, json_range(36, 1200)),
+        json_field(&T::bitrate_kbps, json_range(0, 512)), json_field(&T::bit_depth, json_range(0, 32), music::api::detail::bit_depth_check),
+        json_field(&T::master_volume_db, json_range(-120.0, 24.0)), json_field(&T::master_balance, json_range(-1.0, 1.0)),
+        json_field(&T::sample_rate, json_range(1, 384000)));
 };
 
 template <>
 struct JsonMeta<music::api::detail::ScoreExportWire> {
     using T = music::api::detail::ScoreExportWire;
+    static constexpr auto null_policy = JsonNullPolicy::Reject;
     static constexpr auto fields =
-        json_fields(json_field(&T::document, json_max_chars(128)), json_field(&T::expected_revision, music::api::detail::non_null_field),
-                    json_field(&T::path, music::api::detail::filename_check), json_field(&T::excerpt, music::api::detail::non_null_field),
-                    json_field(&T::options, music::api::detail::non_null_field));
+        json_fields(json_field(&T::document, json_max_chars(128)), json_field(&T::path, music::api::detail::filename_check));
 };
 
 template <>
 struct JsonMeta<music::api::detail::QueryFilterWire> {
     using T = music::api::detail::QueryFilterWire;
-    static constexpr auto fields = json_fields(
-        json_field(&T::excerpt, music::api::detail::non_null_field), json_field(&T::types, json_default),
-        json_field(&T::first_measure, music::api::detail::non_null_field, json_range(1, music::api::detail::k_max_i32)),
-        json_field(&T::measure_count, music::api::detail::non_null_field, json_range(1, 128)),
-        json_field(&T::from_measure, music::api::detail::non_null_field), json_field(&T::to_measure, music::api::detail::non_null_field),
-        json_field(&T::staves, json_default), json_field(&T::voices, json_default),
-        json_field(&T::from_tick, music::api::detail::non_null_field), json_field(&T::to_tick, music::api::detail::non_null_field),
-        json_field(&T::props, json_default), json_field(&T::layout_boxes, json_default),
-        json_field(&T::limit, music::api::detail::non_null_field, json_range(usize{1}, usize{4096})),
-        json_field(&T::cursor, music::api::detail::non_null_field, json_range(usize{0}, usize{4096})));
+    static constexpr auto null_policy = JsonNullPolicy::Reject;
+    static constexpr auto fields =
+        json_fields(json_field(&T::types, json_default), json_field(&T::first_measure, json_range(1, music::api::detail::k_max_i32)),
+                    json_field(&T::measure_count, json_range(1, 128)), json_field(&T::staves, json_default),
+                    json_field(&T::voices, json_default), json_field(&T::props, json_default), json_field(&T::layout_boxes, json_default),
+                    json_field(&T::limit, json_range(usize{1}, usize{4096})), json_field(&T::cursor, json_range(usize{0}, usize{4096})));
 
     static bool validate(const T &v, JsonDecodeError &err) {
         if ((v.first_measure.has_value() || v.measure_count.has_value()) && (v.from_measure.has_value() || v.to_measure.has_value())) {
@@ -781,17 +762,17 @@ struct JsonMeta<music::api::detail::SegmentAddressWire> {
 template <>
 struct JsonMeta<music::api::detail::PageAddressWire> {
     using T = music::api::detail::PageAddressWire;
+    static constexpr auto null_policy = JsonNullPolicy::Reject;
     static constexpr Pair<StrView, StrView> const_tag{"kind", "page"};
-    static constexpr auto fields = json_fields(json_field(&T::excerpt, music::api::detail::non_null_field),
-                                               json_field(&T::index, json_range(0, music::api::detail::k_max_i32)));
+    static constexpr auto fields = json_fields(json_field(&T::index, json_range(0, music::api::detail::k_max_i32)));
 };
 
 template <>
 struct JsonMeta<music::api::detail::SystemAddressWire> {
     using T = music::api::detail::SystemAddressWire;
+    static constexpr auto null_policy = JsonNullPolicy::Reject;
     static constexpr Pair<StrView, StrView> const_tag{"kind", "system"};
-    static constexpr auto fields = json_fields(json_field(&T::excerpt, music::api::detail::non_null_field),
-                                               json_field(&T::page, json_range(0, music::api::detail::k_max_i32)),
+    static constexpr auto fields = json_fields(json_field(&T::page, json_range(0, music::api::detail::k_max_i32)),
                                                json_field(&T::index, json_range(0, music::api::detail::k_max_i32)));
 };
 
@@ -815,10 +796,10 @@ struct JsonMeta<music::api::detail::QueryTargetWire> {
 template <>
 struct JsonMeta<music::api::detail::RelativePositionWire> {
     using T = music::api::detail::RelativePositionWire;
-    static constexpr auto fields = json_fields(
-        json_field(&T::measure, json_range(1, music::api::detail::k_max_i32)), json_field(&T::offset, music::api::detail::non_null_field),
-        json_field(&T::staff, music::api::detail::non_null_field, json_range(1, music::api::detail::k_max_i32)),
-        json_field(&T::voice, music::api::detail::non_null_field, json_range(1, 4)));
+    static constexpr auto null_policy = JsonNullPolicy::Reject;
+    static constexpr auto fields =
+        json_fields(json_field(&T::measure, json_range(1, music::api::detail::k_max_i32)),
+                    json_field(&T::staff, json_range(1, music::api::detail::k_max_i32)), json_field(&T::voice, json_range(1, 4)));
 };
 
 template <>
@@ -830,8 +811,8 @@ struct JsonMeta<music::api::detail::OpRefWire> {
 template <>
 struct JsonMeta<music::api::detail::MidiNoteWire> {
     using T = music::api::detail::MidiNoteWire;
-    static constexpr auto fields =
-        json_fields(json_field(&T::pitch, json_range(0, 127)), json_field(&T::tpc, music::api::detail::non_null_field, json_range(-8, 40)));
+    static constexpr auto null_policy = JsonNullPolicy::Reject;
+    static constexpr auto fields = json_fields(json_field(&T::pitch, json_range(0, 127)), json_field(&T::tpc, json_range(-8, 40)));
 };
 
 template <>

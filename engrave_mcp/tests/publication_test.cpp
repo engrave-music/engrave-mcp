@@ -36,7 +36,7 @@ extern "C" int __wrap_fsync(int fd) { // NOLINT(readability-identifier-naming)
 
 TEST(Publication, FsyncOrderingAndErrorVisibility) {
     ASSERT_FALSE(g_root.empty()) << "pass scratch directory as positional argument";
-    ASSERT_TRUE(engrave::fs::create_directories(g_root));
+    ASSERT_TRUE(engrave::fs::create_directories(g_root).is_ok());
     const auto staged = engrave::fs::join(g_root, "staged"), dest = engrave::fs::join(g_root, "destination");
     for (int failure : {0, 1, 2}) {
         ASSERT_TRUE(engrave::fs::write_file_string(staged, "new"));

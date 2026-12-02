@@ -15,28 +15,17 @@ Enforced by [.clang-tidy](../../.clang-tidy) (root `.clang-tidy` also enforces `
 
 ## Basic Types
 
-Prefer concise fixed-width and pointer-sized aliases from `<base/traits.h>` (re-exported into `namespace music` via `"types.h"`):
+Prefer concise fixed-width and pointer-sized aliases from `<base/types.h>` (pulled into `namespace music` via `using namespace base::types;` in `"types.h"`):
 
 ```cpp
-using base::i8;
-using base::i16;
-using base::i32;
-using base::i64;
-using base::u8;
-using base::u16;
-using base::u32;
-using base::u64;
-using base::isize;
-using base::usize;
-using base::f32;
-using base::f64;
+using namespace base::types; // i8..i64, u8..u64, isize, usize, iptr, uptr, f32, f64
 ```
 
 Use `engrave-music/base` (`@base`, `<base/...>`) across headers and implementations to avoid pulling heavy `libc++` headers (`<cstdint>`, `<array>`, `<string_view>`, `<utility>`, `<type_traits>`, `<concepts>`, `<functional>`, `<algorithm>`, `<span>`, `<optional>`, `<expected>`, `<vector>`, `<string>`, `<memory>`, `<charconv>`, `<format>`, `<thread>`, `<mutex>`, `<condition_variable>`, `<chrono>`):
 
-- Views & sum types: `base::StrView`, `base::Span`, `base::Array`, `base::Optional`, `base::Expected`, `base::FnRef`, `base::Pair`, `base::Defer`.
-- Owned containers & pointers: `base::Vec<T>` (1.5× growth, `realloc`/`memmove` fast paths via `base::TriviallyRelocatable<T>`), `base::SmallVec<T, N>` (non-self-referential inline storage), `base::String` (24-byte non-self-referential SSO), `base::Box<T>`, backed by the centralized link-time allocator seam (`<base/alloc.h>`).
-- Formatting, numeric conversion & concurrency: `base::format` / `base::format_to` / `base::StrBuf` (`consteval`-checked `<base/fmt.h>`), `base::from_chars` / `base::from_chars_prefix` / `base::to_chars` / `base::append_chars` (`<base/charconv.h>`), `base::Mutex`, `base::LockGuard`, `base::UniqueLock`, `base::CondVar`, `base::OnceFlag`/`base::call_once`, auto-joining `base::Thread` with built-in `base::StopToken`, and `base::Duration`/`base::SteadyClock`/`base::SystemClock`.
+- Views & sum types: `npos`-free `base::StrView` (search methods return `base::Optional<usize>`, plus `contains`/`starts_with`/`ends_with`), `base::Span`, `base::Array`, `base::Optional` (including reference specialization `base::Optional<T &>` and niche-optimized `base::Optional<base::Box<T>>` / `base::Optional<base::FnRef<Sig>>`; `Optional<bool>` requires `.has_value()` rather than boolean conversion), `base::Expected` (including `base::Expected<T &, E>`; non-void `Expected` is not default-constructible, and `Expected<bool, E>` requires `.is_ok()`/`.is_err()`), non-null `base::FnRef`, `base::Pair`, `base::Defer`.
+- Owned containers & pointers: `base::Vec<T>` (1.5× growth, `realloc`/`memmove` fast paths via `base::TriviallyRelocatable<T>`, `Vec::filled(count, val)` for fill construction), `base::SmallVec<T, N>` (non-self-referential inline storage, `SmallVec::filled(count, val)`), `npos`-free `base::String` (24-byte non-self-referential SSO; `String::repeated(ch, count)` / `append_repeated` / `assign_repeated`), and non-null deep-`const` `base::Box<T>` (use 8-byte niche `base::Optional<base::Box<T>>` for nullable ownership, and `base::move(box).into_raw()` to detach raw pointers), all backed by the centralized link-time allocator seam (`<base/alloc.h>`).
+- Formatting, numeric conversion & concurrency: `base::format` / `base::format_to` / `base::StrBuf` (`consteval` format-spec-vs-type checked `<base/fmt.h>`), `base::from_chars` / `base::from_chars_prefix` / `base::to_chars` / `base::append_chars` (`<base/charconv.h>`), data-owning `base::Mutex<T>` (and lock-only `base::Mutex<void>`) with `base::MutexGuard<T>`, predicate-required `base::CondVar`, `base::OnceFlag`/`base::call_once`, auto-joining `base::Thread` (with built-in `base::StopSource`/`base::StopToken` and explicit `base::Thread::spawn_detached`), and `base::Duration`/`base::TimePoint`/`base::SteadyClock` alongside wall-clock `base::SystemTime`/`base::SystemClock`.
 - Public `<engrave/...>` headers use `@base` (`base::String`, `base::StrView`, `base::Vec`, `base::Span`, `base::u8`, `base::Optional`, `base::Expected`, `base::Box`, `<engrave/fn.h>`, `<engrave/fs.h>`) with no JSON, third-party container, or engine-internal leaks.
 
 ## Structs and Data Layout
@@ -56,7 +45,7 @@ Never introduce `virtual` functions, abstract base classes, or vtable hierarchie
 - **Closed sum types via `std::variant`**: Use `std::variant` only for genuine sum-type payloads where the set of alternatives is small and closed and callers mainly add new operations (such as wire DTOs, command/AST nodes, or small cold metadata unions). Avoid `std::vector<std::variant<...>>` for hot-path or large domain stores, and avoid pulling wide variants into widely included headers because every consumer inherits all alternative definitions.
 - **Single-signature callables**:
   - **Non-storing inline callbacks**: When a callback does not cross a compilation boundary and is not stored, prefer a template parameter (`template <class Fn>`).
-  - **Non-owning synchronous callbacks**: Use `music::FnRef<Sig>` (`"types.h"` in the host) or `muse::FnRef<Sig>` (`"global/fn.h"` in the engine) — a 16-byte trivially copyable view with zero heap allocation and no `<dyn/dyn.h>` include.
+  - **Non-owning synchronous callbacks**: Use non-null `music::FnRef<Sig>` (`"types.h"` in the host) or `muse::FnRef<Sig>` (`"global/fn.h"` in the engine) for required callbacks, and 16-byte niche-optimized `base::Optional<FnRef<Sig>>` for optional callbacks — trivially copyable views with zero heap allocation and no `<dyn/dyn.h>` include.
   - **Owning stored callbacks**: Use `base::UniqueFn<Sig>` (`<base/unique_fn.h>`, also aliased as `music::UniqueFn<Sig>` in `"unique_fn.h"` and `muse::UniqueFn<Sig>` in `"global/unique_fn.h"`) instead of `std::function` — self-contained with 32-byte SBO and no `<dyn/dyn.h>` include. Public `<engrave/...>` headers rely only on `@base` (including `<engrave/fn.h>`), `<engrave/fs.h>` (with Windows UTF-16 helpers isolated in `<engrave/fs_win32.h>`), and minimal standard vocabulary (`std::variant`, `std::tuple`, `std::error_code`) — never `std::function`, `<filesystem>`, JSON, or third-party container headers.
 
 ## Containers and JSON
@@ -66,7 +55,7 @@ Never introduce `virtual` functions, abstract base classes, or vtable hierarchie
   - `muse::BTreeMap`, `muse::BTreeSet`, `muse::BTreeMultiMap`, `muse::BTreeMultiSet` (`"global/btree.h"` in `vendor/engrave`, backed by `gtl::btree_*`) for large or dynamically mutated ordered containers (`BTreeMap` provides aliasing-safe `insert_or_assign`).
   - `muse::FlatMap` (`"global/flatmap.h"`, backed uniformly by `base::Vec`) and `muse::FlatSet` (`"global/flatset.h"`, backed by `amc::FlatSet`) for small or monotonically built ordered data in `vendor/engrave`.
   - `muse::SlabPool` (`"global/slab_pool.h"` in `vendor/engrave`, backed by `base::Vec<base::Box<Chunk>>`) for pointer-stable homogeneous typed pools indexed by compact `uint32_t` slots with re-entrant `detach`/`finish_destroy` teardown and ASan slot poisoning.
-- **JSON via `<base/json.h>` and `<base/json_reflect.h>`**: Prefer reflected structs (`base::from_json` / `base::to_json`, `JsonMeta`, `JsonEnum`, `JsonCodec`, `JsonNullable`) for typed wire and schema models (such as MNX and MCP tool payloads), total `base::JsonRef` (`try_*`, `try_int<T>`, `*_or`, `elements()`, `members()`) for dynamic or lenient DOM access, and streaming `base::JsonReader` / `base::JsonWriter` (including zero-copy `JsonReader::{read_string_view, next_object_key_view, next_object_key_view_with_offset}` to avoid string copies on unescaped tokens) for selective partial reads or budget-checked streaming output. Public `<engrave/...>` headers must not expose any JSON or reflection header.
+- **JSON via `<base/json.h>` and `<base/json_reflect.h>`**: Prefer reflected structs (`base::from_json` / `base::to_json`, `JsonMeta`, `JsonEnum`, `JsonCodec`) for typed wire and schema models (such as MNX and MCP tool payloads) — using `JsonNullPolicy::Reject` (or per-field `json_reject_null`) with plain `base::Optional<T>` when omitted keys are optional but JSON `null` is rejected, reserving `base::JsonNullable<T>` for tri-state or explicitly nullable fields inside a `JsonNullPolicy::Reject` struct (such as `AudioTrackWire::soundfont`). Use total `base::JsonRef` (`try_*`, `try_int<T>`, `*_or`, `elements()`, `members()`) for dynamic or lenient DOM access, and streaming `base::JsonReader` / `base::JsonWriter` (including zero-copy `JsonReader::{read_string_view, next_object_key_view, next_object_key_view_with_offset}` to avoid string copies on unescaped tokens) for selective partial reads or budget-checked streaming output. Public `<engrave/...>` headers must not expose any JSON or reflection header.
 - **No Boost**: Do not introduce Boost dependencies.
 
 ## Headers

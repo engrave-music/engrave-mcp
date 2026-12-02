@@ -42,7 +42,7 @@ void require(bool condition, base::StrView message) {
 
 template <class T>
 T require_fs(engrave::fs::Result<T> r, base::StrView context) {
-    if (!r) throw std::runtime_error(base::format("{}: {}", context, r.error().message).c_str());
+    if (!r.is_ok()) throw std::runtime_error(base::format("{}: {}", context, r.error().message).c_str());
     return base::move(*r);
 }
 
@@ -241,11 +241,10 @@ base::Optional<double> exported_page_width(HostApi &api, const Json &doc, base::
     require(bool(exported), exported ? base::StrView("") : base::StrView(exported.error().message));
     constexpr base::StrView open = "<pageWidth>";
     const auto start = xml.find(open);
-    if (start == base::String::npos) return base::nullopt;
-    const auto value_start = start + open.size();
+    if (!start) return base::nullopt;
+    const auto value_start = *start + open.size();
     const auto value_end = xml.find('<', value_start);
-    const auto number =
-        xml.view().substr(value_start, value_end == base::String::npos ? base::StrView::npos : value_end - value_start).trim();
+    const auto number = (value_end ? xml.view().substr(value_start, *value_end - value_start) : xml.view().substr(value_start)).trim();
     const auto parsed = base::from_chars<base::f64>(number);
     require(parsed.has_value(), "invalid <pageWidth> number");
     return *parsed;
@@ -267,7 +266,7 @@ Json short_score(HostApi &api, int bars) {
 
 TEST(HostApi, RuntimeOperationExamplesDecodeAndAddAnArticulation) {
     ASSERT_FALSE(g_args.empty());
-    const auto host = HostApi::create({.resources = g_args.front()});
+    auto host = HostApi::create({.resources = g_args.front()});
     ASSERT_TRUE(host) << host.error().message.c_str();
     auto &api = **host;
     const auto unknown = api.runtime_info(json_obj({{"scope", "type"}, {"type", "AbsentType"}}));
@@ -319,7 +318,7 @@ TEST(HostApi, RuntimeOperationExamplesDecodeAndAddAnArticulation) {
 
 TEST(HostApi, InstrumentFilterAndDrumMetadata) {
     ASSERT_FALSE(g_args.empty());
-    const auto host = HostApi::create({.resources = g_args.front()});
+    auto host = HostApi::create({.resources = g_args.front()});
     ASSERT_TRUE(host) << host.error().message.c_str();
     auto &api = **host;
     const auto lookup = [&](base::StrView query) {
@@ -345,7 +344,7 @@ TEST(HostApi, InstrumentFilterAndDrumMetadata) {
 
 TEST(HostApi, ScoreEditRollsBackMidBatchByDefaultAndWhenExplicit) {
     ASSERT_FALSE(g_args.empty());
-    const auto host = HostApi::create({.resources = g_args.front()});
+    auto host = HostApi::create({.resources = g_args.front()});
     ASSERT_TRUE(host) << host.error().message.c_str();
     auto &api = **host;
     const auto created = ok(api, "score_create", music::make_object());
@@ -373,7 +372,7 @@ TEST(HostApi, ScoreEditRollsBackMidBatchByDefaultAndWhenExplicit) {
 
 TEST(HostApi, PresetCancellationStopsSnapshotCaptureAndLeavesTheScoreEditable) {
     ASSERT_FALSE(g_args.empty());
-    const auto host = HostApi::create({.resources = g_args.front()});
+    auto host = HostApi::create({.resources = g_args.front()});
     ASSERT_TRUE(host) << host.error().message.c_str();
     auto &api = **host;
     const auto created = ok(api, "score_create", music::make_object());
@@ -418,7 +417,7 @@ TEST(HostApi, PresetCancellationStopsSnapshotCaptureAndLeavesTheScoreEditable) {
 
 TEST(HostApi, OnlyUncompressedScoreFilesMayExceedTheByteInputLimit) {
     ASSERT_FALSE(g_args.empty());
-    const auto host = HostApi::create({.resources = g_args.front()});
+    auto host = HostApi::create({.resources = g_args.front()});
     ASSERT_TRUE(host) << host.error().message.c_str();
     auto &api = **host;
     const auto limits = json_at(ok(api, "runtime_info", music::make_object()), "limits");
@@ -476,7 +475,7 @@ TEST(HostApi, OnlyUncompressedScoreFilesMayExceedTheByteInputLimit) {
 
 TEST(HostApi, ScoreEditResolvesOneBasedPositions) {
     ASSERT_FALSE(g_args.empty());
-    const auto host = HostApi::create({.resources = g_args.front()});
+    auto host = HostApi::create({.resources = g_args.front()});
     ASSERT_TRUE(host) << host.error().message.c_str();
     auto &api = **host;
     const auto created = ok(api, "score_create", json_obj({{"template_id", "Piano"}}));
@@ -647,7 +646,7 @@ TEST(EditCodec, OneBasedOrdinalsDecodeToZeroBasedSelectors) {
 
 TEST(HostApi, ScoreEditOrdinalsFollowStructuralStepsInTheBatch) {
     ASSERT_FALSE(g_args.empty());
-    const auto host = HostApi::create({.resources = g_args.front()});
+    auto host = HostApi::create({.resources = g_args.front()});
     ASSERT_TRUE(host) << host.error().message.c_str();
     auto &api = **host;
     const auto doc = short_score(api, 3);
@@ -683,7 +682,7 @@ TEST(HostApi, ScoreEditOrdinalsFollowStructuralStepsInTheBatch) {
 
 TEST(HostApi, ScoreEditOffsetsAndOrdinalsResolveAgainstTheLiveScore) {
     ASSERT_FALSE(g_args.empty());
-    const auto host = HostApi::create({.resources = g_args.front()});
+    auto host = HostApi::create({.resources = g_args.front()});
     ASSERT_TRUE(host) << host.error().message.c_str();
     auto &api = **host;
     const auto first_bar = [&](const Json &doc) {
@@ -730,7 +729,7 @@ TEST(HostApi, ScoreEditOffsetsAndOrdinalsResolveAgainstTheLiveScore) {
 
 TEST(HostApi, ScoreEditStaffOrdinalsFollowAddedPartsAndStaves) {
     ASSERT_FALSE(g_args.empty());
-    const auto host = HostApi::create({.resources = g_args.front()});
+    auto host = HostApi::create({.resources = g_args.front()});
     ASSERT_TRUE(host) << host.error().message.c_str();
     auto &api = **host;
     const auto created = ok(api, "score_create", music::make_object());
@@ -772,7 +771,7 @@ TEST(HostApi, ScoreEditStaffOrdinalsFollowAddedPartsAndStaves) {
 
 TEST(HostApi, ScoreEditExcerptScopesOrdinalsStylesAndOperands) {
     ASSERT_FALSE(g_args.empty());
-    const auto host = HostApi::create({.resources = g_args.front()});
+    auto host = HostApi::create({.resources = g_args.front()});
     ASSERT_TRUE(host) << host.error().message.c_str();
     auto &api = **host;
     const auto created = ok(api, "score_create", music::make_object());
@@ -797,7 +796,7 @@ TEST(HostApi, ScoreEditExcerptScopesOrdinalsStylesAndOperands) {
     const auto scoped = [&](std::initializer_list<Json> ops, base::Optional<bool> atomic = {}) {
         auto request = edit_ops(doc, ops);
         music::json_set(request, "excerpt", violin);
-        if (atomic) music::json_set(request, "atomic", *atomic);
+        if (atomic.has_value()) music::json_set(request, "atomic", *atomic);
         return request;
     };
     const auto style = [](base::Optional<Json> excerpt, double width) {
@@ -853,7 +852,7 @@ TEST(HostApi, ScoreEditExcerptScopesOrdinalsStylesAndOperands) {
 
 TEST(HostApi, ScoreEditBoundaryOperandsAndOneBasedDiagnostics) {
     ASSERT_FALSE(g_args.empty());
-    const auto host = HostApi::create({.resources = g_args.front()});
+    auto host = HostApi::create({.resources = g_args.front()});
     ASSERT_TRUE(host) << host.error().message.c_str();
     auto &api = **host;
     const auto doc = short_score(api, 2);
@@ -911,7 +910,7 @@ TEST(HostApi, ScoreEditBoundaryOperandsAndOneBasedDiagnostics) {
 
 TEST(HostApi, ScoreEditPositionalAnchorsReachTheirOnsets) {
     ASSERT_FALSE(g_args.empty());
-    const auto host = HostApi::create({.resources = g_args.front()});
+    auto host = HostApi::create({.resources = g_args.front()});
     ASSERT_TRUE(host) << host.error().message.c_str();
     auto &api = **host;
     const auto doc = short_score(api, 2);
@@ -968,7 +967,7 @@ TEST(HostApi, ScoreEditPositionalAnchorsReachTheirOnsets) {
 
 TEST(HostApi, ScoreEditSegmentAddressesMixWithCompactEndpoints) {
     ASSERT_FALSE(g_args.empty());
-    const auto host = HostApi::create({.resources = g_args.front()});
+    auto host = HostApi::create({.resources = g_args.front()});
     ASSERT_TRUE(host) << host.error().message.c_str();
     auto &api = **host;
     const auto doc = short_score(api, 2);
@@ -1021,7 +1020,7 @@ TEST(HostApi, ScoreEditSegmentAddressesMixWithCompactEndpoints) {
 
 TEST(HostApi, ScoreEditRefusesAReversedPositionalSlur) {
     ASSERT_FALSE(g_args.empty());
-    const auto host = HostApi::create({.resources = g_args.front()});
+    auto host = HostApi::create({.resources = g_args.front()});
     ASSERT_TRUE(host) << host.error().message.c_str();
     auto &api = **host;
     const auto reversed = json_obj({{"op", "add_spanner"}, {"type", "Slur"}, {"start", pos(1, "1/4")}, {"end", pos(1)}});
@@ -1048,7 +1047,7 @@ TEST(HostApi, ScoreEditRefusesAReversedPositionalSlur) {
 
 TEST(HostApi, EditOperandsRefuseLayoutAddressesThatQueriesAccept) {
     ASSERT_FALSE(g_args.empty());
-    const auto host = HostApi::create({.resources = g_args.front()});
+    auto host = HostApi::create({.resources = g_args.front()});
     ASSERT_TRUE(host) << host.error().message.c_str();
     auto &api = **host;
     const auto doc = short_score(api, 1);
@@ -1082,7 +1081,7 @@ TEST(HostApi, EditOperandsRefuseLayoutAddressesThatQueriesAccept) {
 
 TEST(HostApi, QueryReportsNullCoordinatesForElementsOffTheStaves) {
     ASSERT_FALSE(g_args.empty());
-    const auto host = HostApi::create({.resources = g_args.front()});
+    auto host = HostApi::create({.resources = g_args.front()});
     ASSERT_TRUE(host) << host.error().message.c_str();
     auto &api = **host;
     const auto doc = short_score(api, 1);
@@ -1110,7 +1109,7 @@ TEST(HostApi, QueryReportsNullCoordinatesForElementsOffTheStaves) {
 
 TEST(HostApi, NarrowReadSkipsLaterBarsAndClampsOnlyTheDefaultCount) {
     ASSERT_FALSE(g_args.empty());
-    const auto host = HostApi::create({.resources = g_args.front()});
+    auto host = HostApi::create({.resources = g_args.front()});
     ASSERT_TRUE(host) << host.error().message.c_str();
     auto &api = **host;
     const auto doc = short_score(api, 1);
@@ -1128,10 +1127,10 @@ TEST(HostApi, NarrowReadSkipsLaterBarsAndClampsOnlyTheDefaultCount) {
     const auto first = api.read_music(json_obj({{"document", doc}, {"count", 1}}));
     ASSERT_EQ(json_at(first, "ok"), true) << music::dump_json(json_at(first, "error"));
     ASSERT_EQ(json_at(first, "measures").size(), 1u);
-    EXPECT_EQ(music::json_sv(json_at(first, "summary")).find("\xe4\xb8\x80"), base::StrView::npos);
+    EXPECT_FALSE(music::json_sv(json_at(first, "summary")).contains("\xe4\xb8\x80"));
     const auto second = api.read_music(json_obj({{"document", doc}, {"measure", 2}, {"count", 1}}));
     ASSERT_EQ(json_at(second, "ok"), true) << music::dump_json(json_at(second, "error"));
-    EXPECT_NE(music::json_sv(json_at(second, "summary")).find(words), base::StrView::npos);
+    EXPECT_TRUE(music::json_sv(json_at(second, "summary")).contains(words));
 
     // Only an omitted count stops at the last bar.
     const auto last = api.read_music(json_obj({{"document", doc}, {"measure", 48}}));
@@ -1157,7 +1156,7 @@ TEST(EditCodec, PositionErrorsCountVoicesFromOne) {
 }
 
 TEST(HostApi, SoundFontSelectorBounds) {
-    const base::String selectors[] = {base::String(4096, 'x'), base::String(4097, 'x'), base::String("kit\0.sf3", 8)};
+    const base::String selectors[] = {base::String::repeated('x', 4096), base::String::repeated('x', 4097), base::String("kit\0.sf3", 8)};
     for (const auto &selector : selectors) {
         const auto request = music::api::decode_export(
             json_obj({{"document", "doc"},
@@ -1226,7 +1225,7 @@ TEST(Phrase, BadTokensIdentifyTheirLaneAndExpectedSyntax) {
         ASSERT_FALSE(decoded) << music::to_std_sv(content);
         const auto &message = decoded.error().message;
         EXPECT_TRUE(message.starts_with(base::format("lanes[0].content ({}): ", location))) << message.c_str();
-        EXPECT_NE(message.find(expected), base::String::npos) << message.c_str();
+        EXPECT_TRUE(message.contains(expected)) << message.c_str();
     };
     rejects("C4 q4", "item 1, token 'q4'", "expected a spelled pitch such as Eb4, drum d36, or rest r");
     rejects("C4:q D4:q [C4 q]", "item 2, token 'q'", "expected a spelled pitch such as Eb4, drum d36, or rest r");
@@ -1256,16 +1255,16 @@ TEST(Phrase, BadTokensIdentifyTheirLaneAndExpectedSyntax) {
     const base::StrView prefix = "lanes[0].content (item 0, token '";
     ASSERT_TRUE(message.starts_with(prefix)) << message.c_str();
     const auto end = message.find("'): ", prefix.size());
-    ASSERT_NE(end, base::String::npos) << message.c_str();
-    const auto snippet = message.view().substr(prefix.size(), end - prefix.size());
+    ASSERT_TRUE(end.has_value()) << message.c_str();
+    const auto snippet = message.view().substr(prefix.size(), *end - prefix.size());
     EXPECT_LE(snippet.size(), 32u);
-    EXPECT_NE(snippet.find("..."), base::StrView::npos);
+    EXPECT_TRUE(snippet.contains("..."));
     EXPECT_TRUE(music::valid_utf8(snippet));
 
-    EXPECT_TRUE(decode(base::String(65534, ' ') + "C4"));
-    const auto oversized = decode(base::String(65535, ' ') + "C4");
+    EXPECT_TRUE(decode(base::String::repeated(' ', 65534) + "C4"));
+    const auto oversized = decode(base::String::repeated(' ', 65535) + "C4");
     ASSERT_FALSE(oversized);
-    EXPECT_NE(oversized.error().message.find("65536 Unicode characters"), base::String::npos);
+    EXPECT_TRUE(oversized.error().message.contains("65536 Unicode characters"));
 }
 
 TEST(Phrase, AllGraceDefaultsAndDurationSuffixes) {
@@ -1399,22 +1398,20 @@ TEST(MusicWindow, NestedGroupsGapsAndNotation) {
     EXPECT_EQ(json_at(result, "excerpt"), to_string(excerpt));
     const auto summary = music::json_sv(json_at(result, "summary"));
     EXPECT_TRUE(summary.starts_with(base::format("Excerpt {}\nBar 1 len=1/1 |:", to_string(excerpt))));
-    EXPECT_NE(summary.find("time(s1)=4/4@0 key(s1)=-2@0 tempo=96bpm@1/4"), base::StrView::npos);
-    EXPECT_NE(summary.find("s1v1 @1/8 3:2(acciac(D5:1/8) E4~:1/8 after16(D5:1/16) 5:3([d36 d42]:1/8)) "
-                           "@1/2 repeat(2):1/4 :|x3"),
-              base::StrView::npos);
-    EXPECT_NE(
-        summary.find("\nSpanners: Slur 1@1/8(s1v1)-1@1/1(s1v1) \xc2\xb7 HairPin(crescendo) 1@1/8(s1v1)-1@1/1(s1v1) text=\"poco a poco\"\n"
-                     "Voltas: Volta 1@1/8(s1v1)-1@1/1(s1v1) endings=[1,2] closed \xc2\xb7 Volta 1@1/1(s1v1)-1@1/1(s1v1) endings=[3] open"),
-        base::StrView::npos);
+    EXPECT_TRUE(summary.contains("time(s1)=4/4@0 key(s1)=-2@0 tempo=96bpm@1/4"));
+    EXPECT_TRUE(summary.contains("s1v1 @1/8 3:2(acciac(D5:1/8) E4~:1/8 after16(D5:1/16) 5:3([d36 d42]:1/8)) "
+                                 "@1/2 repeat(2):1/4 :|x3"));
+    EXPECT_TRUE(summary.contains(
+        "\nSpanners: Slur 1@1/8(s1v1)-1@1/1(s1v1) \xc2\xb7 HairPin(crescendo) 1@1/8(s1v1)-1@1/1(s1v1) text=\"poco a poco\"\n"
+        "Voltas: Volta 1@1/8(s1v1)-1@1/1(s1v1) endings=[1,2] closed \xc2\xb7 Volta 1@1/1(s1v1)-1@1/1(s1v1) endings=[3] open"));
     const auto tagged = music::json_string(json_at(music::api::music_result(window, true), "summary"));
     for (auto id : {bar_id, first_group, inner_group, event_id, note_id, tie_id, spanner_id, volta_id, hairpin_id, coda_id}) {
-        EXPECT_NE(tagged.find(base::format("#{}", to_string(id))), base::String::npos);
+        EXPECT_TRUE(tagged.contains(base::format("#{}", to_string(id))));
     }
 
     window.measures[0].voices[0].events[0].elapsed_duration = {1, 24};
     const auto stretched = music::json_string(json_at(music::api::music_result(window, false), "summary"));
-    EXPECT_NE(stretched.find("after16(D5:1/16)(elapsed=1/24)"), base::String::npos);
+    EXPECT_TRUE(stretched.contains("after16(D5:1/16)(elapsed=1/24)"));
 
     auto &events = window.measures[0].voices[0].events;
     events.reserve(4000);
@@ -1458,7 +1455,7 @@ TEST(Phrase, HostTripleAccidentalsAndBarDiagnostics) {
     ASSERT_FALSE(json_as<bool>(json_at(inside_note, "ok")));
     const auto &rejection = json_at(inside_note, "error");
     EXPECT_TRUE(music::json_sv(json_at(rejection, "message")).starts_with("lane 0, item 0: "));
-    EXPECT_NE(music::json_sv(json_at(rejection, "message")).find("inside a sounding event"), base::StrView::npos);
+    EXPECT_TRUE(music::json_sv(json_at(rejection, "message")).contains("inside a sounding event"));
     EXPECT_FALSE(rejection.contains("op_index"));
 
     const auto next_entry = write("C###4", "1/4");
@@ -1512,13 +1509,13 @@ TEST(MusicWindow, HairpinSubtypesInToolReadback) {
     EXPECT_EQ(json_at(spanners[1], "type"), "HairPin");
     EXPECT_EQ(json_at(spanners[1], "subtype"), "diminuendo");
     const auto summary = music::json_sv(json_at(window, "summary"));
-    EXPECT_NE(summary.find("HairPin(crescendo)#" + music::json_string(json_at(spanners[0], "id"))), base::StrView::npos);
-    EXPECT_NE(summary.find("HairPin(diminuendo)#" + music::json_string(json_at(spanners[1], "id"))), base::StrView::npos);
+    EXPECT_TRUE(summary.contains("HairPin(crescendo)#" + music::json_string(json_at(spanners[0], "id"))));
+    EXPECT_TRUE(summary.contains("HairPin(diminuendo)#" + music::json_string(json_at(spanners[1], "id"))));
 }
 
 TEST(MusicWindow, ExpressiveReadbackAcrossMarkingFamilies) {
     ASSERT_FALSE(g_args.empty());
-    const auto host = HostApi::create({.resources = g_args.front()});
+    auto host = HostApi::create({.resources = g_args.front()});
     ASSERT_TRUE(host) << host.error().message.c_str();
     auto &api = **host;
     const auto doc = json_at(ok(api, "score_open", json_obj({{"data", b64(expressive_score)}, {"format", "mscx"}})), "document");
@@ -1720,18 +1717,19 @@ TEST(MusicWindow, ExpressiveReadbackAcrossMarkingFamilies) {
                              "Bar 2 len=1/1\n  marks: ",
                              "inst(s1) @0 dynamic \"quasi niente\"",
                              "s1v1 @0 tremolo(c16)-2@1/2(s1v1)"}) {
-        EXPECT_NE(text.find(part), base::StrView::npos) << part << "\n" << music::to_std_sv(text);
+        EXPECT_TRUE(text.contains(part)) << part << "\n" << music::to_std_sv(text);
     }
-    EXPECT_EQ(text.find("clef(G)"), base::StrView::npos) << music::to_std_sv(text);
-    EXPECT_EQ(text.find("#B_"), base::StrView::npos) << music::to_std_sv(text);
-    ASSERT_NE(text.find("Bar 3"), base::StrView::npos) << music::to_std_sv(text);
-    EXPECT_EQ(text.find("marks:", text.find("Bar 3")), base::StrView::npos) << music::to_std_sv(text);
+    EXPECT_FALSE(text.contains("clef(G)")) << music::to_std_sv(text);
+    EXPECT_FALSE(text.contains("#B_")) << music::to_std_sv(text);
+    const auto bar3 = text.find("Bar 3");
+    ASSERT_TRUE(bar3.has_value()) << music::to_std_sv(text);
+    EXPECT_FALSE(text.find("marks:", *bar3).has_value()) << music::to_std_sv(text);
 
     const auto ids = music::json_sv(json_at(tagged, "summary"));
     for (const auto *part : {"time(s1)=4/4@0#B_B", "key(s1)=-2@0#B_C", "tempo=\"Andante\" 120bpm@0#B_D", "inst(s1) @0 p#B_J",
                              "s1v1 @0 grace(before:1) artic(articStaccatoAbove)#B_M", "lyric[1] \"glo\" begin melisma=1/4#B_S",
                              "s1v1 @0 tremolo(c16)-2@1/2(s1v1)#B_e", "s1 @1/1 barline(double)#B_a"}) {
-        EXPECT_NE(ids.find(part), base::StrView::npos) << part << "\n" << music::to_std_sv(ids);
+        EXPECT_TRUE(ids.contains(part)) << part << "\n" << music::to_std_sv(ids);
     }
 
     const auto props = [](std::initializer_list<base::Pair<const char *, Json>> values) {
@@ -1798,16 +1796,15 @@ TEST(MusicWindow, ExpressiveReadbackAcrossMarkingFamilies) {
                              " \xe2\x86\x90Pedal 1@1/4(s1v1)-3@0(s1v1) begin_text=\"Ped.\" continue_text=\"hold\" end_text=\"release\" "
                              "begin_hook=hook_90 end_hook=hook_45",
                              " Glissando(wavy) 2@1/2(s1v1)-3@0(s1v1) text=\"glide\""}) {
-        EXPECT_NE(spans.find(part), base::StrView::npos) << part << "\n" << music::to_std_sv(spans);
+        EXPECT_TRUE(spans.contains(part)) << part << "\n" << music::to_std_sv(spans);
     }
     const auto tagged_spans = api.read_music(json_obj({{"document", doc}, {"measure", 2}, {"count", 2}, {"include_ids", true}}));
     const auto tagged_spanners = tagged_spans["spanners"].elements();
     const auto slur_id =
         base::find_if(tagged_spanners.begin(), tagged_spanners.end(), [](const Json &s) { return json_at(s, "type") == "Slur"; });
     ASSERT_NE(slur_id, tagged_spanners.end());
-    EXPECT_NE(
-        music::json_sv(json_at(tagged_spans, "summary")).find("\xe2\x86\x90Slur#" + music::json_string(json_at(*slur_id, "id")) + " 1@1/4"),
-        base::StrView::npos);
+    EXPECT_TRUE(music::json_sv(json_at(tagged_spans, "summary"))
+                    .contains("\xe2\x86\x90Slur#" + music::json_string(json_at(*slur_id, "id")) + " 1@1/4"));
 }
 
 TEST(MusicWindow, SummaryEscapesAuthoredTextAndKeepsItsCap) {
@@ -1857,7 +1854,7 @@ TEST(MusicWindow, SummaryEscapesAuthoredTextAndKeepsItsCap) {
     const auto plain = music::api::music_result(window, false);
     const auto text = music::json_sv(json_at(plain, "summary"));
     for (base::usize start = 0; start < text.size();) {
-        const auto end = base::min(text.find('\n', start), text.size());
+        const auto end = text.find('\n', start).value_or(text.size());
         const auto line = text.substr(start, end - start);
         EXPECT_TRUE(line.starts_with("Staff ") || line.starts_with("Bar ") || line.starts_with("  ") || line.starts_with("Spanners:"))
             << music::to_std_sv(line);
@@ -1867,7 +1864,7 @@ TEST(MusicWindow, SummaryEscapesAuthoredTextAndKeepsItsCap) {
          {R"(Staff 1 Pi\nano clef=G time=4/4 key=0)", R"(tempo="Allegro\r\t\"vivo\"" 90bpm@0)", R"(s1 @0 staff_text "x\nBar 99 len=4/4")",
           R"(s1v1 @1/4 grace(after:2) lyric[1] "say \"hi\" \\ bye")", R"(s1v2 @1/2 tremolo(c8)-?@1/2(s1v1))", R"(@1/2 harmony "C\u0001")",
           R"(TextLine 1@0(s1v1)-?@0(s1v1) begin_text="a\u2028Bar 98")"}) {
-        EXPECT_NE(text.find(part), base::StrView::npos) << part << "\n" << music::to_std_sv(text);
+        EXPECT_TRUE(text.contains(part)) << part << "\n" << music::to_std_sv(text);
     }
     const auto &marks = json_at(json_at(plain, "measures")[0], "markings");
     EXPECT_EQ(json_at(marks[0], "text"), "x\nBar 99 len=4/4");
@@ -1889,9 +1886,8 @@ TEST(MusicWindow, SummaryEscapesAuthoredTextAndKeepsItsCap) {
         json_obj({{"event", to_string(event_id)}, {"grace", json_obj({{"side", "after"}, {"ordinal", 2}, {"id", to_string(grace_id)}})}}));
     EXPECT_EQ(json_at(tagged_marks[2], "attachment"), json_obj({{"event", to_string(event_id)}}));
     const auto ids = music::json_sv(json_at(tagged, "summary"));
-    EXPECT_NE(ids.find(base::format(R"(staff_text "x\nBar 99 len=4/4"#{})", to_string(mark_id))), base::StrView::npos)
-        << music::to_std_sv(ids);
-    EXPECT_NE(ids.find(base::format("90bpm@0#{}", to_string(tempo_id))), base::StrView::npos) << music::to_std_sv(ids);
+    EXPECT_TRUE(ids.contains(base::format(R"(staff_text "x\nBar 99 len=4/4"#{})", to_string(mark_id)))) << music::to_std_sv(ids);
+    EXPECT_TRUE(ids.contains(base::format("90bpm@0#{}", to_string(tempo_id)))) << music::to_std_sv(ids);
 
     auto &dense = window.measures[0].markings;
     dense.reserve(4000);
@@ -1909,7 +1905,7 @@ TEST(MusicWindow, SummaryEscapesAuthoredTextAndKeepsItsCap) {
 
 TEST(MusicWindow, InstrumentDynamicReachesTheOtherPianoStaff) {
     ASSERT_FALSE(g_args.empty());
-    const auto host = HostApi::create({.resources = g_args.front()});
+    auto host = HostApi::create({.resources = g_args.front()});
     ASSERT_TRUE(host) << host.error().message.c_str();
     auto &api = **host;
     constexpr base::StrView grand = R"(<museScore version="5.00"><Score><Division>480</Division>
@@ -1930,7 +1926,7 @@ TEST(MusicWindow, InstrumentDynamicReachesTheOtherPianoStaff) {
         EXPECT_EQ(bar["markings"].size(), 1u) << music::dump_json(json_at(bar, "markings"));
         EXPECT_EQ(bar["markings"].elements()[0], expected);
         const auto summary = music::json_sv(json_at(window, "summary"));
-        EXPECT_NE(summary.find("  marks: inst(s1) @0 mp#P_A"), base::StrView::npos) << music::to_std_sv(summary);
+        EXPECT_TRUE(summary.contains("  marks: inst(s1) @0 mp#P_A")) << music::to_std_sv(summary);
     }
 }
 
@@ -1985,7 +1981,7 @@ TEST(MusicWindow, LastLyricVerseNumbersPastInt32) {
     const auto result = music::api::music_result(window, false);
     EXPECT_EQ(json_at(json_at(json_at(result, "measures")[0], "markings")[0], "verse"), Json(base::i64{2147483648}));
     const auto summary = music::json_sv(json_at(result, "summary"));
-    EXPECT_NE(summary.find("s1v1 @0 lyric[2147483648] \"la\""), base::StrView::npos) << music::to_std_sv(summary);
+    EXPECT_TRUE(summary.contains("s1v1 @0 lyric[2147483648] \"la\"")) << music::to_std_sv(summary);
 }
 
 TEST(MusicWindow, SummaryRepairsInvalidUtf8BeforeItsCap) {
@@ -1996,8 +1992,8 @@ TEST(MusicWindow, SummaryRepairsInvalidUtf8BeforeItsCap) {
         return MarkMusic{{}, {0, 1}, MarkScope::SYSTEM, -1, -1, base::nullopt, TextMark{TextMark::Kind::SYSTEM, base::String(text)}};
     };
     // Each invalid byte serializes as a 3-byte U+FFFD; the long run straddles the 32,768-byte cut.
-    const base::String bad_cases[] = {base::String("x\xff\xc3y"), base::String(40000, '\xff'),
-                                      base::String(32700, 'a') + base::String(200, '\xfe')};
+    const base::String bad_cases[] = {base::String("x\xff\xc3y"), base::String::repeated('\xff', 40000),
+                                      base::String::repeated('a', 32700) + base::String::repeated('\xfe', 200)};
     for (const auto &bad : bad_cases) {
         MusicWindow window{
             .measures = base::Vec<MeasureMusic>::of(MeasureMusic{bar, false, false, 2, {}, {}, base::Vec<MarkMusic>::of(text_mark(bad))})};
@@ -2009,7 +2005,7 @@ TEST(MusicWindow, SummaryRepairsInvalidUtf8BeforeItsCap) {
         EXPECT_LE(summary.size(), 32768u);
         EXPECT_EQ(summary, music::json_sv(json_at(result, "summary")));
         if (bad.size() < 10) {
-            EXPECT_NE(summary.find("system_text \"x\xef\xbf\xbd\xef\xbf\xbdy\""), base::StrView::npos) << music::to_std_sv(summary);
+            EXPECT_TRUE(summary.contains("system_text \"x\xef\xbf\xbd\xef\xbf\xbdy\"")) << music::to_std_sv(summary);
         } else {
             EXPECT_TRUE(summary.ends_with("\n... [truncated]"));
         }
@@ -2018,7 +2014,7 @@ TEST(MusicWindow, SummaryRepairsInvalidUtf8BeforeItsCap) {
 
 TEST(HostApi, PositionalMarkingsEditAndReopenThroughReturnedIds) {
     ASSERT_FALSE(g_args.empty());
-    const auto host = HostApi::create({.resources = g_args.front()});
+    auto host = HostApi::create({.resources = g_args.front()});
     ASSERT_TRUE(host) << host.error().message.c_str();
     auto &api = **host;
     const auto doc = short_score(api, 2);
@@ -2129,7 +2125,8 @@ TEST(HostApi, EndToEndToolContract) {
     configured.deadline = base::Duration::ms(3456);
     auto made = HostApi::create(options, configured);
     require(bool(made), made ? base::StrView("") : base::StrView(made.error().message));
-    auto host = base::move(*made);
+    base::Optional<base::Box<HostApi>> host_slot = base::move(*made);
+    auto *host = (*host_slot).get();
     auto initial = host->runtime_options();
     require(bool(initial), "initial capture failed");
     require(initial->fonts.size() == 1 && initial->soundfonts.size() == 1, "startup assets absent");
@@ -2650,8 +2647,8 @@ TEST(HostApi, EndToEndToolContract) {
     auto opened_bytes = ok(*host, "score_open", json_obj({{"data", b64(bytes)}, {"format", "mscx"}}));
     ok(*host, "score_close", json_obj({{"document", json_at(opened_bytes, "document")}}));
     const auto pos = bytes.find("version=\"4.70\"");
-    require(pos != base::String::npos, "fixture version missing");
-    const auto old = bytes.substr(0, pos) + "version=\"4.50\"" + bytes.substr(pos + 14);
+    require(pos.has_value(), "fixture version missing");
+    const auto old = bytes.substr(0, *pos) + "version=\"4.50\"" + bytes.substr(*pos + 14);
     error(*host, "score_open", json_obj({{"data", b64(old)}, {"format", "mscx"}}), "Unsupported");
     const auto old_path = engrave::fs::join(scratch, "old.mscx");
     require_fs(engrave::fs::write_file_string(old_path, old), "write old_path");
@@ -2849,7 +2846,8 @@ TEST(HostApi, EndToEndToolContract) {
     auto still_open = ok(*host, "score_outline", json_obj({{"document", doc}}));
     require(json_at(still_open, "revision") == revision_before_assets, "runtime assets changed document revision");
     // Keep a document open: HostApi's destructor must close it before Engine.
-    host.reset();
+    host = nullptr;
+    host_slot.reset();
     require(!engrave::fs::exists(initial_font) && !engrave::fs::exists(initial_sf) && !engrave::fs::exists(new_font) &&
                 !engrave::fs::exists(selected_path),
             "host did not release assets");

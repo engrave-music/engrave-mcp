@@ -129,35 +129,34 @@ bool consume_test_trigger(const char *env_name) {
 PublicationAdmission begin_publication(RequestExecution *execution, PublicationScope &publication, base::TimePoint deadline,
                                        FnRef<bool()> cancelled, FnRef<bool()> deadline_expired) {
     if (!execution) {
-        if (cancelled && cancelled()) return PublicationAdmission::CANCELLED;
-        if (deadline_expired && deadline_expired()) return PublicationAdmission::DEADLINE_EXCEEDED;
+        if (cancelled()) return PublicationAdmission::CANCELLED;
+        if (deadline_expired()) return PublicationAdmission::DEADLINE_EXCEEDED;
         return PublicationAdmission::COMMITTED;
     }
     auto check_rejected = [&]() -> base::Optional<PublicationAdmission> {
         if (publication_gate.closing.load(std::memory_order_acquire)) return PublicationAdmission::CANCELLED;
-        base::LockGuard response_lock(execution->response_mutex);
-        if (execution->cancel_before_publication || (cancelled && cancelled())) return PublicationAdmission::CANCELLED;
-        if (deadline_expired && deadline_expired()) return PublicationAdmission::DEADLINE_EXCEEDED;
+        auto response = execution->response.lock();
+        if (response->cancel_before_publication || cancelled()) return PublicationAdmission::CANCELLED;
+        if (deadline_expired()) return PublicationAdmission::DEADLINE_EXCEEDED;
         if (execution->state.load(std::memory_order_acquire) != ExecutionState::EXECUTING) return PublicationAdmission::CANCELLED;
         return base::nullopt;
     };
 
-    base::UniqueLock lock(publication_gate.state_mutex);
+    auto state = publication_gate.state.lock();
     if (auto rejected = check_rejected()) return *rejected;
 
     bool logged_waiting = false;
-    while (publication_gate.active_publications > 0 || publication_gate.active_stdout_writes > 0) {
+    while (state->active_publications > 0 || state->active_stdout_writes > 0) {
         if (test_hooks_enabled() && !logged_waiting) {
             logged_waiting = true;
             std::fprintf(stderr, "PUBLICATION_LOCK_WAITING\n");
             std::fflush(stderr);
         }
-        const auto wake = [&] {
+        const auto wake = [&](const PublicationGate::State &s) {
             return publication_gate.closing.load(std::memory_order_acquire) ||
-                   (publication_gate.active_publications == 0 && publication_gate.active_stdout_writes == 0) ||
-                   check_rejected().has_value();
+                   (s.active_publications == 0 && s.active_stdout_writes == 0) || check_rejected().has_value();
         };
-        if (publication_gate.state_cv.wait_until(lock, deadline, wake)) {
+        if (publication_gate.state_cv.wait_until(state, deadline, wake)) {
             if (auto rejected = check_rejected()) return *rejected;
         } else {
             if (auto rejected = check_rejected()) return *rejected;
@@ -167,15 +166,15 @@ PublicationAdmission begin_publication(RequestExecution *execution, PublicationS
 
     if (publication_gate.closing.load(std::memory_order_acquire)) return PublicationAdmission::CANCELLED;
     {
-        base::LockGuard response_lock(execution->response_mutex);
-        if (execution->cancel_before_publication || (cancelled && cancelled())) return PublicationAdmission::CANCELLED;
-        if (deadline_expired && deadline_expired()) return PublicationAdmission::DEADLINE_EXCEEDED;
+        auto response = execution->response.lock();
+        if (response->cancel_before_publication || cancelled()) return PublicationAdmission::CANCELLED;
+        if (deadline_expired()) return PublicationAdmission::DEADLINE_EXCEEDED;
         auto running = ExecutionState::EXECUTING;
         if (!execution->state.compare_exchange_strong(running, ExecutionState::PUBLISHING, std::memory_order_acq_rel)) {
             return PublicationAdmission::CANCELLED;
         }
     }
-    ++publication_gate.active_publications;
+    ++state->active_publications;
     publication.adopt();
     return PublicationAdmission::COMMITTED;
 }
@@ -205,7 +204,7 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
     // thread posts to it, starts it and joins it, before destroying the Engine.
     asio::io_context audio_io{1};
     asio::executor_work_guard<asio::io_context::executor_type> audio_work{asio::make_work_guard(audio_io)};
-    base::Box<HostApi> host;
+    base::Optional<base::Box<HostApi>> host;
     base::Thread audio_thread;
     base::Thread owner_thread;
     base::ThreadId session_thread = base::this_thread::id();
@@ -230,19 +229,22 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
         validate_registry();
         validate_handlers(handlers);
 
-        struct InitSync {
-            base::Mutex mutex;
-            base::CondVar cv;
+        struct InitState {
             bool done = false;
             std::exception_ptr error;
+        };
+
+        struct InitSync {
+            base::Mutex<InitState> state;
+            base::CondVar cv;
         };
 
         auto init = std::make_shared<InitSync>();
         auto signal_init = [init](std::exception_ptr err) noexcept {
             {
-                base::LockGuard lock(init->mutex);
-                init->error = err;
-                init->done = true;
+                auto state = init->state.lock();
+                state->error = err;
+                state->done = true;
             }
             init->cv.notify_one();
         };
@@ -267,11 +269,13 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
             audio_thread.join();
             host.reset(); // Engine and documents always die on their owner thread.
         });
+        std::exception_ptr init_error;
         {
-            base::UniqueLock lock(init->mutex);
-            init->cv.wait(lock, [&] { return init->done; });
+            auto state = init->state.lock();
+            init->cv.wait(state, [](const InitState &s) { return s.done; });
+            init_error = state->error;
         }
-        if (init->error) std::rethrow_exception(init->error);
+        if (init_error) std::rethrow_exception(init_error);
     }
 
     ~Impl() {
@@ -346,8 +350,8 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
     // PreparedAudio is already destroyed, so the lane may be reused.
     static void finish_audio_task(AudioRun &run, std::exception_ptr error, Json payload) noexcept {
         {
-            base::LockGuard lock(publication_gate.state_mutex);
-            --publication_gate.active_tasks;
+            auto gate = publication_gate.state.lock();
+            --gate->active_tasks;
             run.state->state.store(ExecutionState::FINISHED, std::memory_order_release);
         }
         publication_gate.state_cv.notify_all();
@@ -372,14 +376,14 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
         PrepareGate gate = PrepareGate::PROCEED;
         bool need_complete = false;
         {
-            base::LockGuard lock(publication_gate.state_mutex);
+            auto gate_state = publication_gate.state.lock();
             if (publication_gate.closing.load(std::memory_order_acquire)) {
                 gate = PrepareGate::DROPPED_CLOSING;
                 need_complete = run->state->state.compare_exchange_strong(queued, ExecutionState::CANCELLED_QUEUED);
             } else if (!run->state->state.compare_exchange_strong(queued, ExecutionState::EXECUTING)) {
                 gate = PrepareGate::ALREADY_CANCELLED;
             } else {
-                ++publication_gate.active_tasks;
+                ++gate_state->active_tasks;
             }
         }
         if (gate == PrepareGate::DROPPED_CLOSING) {
@@ -413,12 +417,12 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
         try {
             run->timing->add("owner_dispatch", run->submitted);
             if (stopping.load(std::memory_order_acquire)) throw asio::system_error(asio::error::operation_aborted);
-            auto runtime = host->runtime_options();
+            auto runtime = (*host)->runtime_options();
             if (!runtime) {
                 payload = error_envelope(runtime.error());
             } else {
                 auto cancelled = [&] { return audio_cancelled(*run); };
-                auto result = host->with_document(
+                auto result = (*host)->with_document(
                     run->request.document, run->request.expected_revision, [&](engrave::Document &document) -> Result<void> {
                         auto prepared =
                             prepare_audio_export(document, run->request, limits, cancelled, run->submitted, *run->timing, *runtime);
@@ -491,8 +495,8 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
         publication.release();
         if (fatal_report_failure) {
             {
-                base::LockGuard lock(publication_gate.state_mutex);
-                --publication_gate.active_tasks;
+                auto gate = publication_gate.state.lock();
+                --gate->active_tasks;
                 run->state->state.store(ExecutionState::FINISHED, std::memory_order_release);
             }
             publication_gate.state_cv.notify_all();
@@ -623,14 +627,14 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
         base::Vec<base::String> visible_paths;
         PublicationScope publication;
         const auto deadline = submitted + limits.deadline;
-        auto runtime = host->runtime_options();
+        auto runtime = (*host)->runtime_options();
         if (!runtime) return error_envelope(runtime.error());
         std::exception_ptr caught;
         const char *fatal_failure = nullptr;
         bool cancelled_result = false;
         try {
             auto result =
-                host->with_document(request.document, request.expected_revision, [&](engrave::Document &document) -> Result<void> {
+                (*host)->with_document(request.document, request.expected_revision, [&](engrave::Document &document) -> Result<void> {
                     auto cancelled = [&] {
                         return request_cancel->load(std::memory_order_acquire) || stopping.load(std::memory_order_acquire) ||
                                publication_gate.closing.load(std::memory_order_acquire);
@@ -745,12 +749,12 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
                     bool need_complete = false;
                     bool proceed = false;
                     {
-                        base::LockGuard lock(publication_gate.state_mutex);
+                        auto gate = publication_gate.state.lock();
                         if (publication_gate.closing.load(std::memory_order_acquire)) {
                             dropped_closing = true;
                             need_complete = state->state.compare_exchange_strong(queued, ExecutionState::CANCELLED_QUEUED);
                         } else if (state->state.compare_exchange_strong(queued, ExecutionState::EXECUTING)) {
-                            ++publication_gate.active_tasks;
+                            ++gate->active_tasks;
                             proceed = true;
                         }
                     }
@@ -783,8 +787,8 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
                     task->reset();
 
                     {
-                        base::LockGuard lock(publication_gate.state_mutex);
-                        --publication_gate.active_tasks;
+                        auto gate = publication_gate.state.lock();
+                        --gate->active_tasks;
                         state->state.store(ExecutionState::FINISHED, std::memory_order_release);
                     }
                     publication_gate.state_cv.notify_all();
@@ -881,7 +885,7 @@ asio::awaitable<Json> AsyncSession::call(base::String name, Json arguments, std:
     co_return co_await self->dispatch(
         [self, handler, request_cancel, arguments = base::move(arguments)] {
             HandlerContext context;
-            context.host = self->host.get();
+            context.host = (*self->host).get();
             context.cancelled = request_cancel.get();
             auto result = handler(&context, arguments);
             if (request_cancel && result["error"]["code"].str_or() == "Cancelled") {

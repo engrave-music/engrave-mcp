@@ -215,8 +215,8 @@
     "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/apple_support/2.9.1/MODULE.bazel": "not found",
     "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/asio/1.36.0.bcr.1/MODULE.bazel": "7e373b22e4033c5858e1c2ef0db977038b4cfaa1f48b4b89729ab19aa3740715",
     "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/asio/1.36.0.bcr.1/source.json": "93d40e5506b849f237250bed7056084fac68ba90c63f12b6f1c37b1b98cc8448",
-    "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/base/0.6.1/MODULE.bazel": "7e2a9987a76caaaecc648324344d6b63cf254a712eec46f31029eec44c74e098",
-    "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/base/0.6.1/source.json": "339f059a54d1162fba90d71540bdefd67886a298a105134ee8a9dd7a874f2b83",
+    "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/base/0.7.0/MODULE.bazel": "626d7608b853e051b09824ded3834e5bad78bdb4a68415871b94e0cd28c4fdd3",
+    "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/base/0.7.0/source.json": "70a6f6737649ebb36c18e3f3403ec70a177f66cc4326f2f2d843abe493792241",
     "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/bazel_features/1.1.1/MODULE.bazel": "not found",
     "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/bazel_features/1.10.0/MODULE.bazel": "not found",
     "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/bazel_features/1.11.0/MODULE.bazel": "not found",
@@ -413,6 +413,28 @@
           "engrave_config": {
             "repoRuleId": "@@engrave+//bazel:deps.bzl%engrave_config_repo",
             "attributes": {}
+          }
+        }
+      }
+    },
+    "@@pybind11_bazel+//:internal_configure.bzl%internal_configure_extension": {
+      "general": {
+        "bzlTransitiveDigest": "BsgERqYptkJeeC8wFaLj251IoTZTSy/58WA6kVp0q8I=",
+        "usagesDigest": "D1r3lfzMuUBFxgG8V6o0bQTLMk3GkaGOaPzw53wrwyw=",
+        "recordedInputs": [
+          "REPO_MAPPING:pybind11_bazel+,bazel_tools bazel_tools",
+          "FILE:@@pybind11_bazel+//MODULE.bazel e6f4c20442eaa7c90d7190d8dc539d0ab422f95c65a57cc59562170c58ae3d34"
+        ],
+        "generatedRepoSpecs": {
+          "pybind11": {
+            "repoRuleId": "@@bazel_tools//tools/build_defs/repo:http.bzl%http_archive",
+            "attributes": {
+              "build_file": "@@pybind11_bazel+//:pybind11-BUILD.bazel",
+              "strip_prefix": "pybind11-2.12.0",
+              "urls": [
+                "https://github.com/pybind/pybind11/archive/v2.12.0.zip"
+              ]
+            }
           }
         }
       }

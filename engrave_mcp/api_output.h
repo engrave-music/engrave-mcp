@@ -62,7 +62,8 @@ using BeginPublication = FnRef<PublicationAdmission(FnRef<bool()> deadline_expir
 // Audio requests run prepare_audio_export and finish_audio_export back to back.
 Result<Json> live_export(engrave::Document &, const ExportRequest &, const ExportLimits &, FnRef<bool()> cancelled,
                          base::TimePoint submitted, ExportTiming &, const RuntimeOptions &runtime = {},
-                         BeginPublication begin_publication = {}, base::Vec<base::String> *visible_paths = nullptr);
+                         base::Optional<BeginPublication> begin_publication = base::nullopt,
+                         base::Vec<base::String> *visible_paths = nullptr);
 
 // An audio export between its owner-thread setup and its render: the staging
 // directory, the report inputs and an engrave::PreparedAudio, which holds the
@@ -75,7 +76,7 @@ struct PreparedAudioExport {
     PreparedAudioExport &operator=(PreparedAudioExport &&) noexcept;
     ~PreparedAudioExport();
 
-    base::Box<State> state;
+    base::Optional<base::Box<State>> state;
 };
 
 // Owner thread. Validates the destination and mix, creates the staging
@@ -88,7 +89,8 @@ Result<PreparedAudioExport> prepare_audio_export(engrave::Document &, const Expo
 // destroys the engrave::PreparedAudio (freeing the Engine's audio render)
 // before begin_publication, then publishes and reports like live_export.
 // `cancelled` is polled only on the calling thread.
-Result<Json> finish_audio_export(PreparedAudioExport, FnRef<bool()> cancelled, ExportTiming &, BeginPublication begin_publication = {},
+Result<Json> finish_audio_export(PreparedAudioExport, FnRef<bool()> cancelled, ExportTiming &,
+                                 base::Optional<BeginPublication> begin_publication = base::nullopt,
                                  base::Vec<base::String> *visible_paths = nullptr);
 
 } // namespace music::api

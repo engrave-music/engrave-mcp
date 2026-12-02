@@ -25,7 +25,7 @@ using base::StrView;
 base::Unexpected<HostError> reject(const base::String &path, StrView expected) {
     auto message = base::format("{}: invalid phrase input; expected {}", path, expected);
     // Unknown field names may contain NUL. Preserve the original diagnostic prefix.
-    if (const usize nul = message.find('\0'); nul != base::String::npos) message.resize(nul);
+    if (const auto nul = message.find('\0')) message.resize(*nul);
     return base::Unexpected(detail::invalid_error(base::move(message)));
 }
 
@@ -74,9 +74,9 @@ base::Optional<int> decimal(StrView token) {
 
 base::Optional<Fraction> fraction(StrView token) {
     const auto slash = token.find('/');
-    if (slash == token.npos) return base::nullopt;
-    const auto numerator = decimal(token.substr(0, slash));
-    const auto denominator = decimal(token.substr(slash + 1));
+    if (!slash) return base::nullopt;
+    const auto numerator = decimal(token.substr(0, *slash));
+    const auto denominator = decimal(token.substr(*slash + 1));
     if (!numerator || !denominator || *numerator < 0 || *denominator <= 0) return base::nullopt;
     return Fraction{*numerator, *denominator};
 }
@@ -138,10 +138,10 @@ private:
     }
 
     StrView peek() {
-        source.remove_prefix(base::min(source.size(), source.find_first_not_of(whitespace)));
+        source.remove_prefix(source.find_first_not_of(whitespace).value_or(source.size()));
         if (source.empty()) return {};
-        if (punctuation.find(source.front()) != StrView::npos) return source.substr(0, 1);
-        return source.substr(0, source.find_first_of(" \t\r\n[]():~|"));
+        if (punctuation.contains(source.front())) return source.substr(0, 1);
+        return source.substr(0, source.find_first_of(" \t\r\n[]():~|").value_or(source.size()));
     }
 
     StrView next() {
@@ -180,8 +180,8 @@ private:
             return DrumKey{*key};
         }
         constexpr StrView names = "CDEFGAB";
-        const auto step = token.empty() ? names.npos : names.find(token.front());
-        if (step == names.npos) return fail(token, "invalid pitch", "a spelled pitch such as Eb4, drum d36, or rest r");
+        const auto step = token.empty() ? base::nullopt : names.find(token.front());
+        if (!step) return fail(token, "invalid pitch", "a spelled pitch such as Eb4, drum d36, or rest r");
         auto spelling = token.substr(1);
         int alter = 0;
         if (spelling.starts_with('#') || spelling.starts_with('b')) {
@@ -196,7 +196,7 @@ private:
         if (alter < -3 || alter > 3 || *octave < -2 || *octave > 10) {
             return fail(token, "invalid pitch", "at most three sharps or flats and an octave from -2 to 10");
         }
-        return SpelledPitch{static_cast<StepName>(step), alter, *octave};
+        return SpelledPitch{static_cast<StepName>(*step), alter, *octave};
     }
 
     Result<Fraction> duration(int default_denominator) {

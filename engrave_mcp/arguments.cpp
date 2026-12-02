@@ -39,7 +39,7 @@ Result<void> check_as(JsonRef j, View prefix = {}) {
 Result<void> fail(const base::String &p, View why, View expected) {
     auto message = base::format("{}: {}; expected {}", p.empty() ? View("arguments") : p.view(), why, expected);
     // Unknown field names may contain NUL. Preserve the original diagnostic prefix.
-    if (const usize nul = message.find('\0'); nul != base::String::npos) message.resize(nul);
+    if (const auto nul = message.find('\0')) message.resize(*nul);
     return base::Unexpected(invalid_error(base::move(message)));
 }
 

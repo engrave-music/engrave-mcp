@@ -117,7 +117,7 @@ template <class T>
         if (!value) throw std::runtime_error("json_as: missing value");
         return *value.ptr();
     } else if constexpr (base::SameAs<T, bool>) {
-        if (const auto v = value.try_bool()) return *v;
+        if (const auto v = value.try_bool(); v.has_value()) return *v;
         throw std::runtime_error("json_as: expected bool");
     } else if constexpr (base::SameAs<T, base::String>) {
         if (const auto *s = value.try_string()) return *s;

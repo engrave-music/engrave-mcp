@@ -15,13 +15,13 @@ using namespace music::api;
 
 template <class T>
 T value(engrave::Result<T> r) {
-    if (!r) throw std::runtime_error(r.error().message.c_str());
+    if (!r.is_ok()) throw std::runtime_error(r.error().message.c_str());
     return base::move(*r);
 }
 
 template <class T>
 T value_fs(engrave::fs::Result<T> r) {
-    if (!r) throw std::runtime_error(r.error().message.c_str());
+    if (!r.is_ok()) throw std::runtime_error(r.error().message.c_str());
     return base::move(*r);
 }
 

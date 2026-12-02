@@ -1,22 +1,11 @@
 #pragma once
 
 #include <base/fn.h>
-#include <base/traits.h>
+#include <base/types.h>
 
 namespace music {
 
-using base::i8;
-using base::i16;
-using base::i32;
-using base::i64;
-using base::u8;
-using base::u16;
-using base::u32;
-using base::u64;
-using base::isize;
-using base::usize;
-using base::f32;
-using base::f64;
+using namespace base::types;
 
 using base::FnRef;
 using base::nontype;

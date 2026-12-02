@@ -144,7 +144,7 @@ void grant_users_full(base::StrView path, bool protect = false) {
 
 void check_publication_acl(base::StrView parent) {
     const auto directory = engrave::fs::join(parent, "publication");
-    ASSERT_TRUE(engrave::fs::create_directories(directory));
+    ASSERT_TRUE(engrave::fs::create_directories(directory).is_ok());
     const auto reference = engrave::fs::join(directory, "reference.pdf");
     ASSERT_TRUE(engrave::fs::write_file_string(reference, "reference"));
     const auto existing = engrave::fs::join(directory, "existing.pdf");
@@ -185,7 +185,7 @@ void check_private_acl(base::StrView stage, bool = true) {
 
 TEST(Staging, Utf8PrefixNeverSplitsCodePoint) {
     base::String text;
-    text.append(1023, 'a');
+    text.append_repeated('a', 1023);
     text += "\xF0\x9F\x98\x80"; // U+1F600, four bytes
     const auto cut = music::utf8_prefix(text, 1024);
     EXPECT_EQ(cut, 1023u);
@@ -208,7 +208,7 @@ TEST(Staging, PrivateDirectoryAndPublicationAcl) {
     const auto temp = engrave::fs::temp_directory_path();
     ASSERT_TRUE(temp);
     const auto parent = engrave::fs::join(*temp, base::format("engrave-staging-test-{}-{}", random(), random()));
-    ASSERT_TRUE(engrave::fs::create_directories(parent));
+    ASSERT_TRUE(engrave::fs::create_directories(parent).is_ok());
 
     struct Cleanup {
         base::String path;

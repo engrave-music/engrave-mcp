@@ -3,6 +3,7 @@
 #include <system_error>
 
 #include <base/expected.h>
+#include <base/optional.h>
 #include <base/str_view.h>
 #include <base/string.h>
 #include <engrave/fs.h>
@@ -43,7 +44,7 @@ struct PublicationError : std::system_error {
 };
 
 // POSIX: sync staged contents, rename, then sync destination directory.
-void publish_output(base::StrView staged, base::StrView destination, FnRef<void()> on_visible = {});
+void publish_output(base::StrView staged, base::StrView destination, base::Optional<FnRef<void()>> on_visible = base::nullopt);
 
 // Creates a fresh directory under parent with an unpredictable name (and
 // owner-only permissions on POSIX).

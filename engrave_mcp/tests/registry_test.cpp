@@ -10,6 +10,7 @@
 #include <base/box.h>
 #include <base/fmt.h>
 #include <base/json_reflect.h>
+#include <base/optional.h>
 #include <base/str_view.h>
 #include <base/string.h>
 #include <base/traits.h>
@@ -43,7 +44,7 @@ TEST(Registry, SyntheticPublicationBoundary) {
     constexpr base::usize limit = 16u * 1024u * 1024u;
     Json payload = music::json_obj(
         {{"ok", true}, {"source_revision", "1"}, {"artifacts", music::make_array()}, {"export_warnings", music::make_array()}});
-    const base::String path = "/" + base::String(3000, '"') + "/page.svg";
+    const base::String path = "/" + base::String::repeated('"', 3000) + "/page.svg";
     const Json artifact = music::json_obj({{"mime", "image/svg+xml"}, {"path", path}, {"size", "1"}});
     auto report = [&](int count) {
         music::JsonArray artifacts;
@@ -65,7 +66,7 @@ TEST(Registry, SyntheticPublicationBoundary) {
     const auto over = report(high), under = report(low);
     EXPECT_LE(under, limit);
     EXPECT_GT(over, limit);
-    const base::String id(transport_request_limit - 256, 'x');
+    const base::String id = base::String::repeated('x', transport_request_limit - 256);
     Json legacy_response = music::json_obj({{"jsonrpc", "2.0"}, {"id", id}, {"result", music::make_tool_result(payload)}});
     EXPECT_LE(music::dump_json(legacy_response).size() + 1, limit);
     Json modern_response = legacy_response;
@@ -99,7 +100,7 @@ TEST(Registry, MusicSummaryAndTypedEvents) {
     EXPECT_EQ(music::json_sv(result["content"][0]["text"]), "Bar 1  s1v1 Eb4:3/4");
     EXPECT_EQ(music::json_as<Json>(result["structuredContent"]["measures"][0]), bar);
     EXPECT_FALSE(result["structuredContent"].contains("summary"));
-    const Json large = music::json_obj({{"ok", true}, {"types", music::json_array(base::String(300u * 1024u, 'x'))}});
+    const Json large = music::json_obj({{"ok", true}, {"types", music::json_array(base::String::repeated('x', 300u * 1024u))}});
     const auto large_structured = music::make_tool_result(large);
     EXPECT_LT(music::json_sv(large_structured["content"][0]["text"]).size(), 1024u);
     EXPECT_EQ(music::json_at(large_structured, "structuredContent"), large);
@@ -119,7 +120,7 @@ TEST(Registry, DslSchemaDescribesItsEntryGrammar) {
         const auto description = music::json_sv(music::json_at(content, "description"));
         for (auto token : {"Eb4", "F#5", "C###4", "d36", "[C4~ E4]", ":h..", ":3/8", "3:2(A4:e G4:e F4:e)", "|", "acciac(D5)", "appog(E5)",
                            "grace4(F5)", "grace16(G5)", "grace32(A5)", "after8(D5)", "after16(E5)", "after32(F5)"}) {
-            EXPECT_NE(description.find(token), base::StrView::npos) << token;
+            EXPECT_TRUE(description.contains(token)) << token;
         }
         return;
     }
@@ -213,7 +214,11 @@ int add_two(int x) noexcept { return x + 2; }
 
 TEST(Vocabulary, FnRefAndUniqueFn) {
     static_assert(sizeof(music::FnRef<int(int)>) == 2 * sizeof(void *));
+    static_assert(sizeof(base::Optional<music::FnRef<int(int)>>) == 2 * sizeof(void *));
     static_assert(base::is_trivially_copyable_v<music::FnRef<int(int)>>);
+    static_assert(base::is_trivially_copyable_v<base::Optional<music::FnRef<int(int)>>>);
+    static_assert(!base::is_default_constructible_v<music::FnRef<int(int)>>);
+    static_assert(!base::is_constructible_v<music::FnRef<int(int)>, base::nullptr_t>);
     static_assert(!base::is_assignable_v<music::FnRef<int(int)> &, decltype(&add_two)>);
     static_assert(!base::is_constructible_v<music::FnRef<const int &(int)>, decltype(&add_two)>);
     static_assert(base::is_constructible_v<music::FnRef<int(int)>, music::FnRef<int(int) const noexcept>>);
@@ -222,19 +227,19 @@ TEST(Vocabulary, FnRefAndUniqueFn) {
     static_assert(!base::is_constructible_v<music::UniqueFn<int(int) const>, music::FnRef<int(int)>>);
     static_assert(!base::is_assignable_v<music::UniqueFn<int(int)> &, music::FnRef<int(int)>>);
 
-    music::FnRef<int(int)> empty_ref;
-    EXPECT_FALSE(static_cast<bool>(empty_ref));
-    int (*null_fn)(int) = nullptr;
-    music::FnRef<int(int)> from_null_ptr(null_fn);
-    EXPECT_FALSE(static_cast<bool>(from_null_ptr));
+    base::Optional<music::FnRef<int(int)>> empty_ref;
+    EXPECT_FALSE(empty_ref.has_value());
 
     music::FnRef<int(int) const noexcept> strict_ref(add_two);
     music::FnRef<int(int)> widened_ref(strict_ref);
-    ASSERT_TRUE(static_cast<bool>(widened_ref));
     EXPECT_EQ(widened_ref(5), 7);
-    widened_ref = nullptr;
-    EXPECT_FALSE(static_cast<bool>(widened_ref));
+    base::Optional<music::FnRef<int(int)>> opt_ref = strict_ref;
+    ASSERT_TRUE(opt_ref.has_value());
+    EXPECT_EQ((*opt_ref)(5), 7);
+    opt_ref = base::nullopt;
+    EXPECT_FALSE(opt_ref.has_value());
 
+    int (*null_fn)(int) = nullptr;
     music::UniqueFn<int(int)> owned_from_null_ptr = null_fn;
     EXPECT_FALSE(owned_from_null_ptr);
     music::UniqueFn<int(int)> owned_from_empty_unique = music::UniqueFn<int(int) const>{};
@@ -262,8 +267,6 @@ TEST(Vocabulary, FnRefAndUniqueFn) {
     EXPECT_EQ(owned(4), 17);
     owned = nullptr;
     EXPECT_FALSE(static_cast<bool>(owned));
-    music::FnRef<int(int)> view_empty_owned(owned);
-    EXPECT_FALSE(static_cast<bool>(view_empty_owned));
 
     // Reassignment, conversion adapter (void discard / implicit conversion), member pointer, and std::ref unwrapping.
     owned = [](int x) { return x * 3; };
@@ -339,28 +342,21 @@ TEST(Vocabulary, FnRefAndUniqueFn) {
     EXPECT_EQ(acc, 9);
 
     static_assert(sizeof(engrave::FnRef<bool()>) == 2 * sizeof(void *));
+    static_assert(sizeof(base::Optional<engrave::FnRef<bool()>>) == 2 * sizeof(void *));
     static_assert(base::is_trivially_copyable_v<engrave::FnRef<bool()>>);
+    static_assert(!base::is_default_constructible_v<engrave::FnRef<bool()>>);
     static_assert(!base::is_assignable_v<engrave::FnRef<bool()> &, decltype(bump)>);
     engrave::FnRef<int(int)> public_ref(bump);
-    ASSERT_TRUE(static_cast<bool>(public_ref));
     EXPECT_EQ(public_ref(2), 11);
-    music::UniqueFn<int(int)> empty_for_public;
-    engrave::FnRef<int(int)> from_empty_unique(empty_for_public);
-    EXPECT_FALSE(static_cast<bool>(from_empty_unique));
 
     int ref_count = 0;
     auto counter = [&ref_count]() { return ++ref_count; };
     engrave::FnRef<int()> unwrapped_public = std::ref(counter);
-    ASSERT_TRUE(static_cast<bool>(unwrapped_public));
     EXPECT_EQ(unwrapped_public(), 1);
     EXPECT_EQ(unwrapped_public(), 2);
     engrave::FnRef<int() const> unwrapped_const = std::cref(counter);
-    ASSERT_TRUE(static_cast<bool>(unwrapped_const));
     EXPECT_EQ(unwrapped_const(), 3);
     EXPECT_EQ(ref_count, 3);
-    music::UniqueFn<int()> empty_ref_target;
-    engrave::FnRef<int()> unwrapped_empty = std::ref(empty_ref_target);
-    EXPECT_FALSE(static_cast<bool>(unwrapped_empty));
 
     struct MemberProbe {
         int value = 0;
@@ -578,7 +574,7 @@ TEST(Vocabulary, UniqueFnReentrantReplacement) {
 
     // A non-trivially-destructible target with defaulted move ctor must neither double-destroy nor corrupt storage on move-assign.
     struct ReentrantDefaultedMove {
-        base::Box<int> live;
+        base::Optional<base::Box<int>> live;
         Fn *owner;
         int *destructions;
 
@@ -599,7 +595,7 @@ TEST(Vocabulary, UniqueFnReentrantReplacement) {
             }
         }
 
-        int operator()() const { return *live; }
+        int operator()() const { return **live; }
     };
 
     int defaulted_destructions = 0;
@@ -818,10 +814,15 @@ TEST(Vocabulary, HostWireStructsAndEnumCodec) {
     ASSERT_TRUE(open_ok) << open_ok.error().detail.c_str();
     ASSERT_TRUE(open_ok->path.has_value());
     EXPECT_EQ(open_ok->path.value(), "scores/nocturne.mnx");
-    EXPECT_TRUE(open_ok->data.is_absent());
+    EXPECT_FALSE(open_ok->data.has_value());
     ASSERT_TRUE(open_ok->format.has_value());
     EXPECT_EQ(open_ok->format.value(), engrave::Format::MNX);
     EXPECT_FALSE(open_ok->strict_ids);
+
+    const auto open_null_path = base::from_json_dom<ScoreOpenArgs>(music::json_obj({{"path", nullptr}}));
+    ASSERT_FALSE(open_null_path);
+    EXPECT_EQ(open_null_path.error().code, base::JsonErrorCode::ExpectedString);
+    EXPECT_EQ(decode_error(open_null_path.error()).message, "path: wrong type; expected a string");
 
     const auto open_both = base::from_json_dom<ScoreOpenArgs>(music::json_obj({{"path", "a.mscz"}, {"data", "AAAA"}}));
     ASSERT_FALSE(open_both);
@@ -837,7 +838,7 @@ TEST(Vocabulary, HostWireStructsAndEnumCodec) {
     const auto info_default = base::from_json_dom<RuntimeInfoArgs>(music::make_object());
     ASSERT_TRUE(info_default) << info_default.error().detail.c_str();
     EXPECT_EQ(info_default->scope, RuntimeScope::OVERVIEW);
-    EXPECT_TRUE(info_default->query.is_absent());
+    EXPECT_FALSE(info_default->query.has_value());
 
     const auto info_null_scope = base::from_json_dom<RuntimeInfoArgs>(music::json_obj({{"scope", nullptr}}));
     ASSERT_FALSE(info_null_scope);
@@ -869,6 +870,17 @@ TEST(Vocabulary, HostWireStructsAndEnumCodec) {
     const auto opts_bad_depth = base::from_json_dom<ExportOptionsWire>(music::json_obj({{"bit_depth", 12}}));
     ASSERT_FALSE(opts_bad_depth);
     EXPECT_EQ(decode_error(opts_bad_depth.error(), "options").message, "options.bit_depth: invalid bit depth; expected 0, 16, 24 or 32");
+
+    const auto opts_null_depth = base::from_json_dom<ExportOptionsWire>(music::json_obj({{"bit_depth", nullptr}}));
+    ASSERT_FALSE(opts_null_depth);
+    EXPECT_EQ(opts_null_depth.error().code, base::JsonErrorCode::ExpectedInt);
+    EXPECT_EQ(decode_error(opts_null_depth.error(), "options").message, "options.bit_depth: wrong type; expected an integer");
+
+    const auto opts_null_mute = base::from_json_dom<ExportOptionsWire>(
+        music::json_obj({{"tracks", music::json_array({music::json_obj({{"track", 0}, {"mute", nullptr}})})}}));
+    ASSERT_FALSE(opts_null_mute);
+    EXPECT_EQ(opts_null_mute.error().code, base::JsonErrorCode::ExpectedBool);
+    EXPECT_EQ(decode_error(opts_null_mute.error(), "options").message, "options.tracks[0].mute: wrong type; expected true or false");
 
     // ExportFormatWire: text and DOM enum decode match wire error wording required by audio facade tests.
     const auto fmt_text = base::from_json<ExportFormatWire>(R"("opus")");

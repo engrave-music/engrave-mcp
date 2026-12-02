@@ -263,7 +263,7 @@ PathResult<void> require_output_directory(base::StrView path) {
         parent = next;
     }
     const auto created = engrave::fs::create_directories(path);
-    if (!created) {
+    if (!created.is_ok()) {
         throw std::system_error(created.error().code,
                                 ("Cannot create export directory; created parents may remain: " + created.error().message).c_str());
     }
@@ -276,19 +276,12 @@ PathResult<base::String> normalize_output_path(base::StrView path) {
     if (filename.empty() || filename == "." || filename == "..") return base::Unexpected("Export path must name a file");
     const auto st = output_path_status(path);
     if (!st) return base::Unexpected(st.error());
-    engrave::fs::Result<base::String> resolved;
-    if (st->exists()) {
-        resolved = engrave::fs::canonical(path);
-    } else {
+    auto resolved = [&]() -> engrave::fs::Result<base::String> {
+        if (st->exists()) return engrave::fs::canonical(path);
         auto abs = engrave::fs::absolute(path);
-        if (!abs) {
-            if (abs.error().code == std::errc::illegal_byte_sequence) {
-                return base::Unexpected("resolves to a path that is not valid UTF-8; use a destination with a UTF-8 resolved path");
-            }
-            throw std::system_error(abs.error().code, abs.error().message.c_str());
-        }
-        resolved = engrave::fs::weakly_canonical(*abs);
-    }
+        if (!abs) return base::Unexpected(base::move(abs.error()));
+        return engrave::fs::weakly_canonical(*abs);
+    }();
     if (!resolved) {
         if (resolved.error().code == std::errc::illegal_byte_sequence) {
             return base::Unexpected("resolves to a path that is not valid UTF-8; use a destination with a UTF-8 resolved path");
@@ -298,7 +291,7 @@ PathResult<base::String> normalize_output_path(base::StrView path) {
     return base::move(*resolved);
 }
 
-void publish_output(base::StrView staged, base::StrView destination, FnRef<void()> on_visible) {
+void publish_output(base::StrView staged, base::StrView destination, base::Optional<FnRef<void()>> on_visible) {
     if (test_hooks_enabled()) {
         if (engrave::fs::filename(staged) == "page-0002.svg") {
             const char *barrier = std::getenv("ENGRAVE_MCP_TEST_SECOND_FLUSH_BARRIER");
@@ -401,7 +394,7 @@ void publish_output(base::StrView staged, base::StrView destination, FnRef<void(
     if (!MoveFileExW(staged_wide.c_str(), destination_wide.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
         windows_error("Cannot publish output");
     }
-    if (on_visible) on_visible();
+    if (on_visible) (*on_visible)();
     Handle published(CreateFileW(destination_wide.c_str(), WRITE_DAC | READ_CONTROL, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                                  nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
     if (published.value == INVALID_HANDLE_VALUE) windows_error("Cannot open published output for ACL");
@@ -435,7 +428,7 @@ void publish_output(base::StrView staged, base::StrView destination, FnRef<void(
     };
     sync(file.fd, "Cannot sync staged output", false);
     if (::rename(staged_path.c_str(), destination_path.c_str()) != 0) throw PublicationError(errno, "Cannot publish output", false);
-    if (on_visible) on_visible();
+    if (on_visible) (*on_visible)();
     sync(directory.fd, "Cannot sync publication directory", true);
 #endif
 }

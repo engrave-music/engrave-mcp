@@ -119,7 +119,7 @@ Result<base::Vec<u8>> position_json(const engrave::Positions &positions, const e
     const auto available = limit - payload;
     base::Vec<u8> result;
     auto append = [&](base::StrView part) -> Result<void> {
-        if (capture.cancelled && capture.cancelled()) return base::Unexpected(HostError{"Cancelled", "export capture cancelled"});
+        if (capture.cancelled && (*capture.cancelled)()) return base::Unexpected(HostError{"Cancelled", "export capture cancelled"});
         if (part.size() > available - result.size()) {
             return base::Unexpected(HostError{"ResourceLimit", "position JSON exceeds output byte limit"});
         }
@@ -207,23 +207,23 @@ Result<void> check_export_options_for_format(const ExportOptionsWire &opts, Expo
         return base::Unexpected(
             invalid_error(base::format("options.{}: unsupported for {}; expected a format-specific option", key, export_format_name(fmt))));
     };
-    if (!opts.midi_expand_repeats.is_absent() && !is_midi) return unsupported("midi_expand_repeats");
-    if (!opts.midi_rpns.is_absent() && !is_midi) return unsupported("midi_rpns");
-    if (!opts.native_version.is_absent() && !is_native) return unsupported("native_version");
-    if (!opts.dpi.is_absent() && !is_png) return unsupported("dpi");
-    if (!opts.transparent.is_absent() && !is_png) return unsupported("transparent");
-    if (!opts.first_page.is_absent() && !is_render) return unsupported("first_page");
-    if (!opts.last_page.is_absent() && !is_render) return unsupported("last_page");
-    if (!opts.background.is_absent() && !is_render) return unsupported("background");
-    if (!opts.bitrate_kbps.is_absent() && !is_audio) return unsupported("bitrate_kbps");
-    if (!opts.bit_depth.is_absent() && !is_audio) return unsupported("bit_depth");
-    if (!opts.use_repeats.is_absent() && !is_audio) return unsupported("use_repeats");
-    if (!opts.master_volume_db.is_absent() && !is_audio) return unsupported("master_volume_db");
-    if (!opts.master_balance.is_absent() && !is_audio) return unsupported("master_balance");
-    if (!opts.tracks.is_absent() && !is_audio) return unsupported("tracks");
-    if (!opts.reverb.is_absent() && !is_audio) return unsupported("reverb");
-    if (!opts.reverb_send.is_absent() && !is_audio) return unsupported("reverb_send");
-    if (!opts.sample_rate.is_absent() && !is_audio) return unsupported("sample_rate");
+    if (opts.midi_expand_repeats.has_value() && !is_midi) return unsupported("midi_expand_repeats");
+    if (opts.midi_rpns.has_value() && !is_midi) return unsupported("midi_rpns");
+    if (opts.native_version.has_value() && !is_native) return unsupported("native_version");
+    if (opts.dpi.has_value() && !is_png) return unsupported("dpi");
+    if (opts.transparent.has_value() && !is_png) return unsupported("transparent");
+    if (opts.first_page.has_value() && !is_render) return unsupported("first_page");
+    if (opts.last_page.has_value() && !is_render) return unsupported("last_page");
+    if (opts.background.has_value() && !is_render) return unsupported("background");
+    if (opts.bitrate_kbps.has_value() && !is_audio) return unsupported("bitrate_kbps");
+    if (opts.bit_depth.has_value() && !is_audio) return unsupported("bit_depth");
+    if (opts.use_repeats.has_value() && !is_audio) return unsupported("use_repeats");
+    if (opts.master_volume_db.has_value() && !is_audio) return unsupported("master_volume_db");
+    if (opts.master_balance.has_value() && !is_audio) return unsupported("master_balance");
+    if (opts.tracks.has_value() && !is_audio) return unsupported("tracks");
+    if (opts.reverb.has_value() && !is_audio) return unsupported("reverb");
+    if (opts.reverb_send.has_value() && !is_audio) return unsupported("reverb_send");
+    if (opts.sample_rate.has_value() && !is_audio) return unsupported("sample_rate");
     return {};
 }
 
@@ -286,8 +286,8 @@ Result<engrave::AudioOptions> effective_mix(engrave::Document &document, const E
         if (found != overrides.end()) {
             if (found->volume_db) effective.volume_db = found->volume_db;
             if (found->balance) effective.balance = found->balance;
-            if (found->mute) effective.mute = found->mute;
-            if (found->solo) effective.solo = found->solo;
+            if (found->mute.has_value()) effective.mute = found->mute;
+            if (found->solo.has_value()) effective.solo = found->solo;
             auto sf = resolve_soundfont(found->soundfont, runtime);
             if (!sf) return base::Unexpected(base::move(sf.error()));
             effective.soundfont = base::move(*sf);
@@ -321,7 +321,7 @@ Result<ExportRequest> decode_export(const Json &j) {
     result.destination.requested_path = base::move(wire.path);
     if (result.destination.path.empty()) return destination_error(invalid_error("destination path is empty"));
 
-    const ExportOptionsWire *opts = wire.options.try_value();
+    const ExportOptionsWire *opts = wire.options ? &*wire.options : nullptr;
     if (opts) {
         if (auto ok = check_export_options_for_format(*opts, fmt); !ok) return destination_error(base::move(ok.error()));
     }
@@ -579,8 +579,9 @@ struct ExportContext {
         }
         auto path = engrave::fs::join(cleanup.stage, name);
         const auto written = engrave::fs::write_file_bytes(path, bytes);
-        const auto sz = written ? engrave::fs::file_size(path) : engrave::fs::Result<u64>{};
-        if (!written || !sz || *sz != bytes.size()) return base::Unexpected(HostError{"Io", "cannot write staged output"});
+        if (!written) return base::Unexpected(HostError{"Io", "cannot write staged output"});
+        const auto sz = engrave::fs::file_size(path);
+        if (!sz || *sz != bytes.size()) return base::Unexpected(HostError{"Io", "cannot write staged output"});
         total += bytes.size();
         staged.push_back({base::move(path), {base::String(mime), target, bytes.size()}});
         timing.add("encode_write", start);
@@ -611,8 +612,8 @@ struct ExportContext {
                 std::fprintf(stderr, "LIVE_NONCOOPERATIVE\n");
                 std::fflush(stderr);
                 if (std::getenv("ENGRAVE_MCP_TEST_OWNER_UNTIL_WRITE_FAILURE")) {
-                    base::UniqueLock lock(publication_gate.state_mutex);
-                    publication_gate.state_cv.wait(lock, [] { return publication_gate.closing.load(std::memory_order_acquire); });
+                    auto gate = publication_gate.state.lock();
+                    publication_gate.state_cv.wait(gate, [] { return publication_gate.closing.load(std::memory_order_acquire); });
                     std::fprintf(stderr, "OWNER_OBSERVED_WRITE_FAILURE\n");
                     std::fflush(stderr);
                 } else if (const auto *barrier = std::getenv("ENGRAVE_MCP_TEST_NONCOOPERATIVE_BARRIER"); barrier && *barrier) {
@@ -643,8 +644,8 @@ struct ExportContext {
         return test_deadline || cancelled() || ExportTiming::Clock::now() - submitted >= limits.deadline;
     }
 
-    Result<Json> publish(u64 source_revision, FnRef<bool()> cancelled, ExportTiming &timing, BeginPublication begin_publication,
-                         base::Vec<base::String> *visible_paths) {
+    Result<Json> publish(u64 source_revision, FnRef<bool()> cancelled, ExportTiming &timing,
+                         base::Optional<BeginPublication> begin_publication, base::Vec<base::String> *visible_paths) {
         // Preflight both complete and worst-case partial reports before any rename.
         Json all = make_array(), paths = make_array();
         for (const auto &file : staged) {
@@ -660,7 +661,7 @@ struct ExportContext {
         // escaping, including the duplicated text form.
         Json partial = json_obj({{"ok", false},
                                  {"error", json_obj({{"code", "EngineFailure"},
-                                                     {"message", base::String(k_diagnostic_limit, '\1')},
+                                                     {"message", base::String::repeated('\1', k_diagnostic_limit)},
                                                      {"published_artifacts", base::move(paths)}})}});
         const auto report_start = ExportTiming::Clock::now();
         const auto report_bytes = base::max(export_report_bound(success), export_report_bound(partial));
@@ -689,7 +690,7 @@ struct ExportContext {
         }
         if (begin_publication) {
             const auto admitted =
-                begin_publication([&] { return test_deadline || ExportTiming::Clock::now() - submitted >= limits.deadline; });
+                (*begin_publication)([&] { return test_deadline || ExportTiming::Clock::now() - submitted >= limits.deadline; });
             if (admitted == PublicationAdmission::CANCELLED) {
                 // Gate rejection is cancellation/closing/watchdog, never deadline expiry;
                 // bypass fail()'s !cancelled() -> DeadlineExceeded rewrite in case
@@ -814,9 +815,10 @@ Result<PreparedAudioExport> prepare_audio_export(engrave::Document &document, co
 }
 
 Result<Json> finish_audio_export(PreparedAudioExport prepared, FnRef<bool()> cancelled, ExportTiming &timing,
-                                 BeginPublication begin_publication, base::Vec<base::String> *visible_paths) {
-    auto state = base::move(prepared.state);
-    if (!state || !state->audio) return base::Unexpected(HostError{"EngineFailure", "audio export is not prepared"});
+                                 base::Optional<BeginPublication> begin_publication, base::Vec<base::String> *visible_paths) {
+    auto state_opt = base::move(prepared.state);
+    if (!state_opt || !(*state_opt)->audio) return base::Unexpected(HostError{"EngineFailure", "audio export is not prepared"});
+    auto &state = *state_opt;
     auto &context = state->context;
     return guarded<Json>(context, [&]() -> Result<Json> {
         if (auto ok = context.check(cancelled); !ok) return context.fail(base::move(ok.error()), cancelled);
@@ -846,8 +848,8 @@ Result<Json> finish_audio_export(PreparedAudioExport prepared, FnRef<bool()> can
 }
 
 Result<Json> live_export(engrave::Document &document, const ExportRequest &request, const ExportLimits &limits, FnRef<bool()> cancelled,
-                         base::TimePoint submitted, ExportTiming &timing, const RuntimeOptions &runtime, BeginPublication begin_publication,
-                         base::Vec<base::String> *visible_paths) {
+                         base::TimePoint submitted, ExportTiming &timing, const RuntimeOptions &runtime,
+                         base::Optional<BeginPublication> begin_publication, base::Vec<base::String> *visible_paths) {
     if (request.kind == ExportKind::AUDIO) {
         auto prepared = prepare_audio_export(document, request, limits, cancelled, submitted, timing, runtime);
         if (!prepared) return base::Unexpected(base::move(prepared.error()));

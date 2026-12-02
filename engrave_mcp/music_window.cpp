@@ -30,8 +30,8 @@ base::String fraction(Fraction f, bool meter = false) {
 }
 
 base::String spelling(SpelledPitch p) {
-    base::String s(1, "CDEFGAB"[static_cast<int>(p.step)]);
-    s.append(static_cast<usize>(std::abs(p.alter)), p.alter < 0 ? 'b' : '#');
+    base::String s = base::String::repeated("CDEFGAB"[static_cast<int>(p.step)], 1);
+    s.append_repeated(p.alter < 0 ? 'b' : '#', static_cast<usize>(std::abs(p.alter)));
     base::format_to(s, "{}", p.octave);
     return s;
 }
@@ -485,7 +485,7 @@ Json music_result(const engrave::MusicWindow &w, bool ids) {
                 usize shared = 0;
                 const usize max_shared = base::min(open_tuplets.size(), e.tuplet_path.size());
                 while (shared < max_shared && open_tuplets[shared] == e.tuplet_path[shared]) ++shared;
-                summary.append(base::String(open_tuplets.size() - shared, ')'));
+                summary.append(base::String::repeated(')', open_tuplets.size() - shared));
                 summary.append(" ");
                 if (e.offset != end) summary.append("@" + offset_str + " ");
                 for (usize depth = shared; depth < e.tuplet_path.size(); ++depth) {
@@ -509,7 +509,7 @@ Json music_result(const engrave::MusicWindow &w, bool ids) {
                 open_tuplets = e.tuplet_path;
                 events_arr.emplace_back(base::move(j));
             }
-            summary.append(base::String(open_tuplets.size(), ')'));
+            summary.append(base::String::repeated(')', open_tuplets.size()));
             base::JsonObject voice_obj = base::JsonObject::sorted();
             voice_obj.set("events", Json(base::move(events_arr)));
             voice_obj.set("staff", v.staff + 1);

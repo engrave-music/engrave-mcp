@@ -281,10 +281,10 @@ Result<engrave::Fraction> fraction(const Json &j) {
     if (!s) return base::Unexpected(invalid_error("expected an exact fraction string"));
     if (*s == "0") return engrave::Fraction{0, 1};
     const auto slash = s->find('/');
-    if (slash == base::StrView::npos) return base::Unexpected(invalid_error("expected numerator/denominator"));
-    auto n = signed_decimal(s->substr(0, slash));
+    if (!slash) return base::Unexpected(invalid_error("expected numerator/denominator"));
+    auto n = signed_decimal(s->substr(0, *slash));
     if (!n) return base::Unexpected(base::move(n.error()));
-    auto d = signed_decimal(s->substr(slash + 1));
+    auto d = signed_decimal(s->substr(*slash + 1));
     if (!d) return base::Unexpected(base::move(d.error()));
     if (*d <= 0) return base::Unexpected(invalid_error("fraction denominator must be positive"));
     return engrave::Fraction{*n, *d};
@@ -308,10 +308,8 @@ Result<engrave::RelativePosition> relative_position(const Json &j) {
     if (!parsed) return base::Unexpected(decode_error(parsed.error()));
     const auto &w = *parsed;
     // The wire ordinals are 1-based and validated positive; the engine counts from 0.
-    return engrave::RelativePosition{{w.measure - 1},
-                                     (w.staff.has_value() ? w.staff.value() : 1) - 1,
-                                     (w.voice.has_value() ? w.voice.value() : 1) - 1,
-                                     w.offset.has_value() ? w.offset.value() : engrave::Fraction{0, 1}};
+    return engrave::RelativePosition{
+        {w.measure - 1}, w.staff.value_or(1) - 1, w.voice.value_or(1) - 1, w.offset.value_or(engrave::Fraction{0, 1})};
 }
 
 Result<engrave::EditAddress> edit_address(const Json &j) {
@@ -332,11 +330,9 @@ engrave::Address address_from_wire(AddressWire &&wire) {
             if constexpr (base::SameAs<T, SegmentAddressWire>) {
                 return engrave::SegmentAddress{w.measure, w.staff - 1, w.voice - 1, w.tick, base::move(w.segment_kind)};
             } else if constexpr (base::SameAs<T, PageAddressWire>) {
-                engrave::ScoreSel sel{w.excerpt.has_value() ? base::Optional(w.excerpt.value()) : base::nullopt};
-                return engrave::PageAddress{sel, w.index};
+                return engrave::PageAddress{engrave::ScoreSel{w.excerpt}, w.index};
             } else if constexpr (base::SameAs<T, SystemAddressWire>) {
-                engrave::ScoreSel sel{w.excerpt.has_value() ? base::Optional(w.excerpt.value()) : base::nullopt};
-                return engrave::SystemAddress{sel, w.page, w.index};
+                return engrave::SystemAddress{engrave::ScoreSel{w.excerpt}, w.page, w.index};
             } else {
                 return engrave::SpannerSegmentAddress{w.spanner, w.index};
             }
@@ -413,7 +409,7 @@ Result<engrave::Value> value(const Json &j, engrave::ValueKind type, base::StrVi
     if (j.is_null()) return Value{std::monostate{}};
     switch (type) {
         case ValueKind::BOOL:
-            if (const auto b = j.try_bool()) return Value{*b};
+            if (const auto b = j.try_bool(); b.has_value()) return Value{*b};
             break;
         case ValueKind::INT:
             if (const auto n = j.try_int<i64>()) return Value{*n};

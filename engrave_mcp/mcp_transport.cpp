@@ -221,6 +221,20 @@ bool is_operation_aborted(const std::exception_ptr &error) noexcept {
     }
 }
 
+struct QueueState {
+    std::deque<ReaderEvent> queue;
+    usize queued_bytes = 0;
+    bool drain_scheduled = false;
+};
+
+struct OutputState {
+    std::deque<OutputMessage> messages;
+    usize budget_used = 0;
+    usize message_slots = 0;
+    bool abort = false;
+    bool graceful_stop = false;
+};
+
 struct Session : std::enable_shared_from_this<Session> {
     Session(asio::io_context &ioc, UniqueFn<Json()> list_tools, UniqueFn<bool(base::StrView)> tool_exists, AsyncToolCall call_tool,
             UniqueFn<void()> shutdown)
@@ -308,7 +322,7 @@ private:
         {
             // Pair the state change with the mutex so a reader already inside
             // CondVar::wait cannot miss the wake-up.
-            base::LockGuard lock(queue_mutex_);
+            auto state = queue_state_.lock();
             stop_reader_.store(true, std::memory_order_seq_cst);
         }
         queue_cv_.notify_all();
@@ -524,15 +538,15 @@ private:
             const usize line_bytes = event.kind == ReaderEvent::Kind::LINE ? event.data.size() : 0;
 
             {
-                base::UniqueLock lock(queue_mutex_);
-                queue_cv_.wait(lock, [&] {
+                auto state = queue_state_.lock();
+                queue_cv_.wait(state, [&](const QueueState &s) {
                     if (stop_reader_.load(std::memory_order_acquire) || fatal_.load(std::memory_order_acquire)) {
                         return true;
                     }
-                    if (queue_.size() >= k_max_pending_lines) {
+                    if (s.queue.size() >= k_max_pending_lines) {
                         return false;
                     }
-                    if (line_bytes != 0 && queued_bytes_ + line_bytes > k_max_pending_bytes) {
+                    if (line_bytes != 0 && s.queued_bytes + line_bytes > k_max_pending_bytes) {
                         return false;
                     }
                     return true;
@@ -542,10 +556,10 @@ private:
                     return false;
                 }
 
-                queue_.push_back(base::move(event));
-                queued_bytes_ += line_bytes;
-                if (!drain_scheduled_) {
-                    drain_scheduled_ = true;
+                state->queue.push_back(base::move(event));
+                state->queued_bytes += line_bytes;
+                if (!state->drain_scheduled) {
+                    state->drain_scheduled = true;
                     schedule = true;
                 }
             }
@@ -595,8 +609,8 @@ private:
     void request_writer_abort() noexcept {
         writer_abort_.store(true, std::memory_order_seq_cst);
         {
-            base::LockGuard lock(out_mutex_);
-            out_abort_ = true;
+            auto out = out_state_.lock();
+            out->abort = true;
         }
         out_cv_.notify_all();
 #if defined(_WIN32)
@@ -615,15 +629,15 @@ private:
     }
 
     // Tracks an in-flight stdout byte write under stdout_mutex without holding
-    // state_mutex across the OS write call.
+    // publication_gate.state across the OS write call.
     struct StdoutWriteScope {
         bool active = false;
         bool failed = false;
 
         bool enter() noexcept {
-            base::LockGuard lock(publication_gate.state_mutex);
+            auto gate = publication_gate.state.lock();
             if (publication_gate.closing.load(std::memory_order_acquire)) return false;
-            ++publication_gate.active_stdout_writes;
+            ++gate->active_stdout_writes;
             active = true;
             return true;
         }
@@ -631,8 +645,8 @@ private:
         ~StdoutWriteScope() noexcept {
             if (!active) return;
             {
-                base::LockGuard lock(publication_gate.state_mutex);
-                --publication_gate.active_stdout_writes;
+                auto gate = publication_gate.state.lock();
+                --gate->active_stdout_writes;
                 if (failed) publication_gate.closing.store(true, std::memory_order_release);
             }
             publication_gate.state_cv.notify_all();
@@ -643,29 +657,29 @@ private:
         for (;;) {
             OutputMessage output;
             {
-                base::UniqueLock lock(out_mutex_);
-                out_cv_.wait(lock, [&] {
-                    return writer_abort_.load(std::memory_order_acquire) || out_abort_ || !out_messages_.empty() || out_graceful_stop_;
+                auto out = out_state_.lock();
+                out_cv_.wait(out, [&](const OutputState &s) {
+                    return writer_abort_.load(std::memory_order_acquire) || s.abort || !s.messages.empty() || s.graceful_stop;
                 });
 
-                if (writer_abort_.load(std::memory_order_acquire) || out_abort_) {
+                if (writer_abort_.load(std::memory_order_acquire) || out->abort) {
                     return;
                 }
-                if (out_messages_.empty()) {
-                    if (out_graceful_stop_) {
+                if (out->messages.empty()) {
+                    if (out->graceful_stop) {
                         return;
                     }
                     continue;
                 }
 
-                output = base::move(out_messages_.front());
-                out_messages_.pop_front();
+                output = base::move(out->messages.front());
+                out->messages.pop_front();
             }
 
             const auto &message = output.wire;
             bool written = false;
             {
-                base::LockGuard stdout_lock(publication_gate.stdout_mutex);
+                auto stdout_lock = publication_gate.stdout_mutex.lock();
                 StdoutWriteScope write_scope;
                 if (!write_scope.enter()) return;
                 written = write_report_bytes(message);
@@ -675,14 +689,14 @@ private:
             }
 
             {
-                base::LockGuard lock(out_mutex_);
-                if (out_budget_used_ >= message.size()) {
-                    out_budget_used_ -= message.size();
+                auto out = out_state_.lock();
+                if (out->budget_used >= message.size()) {
+                    out->budget_used -= message.size();
                 } else {
-                    out_budget_used_ = 0;
+                    out->budget_used = 0;
                 }
-                if (out_message_slots_ > 0) {
-                    --out_message_slots_;
+                if (out->message_slots > 0) {
+                    --out->message_slots;
                 }
             }
 
@@ -721,9 +735,9 @@ private:
         auto fence_failure = [this](const char *reason) noexcept {
             publication_gate.mark_closing();
             {
-                base::LockGuard output_lock(out_mutex_);
-                out_abort_ = true;
-                out_messages_.clear();
+                auto out = out_state_.lock();
+                out->abort = true;
+                out->messages.clear();
             }
             out_cv_.notify_all();
             return reason;
@@ -754,7 +768,7 @@ private:
             if (wire.size() > k_max_response_bytes) return fence_failure("published report exceeds limit");
             bool written = false;
             {
-                base::LockGuard stdout_lock(publication_gate.stdout_mutex);
+                auto stdout_lock = publication_gate.stdout_mutex.lock();
                 StdoutWriteScope write_scope;
                 if (write_scope.enter()) {
                     written = write_report_bytes(wire);
@@ -848,17 +862,17 @@ private:
     }
 
     [[noreturn]] void post_writer_failure(const char *reason) noexcept {
+        bool primary = false;
         {
-            base::UniqueLock lock(publication_gate.state_mutex);
+            auto gate = publication_gate.state.lock();
             publication_gate.closing.store(true, std::memory_order_release); // fences both admission and queued owner starts
-            const bool primary = !publication_gate.exit74_claimed;
-            if (primary) publication_gate.exit74_claimed = true;
-            lock.unlock();
-            publication_gate.state_cv.notify_all();
-            if (!primary) {
-                lock.lock();
-                publication_gate.state_cv.wait(lock, [] { return false; });
-            }
+            primary = !gate->exit74_claimed;
+            if (primary) gate->exit74_claimed = true;
+        }
+        publication_gate.state_cv.notify_all();
+        if (!primary) {
+            auto gate = publication_gate.state.lock();
+            publication_gate.state_cv.wait(gate, [] { return false; });
         }
         if (test_hooks_enabled()) {
             if (const auto *barrier = std::getenv("ENGRAVE_MCP_TEST_CLOSING_BARRIER")) {
@@ -870,9 +884,9 @@ private:
             }
         }
         {
-            base::LockGuard output_lock(out_mutex_);
-            out_abort_ = true;
-            out_messages_.clear();
+            auto out = out_state_.lock();
+            out->abort = true;
+            out->messages.clear();
         }
         out_cv_.notify_all();
         // Active owner and audio-lane tasks clean up their staging; active exports
@@ -881,9 +895,9 @@ private:
         // possibly unfinished cleanup.
         bool cleaned = false;
         {
-            base::UniqueLock lock(publication_gate.state_mutex);
-            cleaned = publication_gate.state_cv.wait_for(lock, base::Duration::ms(500), [] {
-                return publication_gate.active_tasks == 0 && publication_gate.active_publications == 0;
+            auto gate = publication_gate.state.lock();
+            cleaned = publication_gate.state_cv.wait_for(gate, base::Duration::ms(500), [](const PublicationGate::State &s) {
+                return s.active_tasks == 0 && s.active_publications == 0;
             });
         }
         try {
@@ -910,36 +924,36 @@ private:
     }
 
     bool output_closed() noexcept {
-        base::LockGuard lock(out_mutex_);
-        return out_abort_ || out_graceful_stop_ || writer_abort_.load(std::memory_order_acquire);
+        auto out = out_state_.lock();
+        return out->abort || out->graceful_stop || writer_abort_.load(std::memory_order_acquire);
     }
 
     bool try_reserve_output(usize bytes) noexcept {
-        base::LockGuard lock(out_mutex_);
-        if (out_abort_ || out_graceful_stop_ || writer_abort_.load(std::memory_order_acquire)) {
+        auto out = out_state_.lock();
+        if (out->abort || out->graceful_stop || writer_abort_.load(std::memory_order_acquire)) {
             return false;
         }
-        if (out_message_slots_ >= k_max_output_messages) {
+        if (out->message_slots >= k_max_output_messages) {
             return false;
         }
-        if (out_budget_used_ + bytes > k_output_budget_bytes) {
+        if (out->budget_used + bytes > k_output_budget_bytes) {
             return false;
         }
-        out_budget_used_ += bytes;
-        ++out_message_slots_;
+        out->budget_used += bytes;
+        ++out->message_slots;
         return true;
     }
 
     void release_output_reservation(usize reserved) noexcept {
         {
-            base::LockGuard lock(out_mutex_);
-            if (out_budget_used_ >= reserved) {
-                out_budget_used_ -= reserved;
+            auto out = out_state_.lock();
+            if (out->budget_used >= reserved) {
+                out->budget_used -= reserved;
             } else {
-                out_budget_used_ = 0;
+                out->budget_used = 0;
             }
-            if (out_message_slots_ > 0) {
-                --out_message_slots_;
+            if (out->message_slots > 0) {
+                --out->message_slots;
             }
         }
         resume_output_waiters();
@@ -948,37 +962,37 @@ private:
     bool commit_output(usize reserved, std::string &message) noexcept {
         const usize actual = message.size();
         try {
-            base::LockGuard lock(out_mutex_);
-            if (out_abort_ || writer_abort_.load(std::memory_order_acquire)) {
-                if (out_budget_used_ >= reserved) {
-                    out_budget_used_ -= reserved;
+            auto out = out_state_.lock();
+            if (out->abort || writer_abort_.load(std::memory_order_acquire)) {
+                if (out->budget_used >= reserved) {
+                    out->budget_used -= reserved;
                 } else {
-                    out_budget_used_ = 0;
+                    out->budget_used = 0;
                 }
-                if (out_message_slots_ > 0) {
-                    --out_message_slots_;
+                if (out->message_slots > 0) {
+                    --out->message_slots;
                 }
                 return false;
             }
             try {
-                out_messages_.push_back({base::move(message)});
+                out->messages.push_back({base::move(message)});
             } catch (...) {
-                if (out_budget_used_ >= reserved) {
-                    out_budget_used_ -= reserved;
+                if (out->budget_used >= reserved) {
+                    out->budget_used -= reserved;
                 } else {
-                    out_budget_used_ = 0;
+                    out->budget_used = 0;
                 }
-                if (out_message_slots_ > 0) {
-                    --out_message_slots_;
+                if (out->message_slots > 0) {
+                    --out->message_slots;
                 }
                 return false;
             }
-            if (out_budget_used_ >= reserved) {
-                out_budget_used_ -= reserved;
+            if (out->budget_used >= reserved) {
+                out->budget_used -= reserved;
             } else {
-                out_budget_used_ = 0;
+                out->budget_used = 0;
             }
-            out_budget_used_ += actual;
+            out->budget_used += actual;
         } catch (...) {
             return false;
         }
@@ -1106,8 +1120,8 @@ private:
 
     void start_drain() noexcept {
         if (fatal_.load(std::memory_order_acquire)) {
-            base::LockGuard lock(queue_mutex_);
-            drain_scheduled_ = false;
+            auto state = queue_state_.lock();
+            state->drain_scheduled = false;
             return;
         }
         try {
@@ -1115,8 +1129,8 @@ private:
             asio::co_spawn(ioc_.get_executor(), [self]() -> asio::awaitable<void> { co_await self->drain_loop(); }, asio::detached);
         } catch (...) {
             {
-                base::LockGuard lock(queue_mutex_);
-                drain_scheduled_ = false;
+                auto state = queue_state_.lock();
+                state->drain_scheduled = false;
             }
             fatal_shutdown("cannot start MCP input dispatcher");
         }
@@ -1128,24 +1142,24 @@ private:
             for (;;) {
                 ReaderEvent event;
                 {
-                    base::LockGuard lock(queue_mutex_);
-                    if (fatal_.load(std::memory_order_acquire) || queue_.empty()) {
-                        drain_scheduled_ = false;
+                    auto state = queue_state_.lock();
+                    if (fatal_.load(std::memory_order_acquire) || state->queue.empty()) {
+                        state->drain_scheduled = false;
                         break;
                     }
 
-                    event = base::move(queue_.front());
-                    queue_.pop_front();
+                    event = base::move(state->queue.front());
+                    state->queue.pop_front();
                     if (event.kind == ReaderEvent::Kind::LINE) {
-                        queued_bytes_ -= event.data.size();
+                        state->queued_bytes -= event.data.size();
                     }
                 }
                 queue_cv_.notify_all();
 
                 if (!co_await process_event(event)) {
                     {
-                        base::LockGuard lock(queue_mutex_);
-                        drain_scheduled_ = false;
+                        auto state = queue_state_.lock();
+                        state->drain_scheduled = false;
                     }
                     break;
                 }
@@ -1159,8 +1173,8 @@ private:
             }
         } catch (...) {
             {
-                base::LockGuard lock(queue_mutex_);
-                drain_scheduled_ = false;
+                auto state = queue_state_.lock();
+                state->drain_scheduled = false;
             }
             fatal_shutdown("MCP input dispatch failed");
         }
@@ -1453,8 +1467,8 @@ private:
                 const bool first = !target->cancel_requested;
                 target->cancel_requested = true;
                 {
-                    base::LockGuard lock(target->execution->response_mutex);
-                    target->execution->cancel_before_publication = true;
+                    auto response = target->execution->response.lock();
+                    response->cancel_before_publication = true;
                 }
                 publication_gate.notify_state_change();
                 target->cancel->emit(asio::cancellation_type::terminal);
@@ -1483,27 +1497,28 @@ private:
                         // Decoupled exit waits for all committed reports. The
                         // identity check still prevents an old exit killing new work.
                         const char *barrier = test_hooks_enabled() ? std::getenv("ENGRAVE_MCP_TEST_WATCHDOG_BARRIER") : nullptr;
-                        base::Thread watchdog([execution = target->execution, barrier = base::String(barrier ? barrier : ""),
-                                               settle = test_hook_ms("ENGRAVE_MCP_TEST_WATCHDOG_SETTLE_MS", 0, base::Duration::ms(250))] {
+                        const base::String barrier_path(barrier ? barrier : "");
+                        const base::Duration settle = test_hook_ms("ENGRAVE_MCP_TEST_WATCHDOG_SETTLE_MS", 0, base::Duration::ms(250));
+                        const bool spawned = base::Thread::spawn_detached([execution = target->execution, barrier_path, settle] {
                             // The barrier replaces the settle delay so tests can order the
                             // fence check after another request's publication starts.
-                            if (barrier.empty()) {
+                            if (barrier_path.empty()) {
                                 base::this_thread::sleep_for(settle);
                             } else {
-                                while (!engrave::fs::exists(barrier)) {
+                                while (!engrave::fs::exists(barrier_path)) {
                                     base::this_thread::sleep_for(base::Duration::ms(1));
                                 }
                             }
-                            base::UniqueLock lock(publication_gate.state_mutex);
+                            auto gate = publication_gate.state.lock();
                             if (!publication_gate.closing.load(std::memory_order_acquire) &&
-                                (publication_gate.active_publications > 0 || publication_gate.active_stdout_writes > 0)) {
+                                (gate->active_publications > 0 || gate->active_stdout_writes > 0)) {
                                 if (test_hooks_enabled()) {
                                     std::fprintf(stderr, "WATCHDOG_LOCK_WAITING\n");
                                     std::fflush(stderr);
                                 }
-                                publication_gate.state_cv.wait(lock, [] {
+                                publication_gate.state_cv.wait(gate, [](const PublicationGate::State &s) {
                                     return publication_gate.closing.load(std::memory_order_acquire) ||
-                                           (publication_gate.active_publications == 0 && publication_gate.active_stdout_writes == 0);
+                                           (s.active_publications == 0 && s.active_stdout_writes == 0);
                                 });
                             }
                             if (!publication_gate.closing.load(std::memory_order_acquire) &&
@@ -1511,7 +1526,56 @@ private:
                                 std::_Exit(70);
                             }
                         });
-                        watchdog.detach();
+                        if (!spawned) {
+                            // Keep the session loop dispatching if the OS rejects thread creation.
+                            asio::co_spawn(
+                                self->ioc_,
+                                [self, execution = target->execution, barrier_path, settle]() -> asio::awaitable<void> {
+                                    asio::steady_timer fallback(self->ioc_);
+                                    if (barrier_path.empty()) {
+                                        fallback.expires_after(asio::chrono::milliseconds(settle.as_ms()));
+                                        auto [ec] = co_await fallback.async_wait(asio::as_tuple(asio::use_awaitable));
+                                        if (ec) co_return;
+                                    } else {
+                                        while (!engrave::fs::exists(barrier_path)) {
+                                            if (publication_gate.closing.load(std::memory_order_acquire) ||
+                                                execution->state.load(std::memory_order_acquire) != ExecutionState::WATCHDOG_TERMINATING) {
+                                                co_return;
+                                            }
+                                            fallback.expires_after(asio::chrono::milliseconds(1));
+                                            auto [ec] = co_await fallback.async_wait(asio::as_tuple(asio::use_awaitable));
+                                            if (ec) co_return;
+                                        }
+                                    }
+                                    bool logged_wait = false;
+                                    for (;;) {
+                                        if (publication_gate.closing.load(std::memory_order_acquire) ||
+                                            execution->state.load(std::memory_order_acquire) != ExecutionState::WATCHDOG_TERMINATING) {
+                                            co_return;
+                                        }
+                                        {
+                                            auto gate = publication_gate.state.lock();
+                                            if (!publication_gate.closing.load(std::memory_order_acquire) &&
+                                                gate->active_publications == 0 && gate->active_stdout_writes == 0) {
+                                                if (execution->state.load(std::memory_order_acquire) ==
+                                                    ExecutionState::WATCHDOG_TERMINATING) {
+                                                    std::_Exit(70);
+                                                }
+                                                co_return;
+                                            }
+                                        }
+                                        if (!logged_wait && test_hooks_enabled()) {
+                                            logged_wait = true;
+                                            std::fprintf(stderr, "WATCHDOG_LOCK_WAITING\n");
+                                            std::fflush(stderr);
+                                        }
+                                        fallback.expires_after(asio::chrono::milliseconds(1));
+                                        auto [ec] = co_await fallback.async_wait(asio::as_tuple(asio::use_awaitable));
+                                        if (ec) co_return;
+                                    }
+                                },
+                                asio::detached);
+                        }
                         if (!target->modern) {
                             asio::co_spawn(
                                 self->ioc_,
@@ -1786,16 +1850,16 @@ private:
             return;
         }
         {
-            base::LockGuard lock(queue_mutex_);
-            if (drain_scheduled_ || !queue_.empty()) {
+            auto state = queue_state_.lock();
+            if (state->drain_scheduled || !state->queue.empty()) {
                 return;
             }
         }
 
         writer_stop_requested_ = true;
         {
-            base::LockGuard lock(out_mutex_);
-            out_graceful_stop_ = true;
+            auto out = out_state_.lock();
+            out->graceful_stop = true;
         }
         out_cv_.notify_all();
     }
@@ -1846,22 +1910,14 @@ private:
 
     // Reader admission queue. Only the reader thread waits on queue_cv_; the
     // io/session thread merely locks briefly to pop or enqueue.
-    base::Mutex queue_mutex_;
+    base::Mutex<QueueState> queue_state_;
     base::CondVar queue_cv_;
-    std::deque<ReaderEvent> queue_;
-    usize queued_bytes_ = 0;
-    bool drain_scheduled_ = false;
     std::atomic<bool> stop_reader_{false};
 
     // Output admission and writer exchange. The byte budget covers reserved,
     // queued and currently-writing messages.
-    base::Mutex out_mutex_;
+    base::Mutex<OutputState> out_state_;
     base::CondVar out_cv_;
-    std::deque<OutputMessage> out_messages_;
-    usize out_budget_used_ = 0;
-    usize out_message_slots_ = 0;
-    bool out_abort_ = false;
-    bool out_graceful_stop_ = false;
     bool writer_stop_requested_ = false;
     std::atomic<bool> writer_abort_{false};
     std::atomic<bool> writer_exited_{false};

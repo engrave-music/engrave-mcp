@@ -12,12 +12,9 @@ namespace music {
 
 // Decouples stdout wire serialization, short-lived task/publication state, and
 // lock-free staging cleanup counters under an acyclic lock order:
-//   stdout_mutex -> state_mutex -> RequestExecution::response_mutex.
-// state_mutex is never held across disk flush, stdout writes, or sleeps.
-struct PublicationGate {
-    base::Mutex stdout_mutex;
-    base::Mutex state_mutex;
-    base::CondVar state_cv;
+//   stdout_mutex -> state -> RequestExecution::response.
+// state is never held across disk flush, stdout writes, or sleeps.
+struct PublicationGateState {
     // Requests running on the owner thread or the audio lane. An audio export
     // counts once, from its owner-thread setup until its lane task ends.
     usize active_tasks = 0;
@@ -26,19 +23,27 @@ struct PublicationGate {
     // Threads currently inside write_report_bytes().
     usize active_stdout_writes = 0;
     bool exit74_claimed = false;
+};
+
+struct PublicationGate {
+    using State = PublicationGateState;
+
+    base::Mutex<void> stdout_mutex;
+    base::Mutex<State> state;
+    base::CondVar state_cv;
     std::atomic<bool> closing{false};
     std::atomic<usize> cleanup_failures{0};
 
     void mark_closing() noexcept {
         {
-            base::LockGuard lock(state_mutex);
+            auto guard = state.lock();
             closing.store(true, std::memory_order_release);
         }
         state_cv.notify_all();
     }
 
     void notify_state_change() noexcept {
-        { base::LockGuard lock(state_mutex); }
+        { auto guard = state.lock(); }
         state_cv.notify_all();
     }
 };
@@ -63,8 +68,8 @@ struct PublicationScope {
         if (!active_) return;
         active_ = false;
         {
-            base::LockGuard lock(publication_gate.state_mutex);
-            --publication_gate.active_publications;
+            auto guard = publication_gate.state.lock();
+            --guard->active_publications;
         }
         publication_gate.state_cv.notify_all();
     }
@@ -82,22 +87,27 @@ enum class ExecutionState : i32 {
     WATCHDOG_TERMINATING = 5,
 };
 
+struct RequestResponseState {
+    bool report_sent = false;
+    bool cancel_before_publication = false;
+};
+
 struct RequestExecution {
+    using ResponseState = RequestResponseState;
+
     std::atomic<ExecutionState> state{ExecutionState::QUEUED};
     UniqueFn<const char *(Json)> report;
     UniqueFn<void(const char *)> abort_transport;
-    mutable base::Mutex response_mutex;
-    bool report_sent = false;
-    bool cancel_before_publication = false;
+    mutable base::Mutex<ResponseState> response;
 
     void mark_report_sent() {
-        base::LockGuard lock(response_mutex);
-        report_sent = true;
+        auto guard = response.lock();
+        guard->report_sent = true;
     }
 
     bool was_reported() const {
-        base::LockGuard lock(response_mutex);
-        return report_sent;
+        auto guard = response.lock();
+        return guard->report_sent;
     }
 };
 

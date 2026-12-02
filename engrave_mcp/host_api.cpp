@@ -43,7 +43,9 @@ struct CancelPoll {
 
     bool operator()() const noexcept { return flag->load(std::memory_order_acquire); }
 
-    engrave::FnRef<bool()> fn() const noexcept { return flag ? engrave::FnRef<bool()>(*this) : engrave::FnRef<bool()>{}; }
+    base::Optional<engrave::FnRef<bool()>> fn() const noexcept {
+        return flag ? base::Optional<engrave::FnRef<bool()>>(*this) : base::nullopt;
+    }
 };
 
 base::String nonce() {
@@ -83,8 +85,8 @@ Result<std::shared_ptr<const AssetFile>> copy_asset(base::StrView source) {
     for (i32 attempt = 0; attempt < 16; ++attempt) {
         result->directory = engrave::fs::join(*temp, "engrave-mcp-asset-" + nonce());
         const auto created = engrave::fs::create_directory(result->directory);
-        if (created && *created) break;
-        if (!created && created.error().code != std::errc::file_exists) {
+        if (created.is_ok() && *created) break;
+        if (created.is_err() && created.error().code != std::errc::file_exists) {
             return base::Unexpected(HostError{"Io", "cannot create runtime asset directory: " + created.error().message});
         }
         result->directory.clear();
@@ -114,7 +116,7 @@ Result<bool> same_asset(base::StrView a, base::StrView b) {
         auto xn = left->read(x);
         auto yn = right->read(y);
         if (!xn || !yn) return base::Unexpected(HostError{"Io", "cannot compare retained fonts"});
-        if (*xn != *yn || !base::equal(x.begin(), x.begin() + *xn, y.begin())) return false;
+        if (*xn != *yn || !base::equal(x.begin(), x.begin() + *xn, y.begin(), y.begin() + *yn)) return false;
         if (*xn == 0) break;
     }
     return true;
@@ -132,13 +134,11 @@ Json boundary(F &&fn) {
     }
 }
 
-base::Optional<u64> opt_revision(const base::JsonNullable<detail::WireRevision> &rev) noexcept {
-    return rev.has_value() ? base::Optional<u64>(rev.value().value) : base::nullopt;
+base::Optional<u64> opt_revision(const base::Optional<detail::WireRevision> &rev) noexcept {
+    return rev ? base::Optional<u64>(rev->value) : base::nullopt;
 }
 
-engrave::ScoreSel opt_score(const base::JsonNullable<engrave::ElementId> &excerpt) noexcept {
-    return engrave::ScoreSel{excerpt.has_value() ? base::Optional<engrave::ElementId>(excerpt.value()) : base::nullopt};
-}
+engrave::ScoreSel opt_score(const base::Optional<engrave::ElementId> &excerpt) noexcept { return engrave::ScoreSel{excerpt}; }
 
 Result<void> check_utf8_path(base::StrView path) {
     if (!engrave::fs::is_valid_utf8(path)) return base::Unexpected(invalid_error("path is not valid UTF-8"));
@@ -158,7 +158,8 @@ Result<base::Vec<u8>> base64(base::StrView s) {
     if (!s.empty() && s.back() == '=') ++padding;
     if (s.size() > 1 && s[s.size() - 2] == '=') ++padding;
     constexpr base::StrView alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    if (s.size() % 4 || s.find_first_not_of(alphabet) < s.size() - padding) {
+    const auto bad = s.find_first_not_of(alphabet);
+    if (s.size() % 4 || (bad && *bad < s.size() - padding)) {
         return base::Unexpected(invalid_error("data: invalid encoding; expected padded base64"));
     }
     const auto size = s.size() / 4 * 3 - padding;
@@ -217,7 +218,22 @@ struct RuntimeAssets {
     base::Vec<std::shared_ptr<const AssetFile>> fonts, soundfonts;
 };
 
+namespace {
+engrave::EngineOptions build_asset_options(const engrave::EngineOptions &options, const RuntimeAssets &assets) {
+    auto result = options;
+    result.fonts.clear();
+    result.soundfonts.clear();
+    for (const auto &f : assets.fonts) result.fonts.push_back(f->file);
+    for (const auto &f : assets.soundfonts) result.soundfonts.push_back(f->file);
+    return result;
+}
+} // namespace
+
 struct HostApi::Impl {
+    Impl(engrave::EngineOptions opts, ExportLimits lim, std::shared_ptr<const RuntimeAssets> asset_set,
+         base::Box<engrave::Engine> eng) noexcept
+        : options(base::move(opts)), limits(lim), assets(base::move(asset_set)), engine(base::move(eng)) {}
+
     base::ThreadId owner = base::this_thread::id();
     base::String session = nonce();
     u64 next = 1;
@@ -266,25 +282,17 @@ struct HostApi::Impl {
         return {};
     }
 
-    engrave::EngineOptions asset_options() const {
-        auto result = options;
-        result.fonts.clear();
-        result.soundfonts.clear();
-        for (const auto &f : assets->fonts) result.fonts.push_back(f->file);
-        for (const auto &f : assets->soundfonts) result.soundfonts.push_back(f->file);
-        return result;
-    }
+    engrave::EngineOptions asset_options() const { return build_asset_options(options, *assets); }
 };
 
 HostApi::HostApi(PrivateTag, base::Box<Impl> impl) : impl_(base::move(impl)) {}
 
 HostApi::~HostApi() {
-    if (impl_ && base::this_thread::id() != impl_->owner) std::terminate();
+    if (base::this_thread::id() != impl_->owner) std::terminate();
 }
 
 Result<base::Box<HostApi>> HostApi::create(const engrave::EngineOptions &options, ExportLimits limits) {
     try {
-        auto impl = base::make_box<Impl>();
         auto assets = std::make_shared<RuntimeAssets>();
         for (const auto &f : options.fonts) {
             auto copied = copy_asset(f);
@@ -296,22 +304,20 @@ Result<base::Box<HostApi>> HostApi::create(const engrave::EngineOptions &options
             if (!copied) return base::Unexpected(base::move(copied.error()));
             assets->soundfonts.push_back(base::move(*copied));
         }
-        impl->assets = base::move(assets);
-        impl->options = options;
-        impl->limits = limits;
+        engrave::EngineOptions resolved_options = options;
         if (!options.resources.empty()) {
             auto abs = engrave::fs::absolute(options.resources);
             if (!abs) return base::Unexpected(HostError{"Io", abs.error().message});
-            impl->options.resources = base::move(*abs);
+            resolved_options.resources = base::move(*abs);
         }
         if (!options.cache_dir.empty()) {
             auto abs = engrave::fs::absolute(options.cache_dir);
             if (!abs) return base::Unexpected(HostError{"Io", abs.error().message});
-            impl->options.cache_dir = base::move(*abs);
+            resolved_options.cache_dir = base::move(*abs);
         }
-        auto engine = engrave::Engine::create(impl->asset_options());
+        auto engine = engrave::Engine::create(build_asset_options(resolved_options, *assets));
         if (!engine) return base::Unexpected(api_error(engine.error()));
-        impl->engine = base::move(*engine);
+        auto impl = base::make_box<Impl>(base::move(resolved_options), limits, base::move(assets), base::move(*engine));
         return base::make_box<HostApi>(PrivateTag{}, base::move(impl));
     } catch (const std::exception &e) {
         return base::Unexpected(HostError{"EngineFailure", e.what()});
@@ -332,16 +338,20 @@ Json HostApi::open(const Json &j) {
             options.filename_hint = base::move(args.filename_hint).value();
         }
         options.strict_ids = args.strict_ids;
-        engrave::Result<base::Box<engrave::Document>> opened;
-        if (args.path.has_value()) {
-            if (auto ok = check_utf8_path(args.path.value()); !ok) return base::Unexpected(base::move(ok.error()));
-            opened = impl_->engine->open(args.path.value(), options);
-        } else {
-            auto bytes = base64(args.data.value());
+        auto opened = [&]() -> Result<base::Box<engrave::Document>> {
+            if (args.path.has_value()) {
+                if (auto ok = check_utf8_path(*args.path); !ok) return base::Unexpected(base::move(ok.error()));
+                auto doc = impl_->engine->open(*args.path, options);
+                if (!doc) return base::Unexpected(api_error(doc.error()));
+                return base::move(*doc);
+            }
+            auto bytes = base64(*args.data);
             if (!bytes) return base::Unexpected(base::move(bytes.error()));
-            opened = impl_->engine->open(*bytes, options);
-        }
-        if (!opened) return base::Unexpected(api_error(opened.error()));
+            auto doc = impl_->engine->open(*bytes, options);
+            if (!doc) return base::Unexpected(api_error(doc.error()));
+            return base::move(*doc);
+        }();
+        if (!opened) return base::Unexpected(base::move(opened.error()));
         return impl_->publish(base::move(*opened));
     });
 }
@@ -757,7 +767,7 @@ Json HostApi::configure(const Json &j) {
             bool exists = false;
             for (const auto &existing : impl_->assets->fonts) {
                 auto same = same_asset(existing->file, (*font)->file);
-                if (!same) return base::Unexpected(base::move(same.error()));
+                if (!same.is_ok()) return base::Unexpected(base::move(same.error()));
                 if (*same) {
                     exists = true;
                     break;
