@@ -17,6 +17,7 @@
 #include <engrave/fn.h>
 #include <gtest/gtest.h>
 
+#include "arguments.h"
 #include "containers.h"
 #include "schema_defs.h"
 #include "tool_result.h"
@@ -41,7 +42,7 @@ TEST(Registry, SyntheticPublicationBoundary) {
     // rendering thousands of pages or relying on host path-length limits.
     constexpr base::usize limit = 16u * 1024u * 1024u;
     Json payload = music::json_obj(
-        {{"ok", true}, {"source_revision", "1"}, {"artifacts", music::make_array<Json>()}, {"export_warnings", music::make_array<Json>()}});
+        {{"ok", true}, {"source_revision", "1"}, {"artifacts", music::make_array()}, {"export_warnings", music::make_array()}});
     const base::String path = "/" + base::String(3000, '"') + "/page.svg";
     const Json artifact = music::json_obj({{"mime", "image/svg+xml"}, {"path", path}, {"size", "1"}});
     auto report = [&](int count) {
@@ -71,7 +72,7 @@ TEST(Registry, SyntheticPublicationBoundary) {
     music::add_modern_result_fields(music::json_at(modern_response, "result"));
     EXPECT_LE(music::dump_json(modern_response).size() + 1, limit);
 
-    Json paths = music::make_array<Json>();
+    Json paths = music::make_array();
     for (const auto &entry : payload["artifacts"].elements()) music::json_push(paths, music::json_at(entry, "path"));
     Json fallback_result =
         music::make_tool_result(music::json_obj({{"ok", false},
@@ -82,10 +83,8 @@ TEST(Registry, SyntheticPublicationBoundary) {
     Json fallback_response = music::json_obj({{"jsonrpc", "2.0"}, {"id", id}, {"result", base::move(fallback_result)}});
     EXPECT_LE(music::dump_json(fallback_response).size() + 1, limit);
 
-    const Json small = music::json_obj({{"ok", true},
-                                        {"source_revision", "1"},
-                                        {"artifacts", music::json_array<Json>({artifact})},
-                                        {"export_warnings", music::make_array<Json>()}});
+    const Json small = music::json_obj(
+        {{"ok", true}, {"source_revision", "1"}, {"artifacts", music::json_array({artifact})}, {"export_warnings", music::make_array()}});
     Json small_result = music::make_tool_result(small);
     music::add_modern_result_fields(small_result);
     Json small_response = music::json_obj({{"jsonrpc", "2.0"}, {"id", id}, {"result", base::move(small_result)}});
@@ -94,8 +93,8 @@ TEST(Registry, SyntheticPublicationBoundary) {
 
 TEST(Registry, MusicSummaryAndTypedEvents) {
     Json bar = music::json_obj({{"measure", 1}, {"duration", "3/4"}});
-    const Json payload = music::json_obj(
-        {{"ok", true}, {"revision", "2"}, {"summary", "Bar 1  s1v1 Eb4:3/4"}, {"measures", music::json_array<Json>({bar})}});
+    const Json payload =
+        music::json_obj({{"ok", true}, {"revision", "2"}, {"summary", "Bar 1  s1v1 Eb4:3/4"}, {"measures", music::json_array({bar})}});
     auto result = music::make_tool_result(payload);
     EXPECT_EQ(music::json_sv(result["content"][0]["text"]), "Bar 1  s1v1 Eb4:3/4");
     EXPECT_EQ(music::json_as<Json>(result["structuredContent"]["measures"][0]), bar);
@@ -113,7 +112,7 @@ TEST(Registry, DslSchemaDescribesItsEntryGrammar) {
         EXPECT_TRUE(music::json_as<bool>(music::json_at(music::json_at(tool, "annotations"), "destructiveHint")));
         const auto &lane =
             music::json_at(music::json_at(music::json_at(music::json_at(tool, "inputSchema"), "properties"), "lanes"), "items");
-        EXPECT_EQ(music::json_at(lane, "required"), music::json_array<Json>({"measure", "content"}));
+        EXPECT_EQ(music::json_at(lane, "required"), music::json_array({"measure", "content"}));
         EXPECT_FALSE(music::json_at(lane, "properties").contains("events"));
         const auto &content = music::json_at(music::json_at(lane, "properties"), "content");
         EXPECT_EQ(music::json_at(content, "maxLength"), 65536);
@@ -155,20 +154,20 @@ TEST(Registry, InvalidUtf8Replacement) {
 
     const music::Json nested_invalid =
         music::json_obj({{bad_key, invalid},
-                         {"nested_array", music::json_array<music::Json>({
+                         {"nested_array", music::json_array({
                                               "caf\xC3\xA9",
                                               truncated_val,
-                                              music::json_obj({{inner_bad, music::json_array<music::Json>({invalid, 42, true, nullptr})}}),
+                                              music::json_obj({{inner_bad, music::json_array({invalid, 42, true, nullptr})}}),
                                           })},
                          {"valid_subtree", music::json_obj({{"clef", "G"}, {"glyph", "\xF0\x9F\x8E\xBC"}})}});
-    const music::Json expected_repaired = music::json_obj(
-        {{fixed_key, replaced},
-         {"nested_array", music::json_array<music::Json>({
-                              "caf\xC3\xA9",
-                              fixed_val,
-                              music::json_obj({{inner_fixed, music::json_array<music::Json>({replaced, 42, true, nullptr})}}),
-                          })},
-         {"valid_subtree", music::json_obj({{"clef", "G"}, {"glyph", "\xF0\x9F\x8E\xBC"}})}});
+    const music::Json expected_repaired =
+        music::json_obj({{fixed_key, replaced},
+                         {"nested_array", music::json_array({
+                                              "caf\xC3\xA9",
+                                              fixed_val,
+                                              music::json_obj({{inner_fixed, music::json_array({replaced, 42, true, nullptr})}}),
+                                          })},
+                         {"valid_subtree", music::json_obj({{"clef", "G"}, {"glyph", "\xF0\x9F\x8E\xBC"}})}});
     for (int indent : {-1, 2}) {
         const auto repaired_dump = music::dump_json(nested_invalid, indent);
         EXPECT_TRUE(music::valid_utf8(repaired_dump));
@@ -180,7 +179,7 @@ TEST(Registry, InvalidUtf8Replacement) {
 
     const music::Json valid_tree =
         music::json_obj({{"title", "caf\xC3\xA9 \xF0\x9F\x8E\xBC"},
-                         {"items", music::json_array<music::Json>({1, false, nullptr, music::json_obj({{"key_\xC3\xBC", "val"}})})}});
+                         {"items", music::json_array({1, false, nullptr, music::json_obj({{"key_\xC3\xBC", "val"}})})}});
     for (int indent : {-1, 0, 2}) {
         const auto dumped = music::dump_json(valid_tree, indent);
         EXPECT_TRUE(music::valid_utf8(dumped));
@@ -705,7 +704,7 @@ TEST(Vocabulary, HashContainersTransparentStringLookup) {
 }
 
 TEST(Vocabulary, SortedJsonObject) {
-    music::Json empty = music::make_object<music::Json>();
+    music::Json empty = music::make_object();
     EXPECT_TRUE(empty.empty());
     EXPECT_EQ(empty.size(), 0u);
     EXPECT_TRUE(empty.is_sorted_object());
@@ -716,7 +715,7 @@ TEST(Vocabulary, SortedJsonObject) {
     EXPECT_EQ(empty_obj->find(std::string_view("missing")), empty_obj->end());
     EXPECT_EQ(music::dump_json(empty), "{}");
 
-    music::Json obj = music::make_object<music::Json>();
+    music::Json obj = music::make_object();
     music::json_set(obj, "zeta", 3);
     music::json_set(obj, "alpha", 1);
     music::json_set(obj, "mu", 2);
@@ -760,7 +759,7 @@ TEST(Vocabulary, SortedJsonObject) {
     copied_nested = *copied_nested.find("nested");
     EXPECT_EQ(music::dump_json(copied_nested), R"({"x":null,"y":true})");
 
-    music::Json empty_child_owner = music::json_obj({{"child", music::make_object<music::Json>()}, {"keep", 1}});
+    music::Json empty_child_owner = music::json_obj({{"child", music::make_object()}, {"keep", 1}});
     ASSERT_NE(empty_child_owner.find("child"), nullptr);
     empty_child_owner = *empty_child_owner.find("child");
     EXPECT_EQ(music::dump_json(empty_child_owner), "{}");
@@ -809,76 +808,131 @@ TEST(Vocabulary, BaseStringHashAndNullEmptyStrView) {
     EXPECT_EQ(it_key->second, 88);
 }
 
-} // namespace
+TEST(Vocabulary, HostWireStructsAndEnumCodec) {
+    using namespace music::api::detail;
+    using namespace music::api::detail::args_wire;
 
-namespace registry_reflect_smoke {
+    // ScoreOpenArgs: single-sourced strict_ids default, enum decode, cross-field validation.
+    const auto open_ok = base::from_json_dom<ScoreOpenArgs>(
+        music::json_obj({{"path", "scores/nocturne.mnx"}, {"format", "mnx"}, {"filename_hint", "nocturne.mnx"}}));
+    ASSERT_TRUE(open_ok) << open_ok.error().detail.c_str();
+    ASSERT_TRUE(open_ok->path.has_value());
+    EXPECT_EQ(open_ok->path.value(), "scores/nocturne.mnx");
+    EXPECT_TRUE(open_ok->data.is_absent());
+    ASSERT_TRUE(open_ok->format.has_value());
+    EXPECT_EQ(open_ok->format.value(), engrave::Format::MNX);
+    EXPECT_FALSE(open_ok->strict_ids);
 
-enum class Mode : base::u8 { READ, WRITE };
-using Selector = std::variant<base::i32, base::String>;
+    const auto open_both = base::from_json_dom<ScoreOpenArgs>(music::json_obj({{"path", "a.mscz"}, {"data", "AAAA"}}));
+    ASSERT_FALSE(open_both);
+    EXPECT_EQ(open_both.error().code, base::JsonErrorCode::ConstraintViolated);
+    EXPECT_EQ(decode_error(open_both.error()).message, "path: ambiguous source; expected exactly one of path or data");
 
-struct WireSample {
-    base::String title{};
-    Mode mode = Mode::READ;
-    base::i32 count = 1;
-    base::JsonNullable<Selector> selector{};
-    base::Optional<base::i32> optional_slot{};
-};
+    const auto open_bad_fmt = base::from_json_dom<ScoreOpenArgs>(music::json_obj({{"path", "a.mscz"}, {"format", "aac"}}));
+    ASSERT_FALSE(open_bad_fmt);
+    EXPECT_EQ(open_bad_fmt.error().code, base::JsonErrorCode::ConstraintViolated);
+    EXPECT_EQ(decode_error(open_bad_fmt.error()).message, "format: invalid choice; expected a listed token");
 
-} // namespace registry_reflect_smoke
+    // RuntimeInfoArgs: single-sourced scope default + selector invariants.
+    const auto info_default = base::from_json_dom<RuntimeInfoArgs>(music::make_object());
+    ASSERT_TRUE(info_default) << info_default.error().detail.c_str();
+    EXPECT_EQ(info_default->scope, RuntimeScope::OVERVIEW);
+    EXPECT_TRUE(info_default->query.is_absent());
 
-namespace base {
+    const auto info_null_scope = base::from_json_dom<RuntimeInfoArgs>(music::json_obj({{"scope", nullptr}}));
+    ASSERT_FALSE(info_null_scope);
+    EXPECT_EQ(info_null_scope.error().code, base::JsonErrorCode::ExpectedString);
+    EXPECT_EQ(decode_error(info_null_scope.error()).message, "scope: wrong type; expected a string");
 
-template <>
-struct JsonEnum<registry_reflect_smoke::Mode> {
-    using M = registry_reflect_smoke::Mode;
-    static constexpr Array<Pair<StrView, M>, 2> table{{{"read", M::READ}, {"write", M::WRITE}}};
-};
+    const auto info_bad_selector = base::from_json_dom<RuntimeInfoArgs>(music::json_obj({{"scope", "templates"}, {"query", "piano"}}));
+    ASSERT_FALSE(info_bad_selector);
+    EXPECT_EQ(decode_error(info_bad_selector.error()).message, "query: invalid selector; expected scope instruments");
 
-template <>
-struct JsonMeta<registry_reflect_smoke::Selector> {
-    static constexpr bool by_kind = true;
-};
+    // ExportOptionsWire + AudioTrackWire: variant SoundFontSelector, bit_depth check, range checks.
+    const auto opts_ok = base::from_json_dom<ExportOptionsWire>(
+        music::json_obj({{"bit_depth", 24},
+                         {"master_volume_db", -3.5},
+                         {"tracks", music::json_array({music::json_obj({{"track", 0}, {"soundfont", "piano.sf3"}, {"mute", true}}),
+                                                       music::json_obj({{"track", 1}, {"soundfont", 0}}),
+                                                       music::json_obj({{"track", 2}, {"soundfont", nullptr}})})}}));
+    ASSERT_TRUE(opts_ok) << opts_ok.error().detail.c_str();
+    ASSERT_TRUE(opts_ok->bit_depth.has_value());
+    EXPECT_EQ(opts_ok->bit_depth.value(), 24);
+    ASSERT_TRUE(opts_ok->tracks.has_value());
+    ASSERT_EQ(opts_ok->tracks.value().size(), 3u);
+    ASSERT_TRUE(opts_ok->tracks.value()[0].soundfont.has_value());
+    EXPECT_EQ(std::get<base::String>(opts_ok->tracks.value()[0].soundfont.value()), "piano.sf3");
+    ASSERT_TRUE(opts_ok->tracks.value()[1].soundfont.has_value());
+    EXPECT_EQ(std::get<music::i32>(opts_ok->tracks.value()[1].soundfont.value()), 0);
+    EXPECT_TRUE(opts_ok->tracks.value()[2].soundfont.is_null());
 
-template <>
-struct JsonMeta<registry_reflect_smoke::WireSample> {
-    using T = registry_reflect_smoke::WireSample;
-    static constexpr auto order = JsonFieldOrder::Sorted;
-    static constexpr auto fields =
-        json_fields(json_field(&T::title, json_max_chars(16)), json_field(&T::count, json_default, json_range(1, 64)),
-                    json_field(&T::optional_slot, json_emit_null));
-};
+    const auto opts_bad_depth = base::from_json_dom<ExportOptionsWire>(music::json_obj({{"bit_depth", 12}}));
+    ASSERT_FALSE(opts_bad_depth);
+    EXPECT_EQ(decode_error(opts_bad_depth.error(), "options").message, "options.bit_depth: invalid bit depth; expected 0, 16, 24 or 32");
 
-} // namespace base
+    // ExportFormatWire: text and DOM enum decode match wire error wording required by audio facade tests.
+    const auto fmt_text = base::from_json<ExportFormatWire>(R"("opus")");
+    ASSERT_TRUE(fmt_text) << fmt_text.error().detail.c_str();
+    EXPECT_EQ(*fmt_text, ExportFormatWire::OPUS);
+    const auto fmt_bad = base::from_json_dom<ExportFormatWire>(music::Json("aac"));
+    ASSERT_FALSE(fmt_bad);
+    EXPECT_EQ(decode_error(fmt_bad.error(), "format").message, "format: invalid choice; expected a listed token");
 
-namespace {
+    // Consolidated engrave:: reflection metadata produces sorted-key JSON.
+    const engrave::PositionElement pos{7, 1.5, 2.5, 3.0, 4.0, 0};
+    EXPECT_EQ(base::to_json(pos), R"({"id":7,"page":0,"sx":3,"sy":4,"x":1.5,"y":2.5})");
+    const engrave::ExportWarning warning(base::String("W1"), base::String("dropped"),
+                                         engrave::ExportWarningObject{base::String("part"), base::String("A_A")});
+    EXPECT_EQ(music::dump_json(base::to_json_dom(warning)), R"({"code":"W1","message":"dropped","object":{"id":"A_A","kind":"part"}})");
+}
 
-TEST(Vocabulary, JsonReflectHostSmoke) {
-    using namespace registry_reflect_smoke;
+TEST(Vocabulary, DecodeErrorMappingAndJsonGuards) {
+    using music::api::detail::decode_error;
+    using music::api::detail::ExportOptionsWire;
+    using music::api::detail::args_wire::ScoreCloseArgs;
+    using music::api::detail::args_wire::ScoreOpenArgs;
 
-    const auto decoded = base::from_json<WireSample>(R"({"title":"Nocturne","mode":"write","count":8,"selector":"piano.sf3"})");
-    ASSERT_TRUE(decoded) << decoded.error().detail.c_str();
-    EXPECT_EQ(decoded->title, "Nocturne");
-    EXPECT_EQ(decoded->mode, Mode::WRITE);
-    EXPECT_EQ(decoded->count, 8);
-    ASSERT_TRUE(decoded->selector.has_value());
-    ASSERT_TRUE(std::holds_alternative<base::String>(decoded->selector.value()));
-    EXPECT_EQ(std::get<base::String>(decoded->selector.value()), "piano.sf3");
-    EXPECT_FALSE(decoded->optional_slot.has_value());
+    // Drive real header-only wire decoders so fault wording stays harmonized without pulling @engrave.
+    const auto not_obj = base::from_json_dom<ScoreCloseArgs>(music::Json(123));
+    ASSERT_FALSE(not_obj);
+    EXPECT_EQ(decode_error(not_obj.error()).message, "arguments: wrong type; expected an object");
 
-    const music::Json dom = base::to_json_dom(*decoded);
-    EXPECT_TRUE(dom.is_sorted_object());
-    EXPECT_EQ(music::dump_json(dom), R"({"count":8,"mode":"write","optional_slot":null,"selector":"piano.sf3","title":"Nocturne"})");
-    EXPECT_EQ(base::to_json(*decoded), R"({"count":8,"mode":"write","optional_slot":null,"selector":"piano.sf3","title":"Nocturne"})");
+    const auto missing_doc = base::from_json_dom<ScoreCloseArgs>(music::make_object());
+    ASSERT_FALSE(missing_doc);
+    EXPECT_EQ(decode_error(missing_doc.error()).message, "document: missing field; expected a value");
 
-    const auto with_null = base::from_json_dom<WireSample>(music::json_obj({{"title", "Etude"}, {"mode", "read"}, {"selector", nullptr}}));
-    ASSERT_TRUE(with_null) << with_null.error().detail.c_str();
-    EXPECT_EQ(with_null->count, 1);
-    EXPECT_TRUE(with_null->selector.is_null());
+    const auto bad_type_doc = base::from_json_dom<ScoreCloseArgs>(music::json_obj({{"document", 42}}));
+    ASSERT_FALSE(bad_type_doc);
+    EXPECT_EQ(decode_error(bad_type_doc.error()).message, "document: wrong type; expected a string");
 
-    const auto bad_range = base::from_json_dom<WireSample>(music::json_obj({{"title", "Etude"}, {"mode", "read"}, {"count", 99}}));
-    ASSERT_FALSE(bad_range);
-    EXPECT_EQ(bad_range.error().path, "count");
-    EXPECT_EQ(bad_range.error().code, base::JsonErrorCode::ConstraintViolated);
+    const auto unknown_key = base::from_json_dom<ScoreCloseArgs>(music::json_obj({{"document", "d1"}, {"extra", true}}));
+    ASSERT_FALSE(unknown_key);
+    EXPECT_EQ(decode_error(unknown_key.error()).message, "extra: unknown field; expected a supported parameter");
+
+    const auto bad_bool = base::from_json_dom<ScoreOpenArgs>(music::json_obj({{"path", "a.mscz"}, {"strict_ids", "yes"}}));
+    ASSERT_FALSE(bad_bool);
+    EXPECT_EQ(decode_error(bad_bool.error()).message, "strict_ids: wrong type; expected true or false");
+
+    const auto bad_tracks = base::from_json_dom<ExportOptionsWire>(music::json_obj({{"tracks", 7}}));
+    ASSERT_FALSE(bad_tracks);
+    EXPECT_EQ(decode_error(bad_tracks.error(), "options").message, "options.tracks: wrong type; expected an array");
+
+    const auto dup_key = base::from_json<ScoreCloseArgs>(R"({"document":"d1","document":"d2"})");
+    ASSERT_FALSE(dup_key);
+    EXPECT_EQ(decode_error(dup_key.error()).message, "document: duplicate field; expected unique keys");
+
+    // Unknown field names containing NUL are truncated before emitting the wire diagnostic.
+    base::JsonObject nul_obj = base::JsonObject::sorted();
+    nul_obj.set("document", music::Json("d1"));
+    nul_obj.set(base::StrView("bad\0tail", 8), music::Json(1));
+    const auto nul_unknown = base::from_json_dom<ScoreCloseArgs>(music::Json(base::move(nul_obj)));
+    ASSERT_FALSE(nul_unknown);
+    EXPECT_EQ(decode_error(nul_unknown.error()).message, "bad");
+
+    music::Json not_array = music::make_object();
+    EXPECT_THROW(music::json_push(not_array, 1), std::runtime_error);
+    music::Json not_object = music::make_array();
+    EXPECT_THROW(music::json_set(not_object, "k", 1), std::runtime_error);
 }
 
 } // namespace

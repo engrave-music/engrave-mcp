@@ -148,134 +148,6 @@ struct ErrorBodyWire {
 namespace base {
 
 template <>
-struct JsonEnum<engrave::ValueKind> {
-    using K = engrave::ValueKind;
-    static constexpr Array<Pair<StrView, K>, 11> table{{
-        {"bool", K::BOOL},
-        {"int", K::INT},
-        {"real", K::REAL},
-        {"string", K::STRING},
-        {"point", K::POINT},
-        {"size", K::SIZE},
-        {"color", K::COLOR},
-        {"fraction", K::FRACTION},
-        {"enum", K::ENUM},
-        {"int_list", K::INT_LIST},
-        {"opaque", K::OPAQUE},
-    }};
-};
-
-template <>
-struct JsonEnum<engrave::Unit> {
-    using U = engrave::Unit;
-    static constexpr Array<Pair<StrView, U>, 5> table{{
-        {"none", U::NONE},
-        {"spatium", U::SPATIUM},
-        {"absolute", U::ABSOLUTE},
-        {"millimetre", U::MILLIMETRE},
-        {"degree", U::DEGREE},
-    }};
-};
-
-template <>
-struct JsonEnum<engrave::Severity> {
-    using S = engrave::Severity;
-    static constexpr Array<Pair<StrView, S>, 2> table{{
-        {"info", S::INFO},
-        {"warning", S::WARNING},
-    }};
-};
-
-template <>
-struct JsonMeta<engrave::Point> {
-    static constexpr auto order = JsonFieldOrder::Sorted;
-};
-
-template <>
-struct JsonMeta<engrave::Size> {
-    static constexpr auto order = JsonFieldOrder::Sorted;
-};
-
-template <>
-struct JsonMeta<engrave::Color> {
-    static constexpr auto order = JsonFieldOrder::Sorted;
-};
-
-template <>
-struct JsonMeta<engrave::Opaque> {
-    static constexpr Pair<StrView, StrView> const_tag{"kind", "opaque"};
-    static constexpr auto order = JsonFieldOrder::Sorted;
-};
-
-template <>
-struct JsonCodec<engrave::Value> {
-    static Json write_dom(const engrave::Value &v) { return music::api::encode(v); }
-};
-
-template <>
-struct JsonMeta<engrave::PropertyRead> {
-    static constexpr auto order = JsonFieldOrder::Sorted;
-};
-
-template <>
-struct JsonMeta<engrave::Diagnostic> {
-    static constexpr auto order = JsonFieldOrder::Sorted;
-};
-
-template <>
-struct JsonMeta<engrave::ScoreSel> {
-    static constexpr auto order = JsonFieldOrder::Sorted;
-};
-
-template <>
-struct JsonMeta<engrave::LayoutBox> {
-    static constexpr auto order = JsonFieldOrder::Sorted;
-};
-
-template <>
-struct JsonMeta<engrave::AudioMix> {
-    static constexpr auto order = JsonFieldOrder::Sorted;
-};
-
-template <>
-struct JsonMeta<engrave::AudioTrackInfo> {
-    static constexpr auto order = JsonFieldOrder::Sorted;
-};
-
-template <>
-struct JsonMeta<engrave::AudioTracks> {
-    static constexpr auto order = JsonFieldOrder::Sorted;
-};
-
-template <>
-struct JsonMeta<engrave::PropInfo> {
-    static constexpr auto order = JsonFieldOrder::Sorted;
-};
-
-template <>
-struct JsonMeta<engrave::TypeInfo> {
-    static constexpr auto order = JsonFieldOrder::Sorted;
-};
-
-template <>
-struct JsonMeta<engrave::StyleInfo> {
-    static constexpr auto order = JsonFieldOrder::Sorted;
-};
-
-template <>
-struct JsonMeta<engrave::ExportWarningObject> {
-    static constexpr auto order = JsonFieldOrder::Sorted;
-};
-
-template <>
-struct JsonMeta<engrave::ExportWarning> {
-    static constexpr auto order = JsonFieldOrder::Sorted;
-    static constexpr auto fields = json_fields(json_field(&engrave::ExportWarning::code, json_key("code")),
-                                               json_field(&engrave::ExportWarning::message, json_key("message")),
-                                               json_field(&engrave::ExportWarning::object, json_key("object")));
-};
-
-template <>
 struct JsonMeta<music::api::json_wire::StaffWire> {
     static constexpr auto order = JsonFieldOrder::Sorted;
 };
@@ -388,18 +260,6 @@ base::Optional<engrave::GraceKind> grace_kind(base::StrView name) {
     return base::nullopt;
 }
 
-Result<void> validate_xml_text(base::StrView value) {
-    for (unsigned char c : value) {
-        if (c < 0x20 && c != '\t' && c != '\n' && c != '\r') {
-            return base::Unexpected(invalid_error("text contains a character forbidden by XML 1.0"));
-        }
-    }
-    if (value.find("\xef\xbf\xbe") != base::StrView::npos || value.find("\xef\xbf\xbf") != base::StrView::npos) {
-        return base::Unexpected(invalid_error("text contains a character forbidden by XML 1.0"));
-    }
-    return {};
-}
-
 Result<i64> signed_decimal(base::StrView s) {
     const auto n = base::from_chars<i64>(s);
     if (!n || base::format("{}", *n) != s) {
@@ -465,10 +325,7 @@ Result<engrave::EditAddress> edit_address(const Json &j) {
     return *explicit_address;
 }
 
-Result<engrave::Address> address(const Json &j) {
-    if (!j.is_object() || !j.contains("kind")) return base::Unexpected(invalid_error("missing address kind"));
-    auto parsed = base::from_json_dom<AddressWire>(j);
-    if (!parsed) return base::Unexpected(decode_error(parsed.error()));
+engrave::Address address_from_wire(AddressWire &&wire) {
     return std::visit(
         [](auto &&w) -> engrave::Address {
             using T = base::decay_t<decltype(w)>;
@@ -484,7 +341,50 @@ Result<engrave::Address> address(const Json &j) {
                 return engrave::SpannerSegmentAddress{w.spanner, w.index};
             }
         },
-        base::move(*parsed));
+        base::move(wire));
+}
+
+engrave::Ref query_target_from_wire(QueryTargetWire &&wire) {
+    return std::visit(
+        [](auto &&w) -> engrave::Ref {
+            using T = base::decay_t<decltype(w)>;
+            if constexpr (base::SameAs<T, engrave::ElementId>) {
+                return w;
+            } else {
+                return address_from_wire(base::move(w));
+            }
+        },
+        base::move(wire));
+}
+
+engrave::Query query_from_wire(QueryFilterWire &&w) {
+    engrave::Query q;
+    if (w.excerpt.has_value()) q.score.excerpt = w.excerpt.value();
+    q.types.reserve(w.types.size());
+    for (auto &t : w.types) q.types.push_back(base::move(t.value));
+    if (w.first_measure.has_value()) q.first_measure = w.first_measure.value() - 1;
+    if (w.measure_count.has_value()) q.measure_count = w.measure_count.value();
+    if (w.from_measure.has_value()) q.from_measure = w.from_measure.value();
+    if (w.to_measure.has_value()) q.to_measure = w.to_measure.value();
+    q.staves.reserve(w.staves.size());
+    for (const auto &s : w.staves) q.staves.push_back(s.value - 1);
+    q.voices.reserve(w.voices.size());
+    for (const auto &v : w.voices) q.voices.push_back(v.value - 1);
+    if (w.from_tick.has_value()) q.from_tick = w.from_tick.value();
+    if (w.to_tick.has_value()) q.to_tick = w.to_tick.value();
+    q.props.reserve(w.props.size());
+    for (auto &p : w.props) q.props.push_back(base::move(p.value));
+    q.layout_boxes = w.layout_boxes;
+    if (w.limit.has_value()) q.limit = w.limit.value();
+    if (w.cursor.has_value()) q.cursor = w.cursor.value();
+    return q;
+}
+
+Result<engrave::Address> address(const Json &j) {
+    if (!j.is_object() || !j.contains("kind")) return base::Unexpected(invalid_error("missing address kind"));
+    auto parsed = base::from_json_dom<AddressWire>(j);
+    if (!parsed) return base::Unexpected(decode_error(parsed.error()));
+    return address_from_wire(base::move(*parsed));
 }
 
 Result<engrave::Ref> ref(const Json &j, bool allow_op, usize before) {
@@ -562,14 +462,6 @@ Result<engrave::Value> value(const Json &j, engrave::ValueKind type, base::StrVi
     return base::Unexpected(invalid_error(base::format("{}: incompatible value; expected {}", path, value_kind_name(type))));
 }
 
-Result<base::String> path(const Json &j) {
-    const auto s = j.try_str();
-    if (!s) return base::Unexpected(invalid_error("path must be a string"));
-    if (s->find('\0') != base::StrView::npos) return base::Unexpected(invalid_error("path contains a NUL byte"));
-    if (!engrave::fs::is_valid_utf8(*s)) return base::Unexpected(invalid_error("path is not valid UTF-8"));
-    return base::String(*s);
-}
-
 base::String path_text(base::StrView p) { return engrave::fs::to_generic(p); }
 
 } // namespace detail
@@ -591,27 +483,7 @@ Result<engrave::Ref> decode_ref(const Json &j) { return detail::ref(j, false, ~u
 Result<engrave::Query> decode_query(const Json &j) {
     auto parsed = base::from_json_dom<detail::QueryFilterWire>(j);
     if (!parsed) return base::Unexpected(detail::decode_error(parsed.error(), "query"));
-    auto &w = *parsed;
-    engrave::Query q;
-    if (w.excerpt.has_value()) q.score.excerpt = w.excerpt.value();
-    q.types.reserve(w.types.size());
-    for (auto &t : w.types) q.types.push_back(base::move(t.value));
-    if (w.first_measure.has_value()) q.first_measure = w.first_measure.value() - 1;
-    if (w.measure_count.has_value()) q.measure_count = w.measure_count.value();
-    if (w.from_measure.has_value()) q.from_measure = w.from_measure.value();
-    if (w.to_measure.has_value()) q.to_measure = w.to_measure.value();
-    q.staves.reserve(w.staves.size());
-    for (const auto &s : w.staves) q.staves.push_back(s.value - 1);
-    q.voices.reserve(w.voices.size());
-    for (const auto &v : w.voices) q.voices.push_back(v.value - 1);
-    if (w.from_tick.has_value()) q.from_tick = w.from_tick.value();
-    if (w.to_tick.has_value()) q.to_tick = w.to_tick.value();
-    q.props.reserve(w.props.size());
-    for (auto &p : w.props) q.props.push_back(base::move(p.value));
-    q.layout_boxes = w.layout_boxes;
-    if (w.limit.has_value()) q.limit = w.limit.value();
-    if (w.cursor.has_value()) q.cursor = w.cursor.value();
-    return q;
+    return detail::query_from_wire(base::move(*parsed));
 }
 
 Json encode(const engrave::Value &v) {

@@ -64,7 +64,7 @@ const ToolSpec *find_tool(base::StrView name) noexcept {
 }
 
 Json tools_json() {
-    Json tools = make_array<Json>();
+    Json tools = make_array();
     for (auto &spec : specs) json_push(tools, definition(spec.name));
     return tools;
 }

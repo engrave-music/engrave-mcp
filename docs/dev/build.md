@@ -28,10 +28,13 @@ Linux (validated on Ubuntu 24.04.5 x86_64):
 - Git and Pixi (`bazel` / `bazelisk` via Pixi).
 - WSL is not supported.
 
-JSON: both host and engine use **`<base/json.h>`** and **`<base/json_reflect.h>`**
-(`base::Json`, `base::JsonRef`, `base::JsonReader`, `base::JsonWriter`, and
-Clang 23 struct reflection via `<base/reflect.h>` from `@base` in `MODULE.bazel`)
-for typed struct serde, pull parsing, streaming serialization, UTF-8 repair, and
+JSON & numeric conversion: both host and engine use **`<base/json.h>`**,
+**`<base/json_reflect.h>`**, and **`<base/charconv.h>`** (`base::Json`,
+`base::JsonRef`, `base::JsonReader`, `base::JsonWriter`, Clang 23 struct
+reflection via `<base/reflect.h>`, and `base::from_chars` / `base::to_chars` /
+`base::append_chars` with bundled `vitaut/zmij` shortest round-trip float
+formatting from `@base` in `MODULE.bazel`) for typed struct serde, pull
+parsing, streaming serialization, UTF-8 repair, numeric parsing/formatting, and
 the 32-byte JSON DOM.
 
 ## Initial Checkout and Setup
@@ -78,6 +81,15 @@ pixi run --locked python scripts/bbuild.py --profile asan -j 12 build engrave_mc
 The `release` profile uses xclang's `-O2`, LLD section garbage collection, and
 safe identical code folding on Windows and Linux. It keeps ordinary
 development builds free of link-time optimization.
+
+On x86-64, host targets and `@base` enable an additive x86-64-v2 / SSE4.2 ISA
+baseline via `ARCH_COPTS` (`-msse4.2 -mpopcnt -mcx16 -msahf` in root
+`BUILD.bazel` and `@base`'s `BUILD.bazel`; standalone `vendor/engrave` targets
+do not set `ARCH_COPTS`). Using additive `-m*` flags rather than
+`-march=x86-64-v2` lets user `--copt=-march=...` overrides take effect; pass
+`--config=avx2` (configured in `bazel/engrave_mcp.bazelrc` as
+`--copt=-march=x86-64-v3`) to build root workspace targets for AVX2 / x86-64-v3
+hosts.
 
 The `dist` profile extends `release` with ThinLTO (`-flto=thin` and
 `--features=thinlto_cache`) for release binaries and `.github/workflows/release.yml`

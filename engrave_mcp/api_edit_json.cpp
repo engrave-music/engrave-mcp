@@ -3,6 +3,7 @@
 
 #include <base/fmt.h>
 #include <base/optional.h>
+#include <base/span.h>
 #include <base/str_view.h>
 #include <base/string.h>
 #include <base/traits.h>
@@ -192,15 +193,16 @@ Result<engrave::Op> decode_op(const Json &j, usize index, const ValueCatalogue &
 
 } // namespace
 
-Result<engrave::Batch> decode_batch(const Json &ops, const ValueCatalogue &catalogue) {
-    const auto *ops_arr = ops.try_array();
-    if (!ops_arr || ops_arr->size() > 1024) {
+namespace detail {
+
+Result<engrave::Batch> decode_batch(base::Span<const Json> ops, const ValueCatalogue &catalogue) {
+    if (ops.size() > 1024) {
         return base::Unexpected(HostError{"InvalidArgument", "ops must be an array of at most 1024 operations"});
     }
     engrave::Batch batch;
-    batch.ops.reserve(ops_arr->size());
-    for (usize i = 0; i < ops_arr->size(); ++i) {
-        auto op = decode_op((*ops_arr)[i], i, catalogue);
+    batch.ops.reserve(ops.size());
+    for (usize i = 0; i < ops.size(); ++i) {
+        auto op = decode_op(ops[i], i, catalogue);
         if (!op) {
             auto err = base::move(op.error());
             err.op_index = i;
@@ -209,6 +211,16 @@ Result<engrave::Batch> decode_batch(const Json &ops, const ValueCatalogue &catal
         batch.ops.push_back(base::move(*op));
     }
     return batch;
+}
+
+} // namespace detail
+
+Result<engrave::Batch> decode_batch(const Json &ops, const ValueCatalogue &catalogue) {
+    const auto *ops_arr = ops.try_array();
+    if (!ops_arr) {
+        return base::Unexpected(HostError{"InvalidArgument", "ops must be an array of at most 1024 operations"});
+    }
+    return detail::decode_batch(base::Span<const Json>(ops_arr->data(), ops_arr->size()), catalogue);
 }
 
 } // namespace music::api

@@ -369,7 +369,10 @@ Json music_result(const engrave::MusicWindow &w, bool ids) {
         staff.set("time_sig", fraction(s.time_sig, true));
         staff.set("key", s.key);
         staff.set("uses_drumset", s.uses_drumset);
-        staff.set("transpose", json_obj({{"diatonic", s.transpose.diatonic}, {"chromatic", s.transpose.chromatic}}));
+        base::JsonObject transpose = base::JsonObject::sorted();
+        transpose.set("chromatic", s.transpose.chromatic);
+        transpose.set("diatonic", s.transpose.diatonic);
+        staff.set("transpose", Json(base::move(transpose)));
         if (!s.clef.empty()) staff.set("clef", s.clef);
         staves_arr.emplace_back(base::move(staff));
     }

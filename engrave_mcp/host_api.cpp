@@ -1,5 +1,6 @@
 #include "host_api.h"
 
+#include <cassert>
 #include <exception>
 #include <memory>
 #include <random>
@@ -12,6 +13,7 @@
 #include <engrave/fs.h>
 
 #include "api_json_internal.h"
+#include "arguments.h"
 #include "containers.h"
 #include "op_defs.h"
 #include "phrase.h"
@@ -130,11 +132,25 @@ Json boundary(F &&fn) {
     }
 }
 
-Result<base::Optional<u64>> revision_arg(const Json &j) {
-    if (!j.contains("expected_revision")) return base::Optional<u64>{base::nullopt};
-    auto rev = decode_revision(json_at(j, "expected_revision"));
-    if (!rev) return base::Unexpected(base::move(rev.error()));
-    return base::Optional<u64>{*rev};
+base::Optional<u64> opt_revision(const base::JsonNullable<detail::WireRevision> &rev) noexcept {
+    return rev.has_value() ? base::Optional<u64>(rev.value().value) : base::nullopt;
+}
+
+engrave::ScoreSel opt_score(const base::JsonNullable<engrave::ElementId> &excerpt) noexcept {
+    return engrave::ScoreSel{excerpt.has_value() ? base::Optional<engrave::ElementId>(excerpt.value()) : base::nullopt};
+}
+
+Result<void> check_utf8_path(base::StrView path) {
+    if (!engrave::fs::is_valid_utf8(path)) return base::Unexpected(invalid_error("path is not valid UTF-8"));
+    return {};
+}
+
+base::StrView query_mode_name(detail::args_wire::QueryMode mode) noexcept {
+    for (const auto &[name, val] : base::JsonEnum<detail::args_wire::QueryMode>::table) {
+        if (val == mode) return name;
+    }
+    assert(false);
+    base::unreachable();
 }
 
 Result<base::Vec<u8>> base64(base::StrView s) {
@@ -166,17 +182,6 @@ Result<base::Vec<u8>> base64(base::StrView s) {
     return bytes;
 }
 
-Result<engrave::Format> input_format(base::StrView s) {
-    if (s == "mscz") return engrave::Format::MSCZ;
-    if (s == "mscx") return engrave::Format::MSCX;
-    if (s == "musicxml") return engrave::Format::MUSIC_XML;
-    if (s == "mxl") return engrave::Format::MXL;
-    if (s == "midi") return engrave::Format::MIDI;
-    if (s == "guitarpro") return engrave::Format::GUITAR_PRO;
-    if (s == "mnx") return engrave::Format::MNX;
-    return base::Unexpected(invalid_error("unknown input format"));
-}
-
 template <class T>
 Json encoded_array(const base::Vec<T> &values) {
     base::JsonArray result;
@@ -185,23 +190,18 @@ Json encoded_array(const base::Vec<T> &values) {
     return Json(base::move(result));
 }
 
-Result<Json> describe(engrave::Engine &engine, const Json &j, base::StrView scope) {
-    if (scope == "types") return json_obj({{"scope", scope}, {"types", encoded_array(engine.describe())}});
-    if (scope == "styles") return json_obj({{"scope", scope}, {"styles", encoded_array(engine.describe_styles())}});
-    auto info = engine.describe(json_sv(json_at(j, "type")));
+Result<Json> describe(engrave::Engine &engine, detail::args_wire::RuntimeScope scope, base::StrView type) {
+    using detail::args_wire::RuntimeScope;
+    if (scope == RuntimeScope::TYPES) return json_obj({{"scope", "types"}, {"types", encoded_array(engine.describe())}});
+    if (scope == RuntimeScope::STYLES) return json_obj({{"scope", "styles"}, {"styles", encoded_array(engine.describe_styles())}});
+    auto info = engine.describe(type);
     if (!info) return base::Unexpected(api_error(info.error()));
-    return json_obj({{"scope", scope}, {"type", encode(*info)}});
-}
-
-base::Vec<base::String> json_strings(const Json &array) {
-    base::Vec<base::String> result;
-    for (const auto &item : array.elements()) result.push_back(json_string(item));
-    return result;
+    return json_obj({{"scope", "type"}, {"type", encode(*info)}});
 }
 
 template <class Fn>
-Result<Json> run_checkpoint_op(const Json &j, engrave::Document &doc, base::String token, Fn &&fn) {
-    auto out = fn(doc, json_sv(json_at(j, "name")));
+Result<Json> run_checkpoint_op(base::StrView name, engrave::Document &doc, base::String token, Fn &&fn) {
+    auto out = fn(doc, name);
     if (!out) {
         auto e = api_error(out.error());
         e.document = base::move(token);
@@ -321,27 +321,23 @@ Result<base::Box<HostApi>> HostApi::create(const engrave::EngineOptions &options
 Json HostApi::open(const Json &j) {
     return boundary([&]() -> Result<Json> {
         if (auto ok = impl_->check_thread(); !ok) return base::Unexpected(base::move(ok.error()));
-        if (auto ok = detail::validate_tool("score_open", j); !ok) return base::Unexpected(base::move(ok.error()));
+        auto parsed = detail::decode_score_open(j);
+        if (!parsed) return base::Unexpected(base::move(parsed.error()));
         if (auto ok = impl_->capacity(); !ok) return base::Unexpected(base::move(ok.error()));
+        auto &args = *parsed;
         engrave::OpenOptions options;
-        if (j.contains("format")) {
-            auto fmt = input_format(json_sv(json_at(j, "format")));
-            if (!fmt) return base::Unexpected(base::move(fmt.error()));
-            options.format = *fmt;
+        if (args.format.has_value()) options.format = args.format.value();
+        if (args.filename_hint.has_value()) {
+            if (auto ok = check_utf8_path(args.filename_hint.value()); !ok) return base::Unexpected(base::move(ok.error()));
+            options.filename_hint = base::move(args.filename_hint).value();
         }
-        if (j.contains("filename_hint")) {
-            auto hint = detail::path(json_at(j, "filename_hint"));
-            if (!hint) return base::Unexpected(base::move(hint.error()));
-            options.filename_hint = base::move(*hint);
-        }
-        if (j.contains("strict_ids")) options.strict_ids = json_as<bool>(json_at(j, "strict_ids"));
+        options.strict_ids = args.strict_ids;
         engrave::Result<base::Box<engrave::Document>> opened;
-        if (j.contains("path")) {
-            auto p = detail::path(json_at(j, "path"));
-            if (!p) return base::Unexpected(base::move(p.error()));
-            opened = impl_->engine->open(*p, options);
+        if (args.path.has_value()) {
+            if (auto ok = check_utf8_path(args.path.value()); !ok) return base::Unexpected(base::move(ok.error()));
+            opened = impl_->engine->open(args.path.value(), options);
         } else {
-            auto bytes = base64(json_sv(json_at(j, "data")));
+            auto bytes = base64(args.data.value());
             if (!bytes) return base::Unexpected(base::move(bytes.error()));
             opened = impl_->engine->open(*bytes, options);
         }
@@ -353,19 +349,22 @@ Json HostApi::open(const Json &j) {
 Json HostApi::create_document(const Json &j) {
     return boundary([&]() -> Result<Json> {
         if (auto ok = impl_->check_thread(); !ok) return base::Unexpected(base::move(ok.error()));
-        if (auto ok = detail::validate_tool("score_create", j); !ok) return base::Unexpected(base::move(ok.error()));
+        auto parsed = detail::decode_score_create(j);
+        if (!parsed) return base::Unexpected(base::move(parsed.error()));
         if (auto ok = impl_->capacity(); !ok) return base::Unexpected(base::move(ok.error()));
+        auto &args = *parsed;
         engrave::CreateOptions o;
-        if (!j.contains("template_path")) o.template_id = json_value<base::String>(j, "template_id", "Treble_Clef");
-        if (j.contains("template_path")) {
-            auto tp = detail::path(json_at(j, "template_path"));
-            if (!tp) return base::Unexpected(base::move(tp.error()));
-            o.template_path = base::move(*tp);
+        if (args.template_path.has_value()) {
+            if (auto ok = check_utf8_path(args.template_path.value()); !ok) return base::Unexpected(base::move(ok.error()));
+            o.template_path = base::move(args.template_path).value();
+        } else {
+            o.template_id = args.template_id.has_value() ? base::move(args.template_id).value() :
+                                                           base::String(detail::args_wire::ScoreCreateArgs::default_template_id);
         }
-        o.title = json_value<base::String>(j, "title", {});
-        o.subtitle = json_value<base::String>(j, "subtitle", {});
-        o.composer = json_value<base::String>(j, "composer", {});
-        o.lyricist = json_value<base::String>(j, "lyricist", {});
+        o.title = base::move(args.title);
+        o.subtitle = base::move(args.subtitle);
+        o.composer = base::move(args.composer);
+        o.lyricist = base::move(args.lyricist);
         auto doc = impl_->engine->create_document(o);
         if (!doc) return base::Unexpected(api_error(doc.error()));
         return impl_->publish(base::move(*doc));
@@ -375,8 +374,9 @@ Json HostApi::create_document(const Json &j) {
 Json HostApi::close(const Json &j) {
     return boundary([&]() -> Result<Json> {
         if (auto ok = impl_->check_thread(); !ok) return base::Unexpected(base::move(ok.error()));
-        if (auto ok = detail::validate_tool("score_close", j); !ok) return base::Unexpected(base::move(ok.error()));
-        const auto token = json_string(json_at(j, "document"));
+        auto parsed = detail::decode_score_close(j);
+        if (!parsed) return base::Unexpected(base::move(parsed.error()));
+        const auto &token = parsed->document;
         if (impl_->borrowed.contains(token)) {
             return base::Unexpected(HostError{"InvalidArgument", "document is in use by with_document", {}, token});
         }
@@ -388,20 +388,13 @@ Json HostApi::close(const Json &j) {
 Json HostApi::outline(const Json &j) {
     return boundary([&]() -> Result<Json> {
         if (auto ok = impl_->check_thread(); !ok) return base::Unexpected(base::move(ok.error()));
-        if (auto ok = detail::validate_tool("score_outline", j); !ok) return base::Unexpected(base::move(ok.error()));
-        auto expected = revision_arg(j);
-        if (!expected) return base::Unexpected(base::move(expected.error()));
-        const auto token = json_string(json_at(j, "document"));
-        auto doc = impl_->get(token, *expected);
+        auto parsed = detail::decode_score_outline(j);
+        if (!parsed) return base::Unexpected(base::move(parsed.error()));
+        const auto &args = *parsed;
+        auto doc = impl_->get(args.document, opt_revision(args.expected_revision));
         if (!doc) return base::Unexpected(base::move(doc.error()));
-        engrave::ScoreSel selection{};
-        if (j.contains("excerpt")) {
-            auto sel = decode_score(j);
-            if (!sel) return base::Unexpected(base::move(sel.error()));
-            selection = *sel;
-        }
-        auto result = (*doc)->outline(selection);
-        if (!result) return document_error(result.error(), token);
+        auto result = (*doc)->outline(opt_score(args.excerpt));
+        if (!result) return document_error(result.error(), args.document);
         return json_obj({{"ok", true}, {"revision", base::format("{}", (*doc)->revision())}, {"outline", encode(*result)}});
     });
 }
@@ -409,51 +402,45 @@ Json HostApi::outline(const Json &j) {
 Json HostApi::query(const Json &j) {
     return boundary([&]() -> Result<Json> {
         if (auto ok = impl_->check_thread(); !ok) return base::Unexpected(base::move(ok.error()));
-        if (auto ok = detail::validate_tool("score_query", j); !ok) return base::Unexpected(base::move(ok.error()));
-        auto expected = revision_arg(j);
-        if (!expected) return base::Unexpected(base::move(expected.error()));
-        const auto token = json_string(json_at(j, "document"));
-        auto doc = impl_->get(token, *expected);
+        auto parsed = detail::decode_score_query(j);
+        if (!parsed) return base::Unexpected(base::move(parsed.error()));
+        auto &args = *parsed;
+        auto doc = impl_->get(args.document, opt_revision(args.expected_revision));
         if (!doc) return base::Unexpected(base::move(doc.error()));
-        const auto mode = json_sv(json_at(j, "mode"));
-        Json result = json_obj({{"ok", true}, {"mode", mode}, {"revision", base::format("{}", (*doc)->revision())}});
-        if (mode == "elements") {
-            auto q = decode_query(json_value<Json>(j, "query", make_object<Json>()));
-            if (!q) return base::Unexpected(base::move(q.error()));
-            if (j.contains("excerpt")) {
-                auto sel = detail::score(j);
-                if (!sel) return base::Unexpected(base::move(sel.error()));
-                q->score = *sel;
+        Json result = json_obj({{"ok", true}, {"mode", query_mode_name(args.mode)}, {"revision", base::format("{}", (*doc)->revision())}});
+        switch (args.mode) {
+            case detail::args_wire::QueryMode::ELEMENTS: {
+                engrave::Query q = args.query.has_value() ? detail::query_from_wire(base::move(args.query).value()) : engrave::Query{};
+                if (args.excerpt.has_value()) q.score.excerpt = args.excerpt.value();
+                auto out = (*doc)->query(q);
+                if (!out) return document_error(out.error(), args.document);
+                json_merge(result, encode(*out));
+                break;
             }
-            auto out = (*doc)->query(*q);
-            if (!out) return document_error(out.error(), token);
-            json_merge(result, encode(*out));
-        } else if (mode == "properties") {
-            auto target = decode_ref(json_at(j, "target"));
-            if (!target) return base::Unexpected(base::move(target.error()));
-            auto out = (*doc)->get(*target, j.contains("props") ? json_strings(json_at(j, "props")) : base::Vec<base::String>{});
-            if (!out) return document_error(out.error(), token);
-            json_set(result, "properties", encoded_array(*out));
-        } else if (mode == "page_count") {
-            engrave::ScoreSel selection{};
-            if (j.contains("excerpt")) {
-                auto sel = decode_score(j);
-                if (!sel) return base::Unexpected(base::move(sel.error()));
-                selection = *sel;
+            case detail::args_wire::QueryMode::PROPERTIES: {
+                const engrave::Ref target = detail::query_target_from_wire(base::move(args.target).value());
+                base::Vec<base::String> props;
+                if (args.props.has_value()) {
+                    props.reserve(args.props.value().size());
+                    for (auto &p : args.props.value()) props.push_back(base::move(p.value));
+                }
+                auto out = (*doc)->get(target, props);
+                if (!out) return document_error(out.error(), args.document);
+                json_set(result, "properties", encoded_array(*out));
+                break;
             }
-            auto out = (*doc)->page_count(selection);
-            if (!out) return document_error(out.error(), token);
-            json_set(result, "pages", *out);
-        } else {
-            engrave::ScoreSel selection{};
-            if (j.contains("excerpt")) {
-                auto sel = decode_score(j);
-                if (!sel) return base::Unexpected(base::move(sel.error()));
-                selection = *sel;
+            case detail::args_wire::QueryMode::PAGE_COUNT: {
+                auto out = (*doc)->page_count(opt_score(args.excerpt));
+                if (!out) return document_error(out.error(), args.document);
+                json_set(result, "pages", *out);
+                break;
             }
-            auto out = (*doc)->audio_tracks(selection);
-            if (!out) return document_error(out.error(), token);
-            json_set(result, "audio_tracks", encode(*out));
+            case detail::args_wire::QueryMode::AUDIO_TRACKS: {
+                auto out = (*doc)->audio_tracks(opt_score(args.excerpt));
+                if (!out) return document_error(out.error(), args.document);
+                json_set(result, "audio_tracks", encode(*out));
+                break;
+            }
         }
         return result;
     });
@@ -462,55 +449,50 @@ Json HostApi::query(const Json &j) {
 Json HostApi::read_music(const Json &j) {
     return boundary([&]() -> Result<Json> {
         if (auto ok = impl_->check_thread(); !ok) return base::Unexpected(base::move(ok.error()));
-        if (auto ok = detail::validate_tool("score_read_music", j); !ok) return base::Unexpected(base::move(ok.error()));
-        auto expected = revision_arg(j);
-        if (!expected) return base::Unexpected(base::move(expected.error()));
-        const auto token = json_string(json_at(j, "document"));
-        auto doc = impl_->get(token, *expected);
+        auto parsed = detail::decode_score_read_music(j);
+        if (!parsed) return base::Unexpected(base::move(parsed.error()));
+        const auto &args = *parsed;
+        auto doc = impl_->get(args.document, opt_revision(args.expected_revision));
         if (!doc) return base::Unexpected(base::move(doc.error()));
-        auto score = detail::score(j);
-        if (!score) return base::Unexpected(base::move(score.error()));
         engrave::MusicRange range;
-        range.score = *score;
-        range.first_measure = json_value<int>(j, "measure", 1) - 1;
+        range.score = opt_score(args.excerpt);
+        range.first_measure = args.measure - 1;
         // The engine checks the window against the score, so a narrow read never builds a whole-score outline.
         // Only the default count may stop short at the last bar; an explicit count past it is refused.
-        range.measure_count = json_value<int>(j, "count", 4);
-        range.clamp_to_score_end = !j.contains("count");
-        for (auto key : {"staves", "voices"}) {
-            if (!j.contains(key)) continue;
-            auto &indices = base::StrView(key) == "staves" ? range.staves : range.voices;
-            for (const auto &n : json_at(j, key).elements()) indices.push_back(json_as<int>(n) - 1);
-        }
+        range.measure_count = args.count.has_value() ? args.count.value() : detail::args_wire::ScoreReadMusicArgs::default_count;
+        range.clamp_to_score_end = !args.count.has_value();
+        range.staves.reserve(args.staves.size());
+        for (const auto &s : args.staves) range.staves.push_back(s.value - 1);
+        range.voices.reserve(args.voices.size());
+        for (const auto &v : args.voices) range.voices.push_back(v.value - 1);
         auto window = (*doc)->read_music(range);
-        if (!window) return document_error(window.error(), token);
-        return music_result(*window, json_value<bool>(j, "include_ids", false));
+        if (!window) return document_error(window.error(), args.document);
+        return music_result(*window, args.include_ids);
     });
 }
 
 Json HostApi::write_phrase(const Json &j, const std::atomic<bool> *cancelled) {
     return boundary([&]() -> Result<Json> {
         if (auto ok = impl_->check_thread(); !ok) return base::Unexpected(base::move(ok.error()));
-        if (auto ok = detail::validate_tool("score_write_phrase", j); !ok) return base::Unexpected(base::move(ok.error()));
-        auto expected = revision_arg(j);
-        if (!expected) return base::Unexpected(base::move(expected.error()));
-        const auto token = json_string(json_at(j, "document"));
-        auto doc = impl_->get(token, *expected);
+        auto parsed = detail::decode_score_write_phrase(j);
+        if (!parsed) return base::Unexpected(base::move(parsed.error()));
+        const auto &args = *parsed;
+        const auto expected = opt_revision(args.expected_revision);
+        auto doc = impl_->get(args.document, expected);
         if (!doc) return base::Unexpected(base::move(doc.error()));
         if (cancelled && cancelled->load(std::memory_order_acquire)) {
-            return base::Unexpected(HostError{"Cancelled", "phrase write cancelled before execution", {}, token});
+            return base::Unexpected(HostError{"Cancelled", "phrase write cancelled before execution", {}, args.document});
         }
-        auto score = detail::score(j);
-        if (!score) return base::Unexpected(base::move(score.error()));
-        auto outline = (*doc)->outline(*score);
-        if (!outline) return document_error(outline.error(), token);
-        auto phrase = decode_phrase(json_at(j, "lanes"), *outline, *score);
+        const auto score = opt_score(args.excerpt);
+        auto outline = (*doc)->outline(score);
+        if (!outline) return document_error(outline.error(), args.document);
+        auto phrase = detail::decode_phrase(args.lanes, *outline, score);
         if (!phrase) return base::Unexpected(base::move(phrase.error()));
         const CancelPoll cancel{cancelled};
-        auto edited = (*doc)->write_phrase(*phrase, {*expected, engrave::EditMode::Atomic, cancel.fn()});
+        auto edited = (*doc)->write_phrase(*phrase, {expected, engrave::EditMode::Atomic, cancel.fn()});
         if (!edited || edited->rejection) {
             auto error = api_error(edited ? edited->rejection->error : edited.error());
-            error.document = token;
+            error.document = args.document;
             error.op_index.reset();
             return base::Unexpected(base::move(error));
         }
@@ -522,7 +504,9 @@ Json HostApi::write_phrase(const Json &j, const std::atomic<bool> *cancelled) {
 Json HostApi::edit(const Json &j, const std::atomic<bool> *cancelled) {
     return boundary([&]() -> Result<Json> {
         if (auto ok = impl_->check_thread(); !ok) return base::Unexpected(base::move(ok.error()));
-        if (auto ok = detail::validate_tool("score_edit", j); !ok) return base::Unexpected(base::move(ok.error()));
+        auto parsed = detail::decode_score_edit(j);
+        if (!parsed) return base::Unexpected(base::move(parsed.error()));
+        const auto &args = *parsed;
         if (!impl_->catalogue) {
             ValueCatalogue catalogue;
             for (const auto &t : impl_->engine->describe()) {
@@ -531,38 +515,32 @@ Json HostApi::edit(const Json &j, const std::atomic<bool> *cancelled) {
             for (const auto &s : impl_->engine->describe_styles()) catalogue.styles.emplace(s.name, s.kind);
             impl_->catalogue = base::move(catalogue);
         }
-        auto expected = revision_arg(j);
-        if (!expected) return base::Unexpected(base::move(expected.error()));
-        const auto token = json_string(json_at(j, "document"));
-        auto doc = impl_->get(token, *expected);
+        const auto expected = opt_revision(args.expected_revision);
+        auto doc = impl_->get(args.document, expected);
         if (!doc) return base::Unexpected(base::move(doc.error()));
         if (cancelled && cancelled->load(std::memory_order_acquire)) {
-            return base::Unexpected(HostError{"Cancelled", "batch cancelled before edit", {}, token});
+            return base::Unexpected(HostError{"Cancelled", "batch cancelled before edit", {}, args.document});
         }
-        auto batch_res = decode_batch(json_at(j, "ops"), *impl_->catalogue);
+        auto batch_res = detail::decode_batch(args.ops, *impl_->catalogue);
         if (!batch_res) {
             auto err = base::move(batch_res.error());
             err.applied = 0;
             return base::Unexpected(base::move(err));
         }
-        if (j.contains("excerpt")) {
-            auto scope = decode_score(j);
-            if (!scope) return base::Unexpected(base::move(scope.error()));
-            batch_res->scope = *scope;
-        }
-        const auto mode = json_value<bool>(j, "atomic", true) ? engrave::EditMode::Atomic : engrave::EditMode::Prefix;
+        if (args.excerpt.has_value()) batch_res->scope = engrave::ScoreSel{args.excerpt.value()};
+        const auto mode = args.atomic ? engrave::EditMode::Atomic : engrave::EditMode::Prefix;
         engrave::Result<engrave::EditResult> out = engrave::EditResult{};
         try {
             const CancelPoll cancel{cancelled};
-            out = (*doc)->edit(*batch_res, engrave::EditOptions{*expected, mode, cancel.fn()});
+            out = (*doc)->edit(*batch_res, engrave::EditOptions{expected, mode, cancel.fn()});
         } catch (const std::exception &e) {
-            return base::Unexpected(HostError{"EngineFailure", e.what(), {}, token});
+            return base::Unexpected(HostError{"EngineFailure", e.what(), {}, args.document});
         } catch (...) {
-            return base::Unexpected(HostError{"EngineFailure", "unknown engine failure", {}, token});
+            return base::Unexpected(HostError{"EngineFailure", "unknown engine failure", {}, args.document});
         }
         if (!out) {
             auto e = api_error(out.error());
-            e.document = token;
+            e.document = args.document;
             if (e.code == "RevisionConflict") {
                 e.current_revision = (*doc)->revision();
             } else if (e.code != "Poisoned") {
@@ -572,7 +550,7 @@ Json HostApi::edit(const Json &j, const std::atomic<bool> *cancelled) {
         }
         if (out->rejection) {
             auto e = api_error(out->rejection->error);
-            e.document = token;
+            e.document = args.document;
             e.op_index = out->rejection->op_index;
             e.applied = out->applied;
             e.revision = out->revision;
@@ -583,7 +561,7 @@ Json HostApi::edit(const Json &j, const std::atomic<bool> *cancelled) {
             return base::Unexpected(base::move(e));
         }
         auto result = encode(*out);
-        if (!json_value<bool>(j, "detail", false)) json_erase(result, "ops");
+        if (!args.detail) json_erase(result, "ops");
         json_set(result, "ok", true);
         return result;
     });
@@ -592,14 +570,13 @@ Json HostApi::edit(const Json &j, const std::atomic<bool> *cancelled) {
 Json HostApi::checkpoint(const Json &j, const std::atomic<bool> *cancelled) {
     return boundary([&]() -> Result<Json> {
         if (auto ok = impl_->check_thread(); !ok) return base::Unexpected(base::move(ok.error()));
-        if (auto ok = detail::validate_tool("checkpoint", j); !ok) return base::Unexpected(base::move(ok.error()));
-        auto expected = revision_arg(j);
-        if (!expected) return base::Unexpected(base::move(expected.error()));
-        const auto token = json_string(json_at(j, "document"));
-        auto doc = impl_->get(token, *expected);
+        auto parsed = detail::decode_checkpoint(j);
+        if (!parsed) return base::Unexpected(base::move(parsed.error()));
+        const auto &args = *parsed;
+        auto doc = impl_->get(args.document, opt_revision(args.expected_revision));
         if (!doc) return base::Unexpected(base::move(doc.error()));
         const CancelPoll cancel{cancelled};
-        return run_checkpoint_op(j, **doc, token,
+        return run_checkpoint_op(args.name, **doc, args.document,
                                  [&](engrave::Document &d, base::StrView name) { return d.checkpoint(name, cancel.fn()); });
     });
 }
@@ -607,26 +584,26 @@ Json HostApi::checkpoint(const Json &j, const std::atomic<bool> *cancelled) {
 Json HostApi::restore_checkpoint(const Json &j) {
     return boundary([&]() -> Result<Json> {
         if (auto ok = impl_->check_thread(); !ok) return base::Unexpected(base::move(ok.error()));
-        if (auto ok = detail::validate_tool("restore_checkpoint", j); !ok) return base::Unexpected(base::move(ok.error()));
-        auto expected = revision_arg(j);
-        if (!expected) return base::Unexpected(base::move(expected.error()));
-        const auto token = json_string(json_at(j, "document"));
-        auto doc = impl_->get(token, *expected);
+        auto parsed = detail::decode_checkpoint(j);
+        if (!parsed) return base::Unexpected(base::move(parsed.error()));
+        const auto &args = *parsed;
+        auto doc = impl_->get(args.document, opt_revision(args.expected_revision));
         if (!doc) return base::Unexpected(base::move(doc.error()));
-        return run_checkpoint_op(j, **doc, token, [](engrave::Document &d, base::StrView name) { return d.restore_checkpoint(name); });
+        return run_checkpoint_op(args.name, **doc, args.document,
+                                 [](engrave::Document &d, base::StrView name) { return d.restore_checkpoint(name); });
     });
 }
 
 Json HostApi::drop_checkpoint(const Json &j) {
     return boundary([&]() -> Result<Json> {
         if (auto ok = impl_->check_thread(); !ok) return base::Unexpected(base::move(ok.error()));
-        if (auto ok = detail::validate_tool("drop_checkpoint", j); !ok) return base::Unexpected(base::move(ok.error()));
-        auto expected = revision_arg(j);
-        if (!expected) return base::Unexpected(base::move(expected.error()));
-        const auto token = json_string(json_at(j, "document"));
-        auto doc = impl_->get(token, *expected);
+        auto parsed = detail::decode_checkpoint(j);
+        if (!parsed) return base::Unexpected(base::move(parsed.error()));
+        const auto &args = *parsed;
+        auto doc = impl_->get(args.document, opt_revision(args.expected_revision));
         if (!doc) return base::Unexpected(base::move(doc.error()));
-        return run_checkpoint_op(j, **doc, token, [](engrave::Document &d, base::StrView name) { return d.drop_checkpoint(name); });
+        return run_checkpoint_op(args.name, **doc, args.document,
+                                 [](engrave::Document &d, base::StrView name) { return d.drop_checkpoint(name); });
     });
 }
 
@@ -691,82 +668,91 @@ Json operation_catalogue(base::StrView requested) {
     return Json(base::move(entries));
 }
 
+namespace {
+Result<Json> build_runtime_info(engrave::Engine &engine, const engrave::EngineOptions &opts, ExportLimits limits,
+                                const detail::args_wire::RuntimeInfoArgs &args) {
+    using detail::args_wire::RuntimeScope;
+    Json catalog = make_object();
+    if (args.scope == RuntimeScope::TEMPLATES) json_set(catalog, "templates", encoded_array(engine.templates()));
+    if (args.scope == RuntimeScope::TYPE || args.scope == RuntimeScope::TYPES || args.scope == RuntimeScope::STYLES) {
+        auto description = describe(engine, args.scope, args.type.has_value() ? args.type.value().view() : base::StrView{});
+        if (!description) return base::Unexpected(base::move(description.error()));
+        catalog = base::move(*description);
+    }
+    if (args.scope == RuntimeScope::OPS) {
+        auto ops = operation_catalogue(args.op.has_value() ? args.op.value().view() : base::StrView{});
+        if (ops.empty()) return base::Unexpected(invalid_error("op: unknown operation; expected a registered edit operation"));
+        json_set(catalog, "ops", base::move(ops));
+    }
+    if (args.scope == RuntimeScope::INSTRUMENTS) {
+        base::JsonArray instruments;
+        const auto query = args.query.has_value() ? ascii_lower(args.query.value()) : base::String{};
+        for (const auto &i : engine.instruments()) {
+            if (!query.empty() && !ascii_lower(i.id).contains(query) && !ascii_lower(i.name).contains(query) &&
+                !ascii_lower(i.group_id).contains(query)) {
+                continue;
+            }
+            base::JsonArray drums;
+            drums.reserve(i.drums.size());
+            for (const auto &d : i.drums) {
+                drums.push_back(json_obj({{"key", d.key}, {"name", d.name}, {"line", d.line}, {"voice", d.default_voice + 1}}));
+            }
+            instruments.push_back(
+                json_obj({{"id", i.id},
+                          {"name", i.name},
+                          {"group_id", i.group_id},
+                          {"staff_count", i.staff_count},
+                          {"uses_drumset", i.uses_drumset},
+                          {"transpose", json_obj({{"diatonic", i.transpose.diatonic}, {"chromatic", i.transpose.chromatic}})},
+                          {"drums", Json(base::move(drums))}}));
+        }
+        json_set(catalog, "instruments", Json(base::move(instruments)));
+    }
+    auto caps = engine.capabilities();
+    caps.soundfonts = opts.soundfonts;
+    base::JsonArray fonts;
+    fonts.reserve(opts.fonts.size());
+    for (const auto &path : opts.fonts) fonts.emplace_back(detail::path_text(path));
+    Json result = json_obj({{"ok", true},
+                            {"tool_revision", "3"},
+                            {"capabilities", encode(caps)},
+                            {"fonts", Json(base::move(fonts))},
+                            {"limits", json_obj({{"input_bytes", engrave::max_input_bytes},
+                                                 {"uncompressed_file_bytes", engrave::max_uncompressed_file_bytes},
+                                                 {"base64_chars", ((engrave::max_input_bytes + 2) / 3) * 4},
+                                                 {"batch_ops", 1024},
+                                                 {"query_results", engrave::max_query_results},
+                                                 {"output_bytes", limits.output_bytes},
+                                                 {"deadline_ms", limits.deadline.as_ms()},
+                                                 {"cancellation", "cooperative"},
+                                                 {"transport_request_bytes", transport_request_limit}})}});
+    json_merge(result, catalog);
+    return result;
+}
+} // namespace
+
 Json HostApi::runtime_info(const Json &j) {
     return boundary([&]() -> Result<Json> {
         if (auto ok = impl_->check_thread(); !ok) return base::Unexpected(base::move(ok.error()));
-        if (auto ok = detail::validate_tool("runtime_info", j); !ok) return base::Unexpected(base::move(ok.error()));
-        const auto scope = json_value<base::String>(j, "scope", "overview");
-        Json catalog = make_object<Json>();
-        if (scope == "templates") json_set(catalog, "templates", encoded_array(impl_->engine->templates()));
-        if (scope == "type" || scope == "types" || scope == "styles") {
-            auto description = describe(*impl_->engine, j, scope);
-            if (!description) return base::Unexpected(base::move(description.error()));
-            catalog = base::move(*description);
-        }
-        if (scope == "ops") {
-            auto ops = operation_catalogue(json_value<base::String>(j, "op", {}));
-            if (ops.empty()) return base::Unexpected(invalid_error("op: unknown operation; expected a registered edit operation"));
-            json_set(catalog, "ops", base::move(ops));
-        }
-        if (scope == "instruments") {
-            base::JsonArray instruments;
-            const auto query = ascii_lower(json_value<base::String>(j, "query", {}));
-            for (const auto &i : impl_->engine->instruments()) {
-                if (!query.empty() && !ascii_lower(i.id).contains(query) && !ascii_lower(i.name).contains(query) &&
-                    !ascii_lower(i.group_id).contains(query)) {
-                    continue;
-                }
-                base::JsonArray drums;
-                drums.reserve(i.drums.size());
-                for (const auto &d : i.drums) {
-                    drums.push_back(json_obj({{"key", d.key}, {"name", d.name}, {"line", d.line}, {"voice", d.default_voice + 1}}));
-                }
-                instruments.push_back(
-                    json_obj({{"id", i.id},
-                              {"name", i.name},
-                              {"group_id", i.group_id},
-                              {"staff_count", i.staff_count},
-                              {"uses_drumset", i.uses_drumset},
-                              {"transpose", json_obj({{"diatonic", i.transpose.diatonic}, {"chromatic", i.transpose.chromatic}})},
-                              {"drums", Json(base::move(drums))}}));
-            }
-            json_set(catalog, "instruments", Json(base::move(instruments)));
-        }
-        auto caps = impl_->engine->capabilities();
-        auto opts = impl_->asset_options();
-        caps.soundfonts = opts.soundfonts;
-        base::JsonArray fonts;
-        fonts.reserve(opts.fonts.size());
-        for (const auto &path : opts.fonts) fonts.emplace_back(detail::path_text(path));
-        Json result = json_obj({{"ok", true},
-                                {"tool_revision", "3"},
-                                {"capabilities", encode(caps)},
-                                {"fonts", Json(base::move(fonts))},
-                                {"limits", json_obj({{"input_bytes", engrave::max_input_bytes},
-                                                     {"uncompressed_file_bytes", engrave::max_uncompressed_file_bytes},
-                                                     {"base64_chars", ((engrave::max_input_bytes + 2) / 3) * 4},
-                                                     {"batch_ops", 1024},
-                                                     {"query_results", engrave::max_query_results},
-                                                     {"output_bytes", impl_->limits.output_bytes},
-                                                     {"deadline_ms", impl_->limits.deadline.as_ms()},
-                                                     {"cancellation", "cooperative"},
-                                                     {"transport_request_bytes", transport_request_limit}})}});
-        json_merge(result, catalog);
-        return result;
+        auto parsed = detail::decode_runtime_info(j);
+        if (!parsed) return base::Unexpected(base::move(parsed.error()));
+        return build_runtime_info(*impl_->engine, impl_->asset_options(), impl_->limits, *parsed);
     });
 }
 
 Json HostApi::configure(const Json &j) {
     return boundary([&]() -> Result<Json> {
         if (auto ok = impl_->check_thread(); !ok) return base::Unexpected(base::move(ok.error()));
-        if (auto ok = detail::validate_tool("runtime_configure", j); !ok) return base::Unexpected(base::move(ok.error()));
+        auto parsed = detail::decode_runtime_configure(j);
+        if (!parsed) return base::Unexpected(base::move(parsed.error()));
+        const auto &args = *parsed;
 
         auto next = std::make_shared<RuntimeAssets>(*impl_->assets);
         std::shared_ptr<const AssetFile> new_font;
-        if (j.contains("add_font")) {
-            auto p = detail::path(json_at(j, "add_font"));
-            if (!p) return base::Unexpected(base::move(p.error()));
-            auto font = copy_asset(*p);
+        if (args.add_font.has_value()) {
+            const base::StrView font_path = args.add_font.value().value.view();
+            if (auto ok = check_utf8_path(font_path); !ok) return base::Unexpected(base::move(ok.error()));
+            auto font = copy_asset(font_path);
             if (!font) return base::Unexpected(base::move(font.error()));
             bool exists = false;
             for (const auto &existing : impl_->assets->fonts) {
@@ -782,15 +768,14 @@ Json HostApi::configure(const Json &j) {
                 next->fonts.push_back(new_font);
             }
         }
-        const bool replace_soundfonts = j.contains("soundfonts");
+        const bool replace_soundfonts = args.soundfonts.has_value();
         base::Vec<base::String> previous_paths;
         if (replace_soundfonts) {
             next->soundfonts.clear();
             base::Vec<base::String> paths;
-            for (const auto &item : json_at(j, "soundfonts").elements()) {
-                auto p = detail::path(item);
-                if (!p) return base::Unexpected(base::move(p.error()));
-                auto f = copy_asset(*p);
+            for (const auto &item : args.soundfonts.value()) {
+                if (auto ok = check_utf8_path(item.value); !ok) return base::Unexpected(base::move(ok.error()));
+                auto f = copy_asset(item.value);
                 if (!f) return base::Unexpected(base::move(f.error()));
                 paths.push_back((*f)->file);
                 next->soundfonts.push_back(base::move(*f));
@@ -812,7 +797,7 @@ Json HostApi::configure(const Json &j) {
             }
         }
         impl_->assets = base::move(next);
-        return runtime_info(make_object<Json>());
+        return build_runtime_info(*impl_->engine, impl_->asset_options(), impl_->limits, detail::args_wire::RuntimeInfoArgs{});
     });
 }
 

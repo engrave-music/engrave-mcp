@@ -15,8 +15,8 @@ using base::u32;
 using base::u64;
 using base::isize;
 using base::usize;
-using f32 = float;
-using f64 = double;
+using base::f32;
+using base::f64;
 
 using base::FnRef;
 using base::nontype;

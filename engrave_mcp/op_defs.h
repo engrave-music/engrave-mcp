@@ -125,8 +125,7 @@ struct OpTraits<engrave::EnterNotes> {
                                                      bind_field<&engrave::EnterNotes::pitches>("pitches", OpFieldKind::PITCH_LIST));
 
     static Json example() {
-        return json_obj(
-            {{"at", detail::first_beat_example()}, {"duration", "1/4"}, {"pitches", json_array<Json>({json_obj({{"pitch", 60}})})}});
+        return json_obj({{"at", detail::first_beat_example()}, {"duration", "1/4"}, {"pitches", json_array({json_obj({{"pitch", 60}})})}});
     }
 };
 
@@ -258,7 +257,7 @@ struct OpTraits<engrave::GenerateExcerpts> {
     static constexpr base::StrView name = "generate_excerpts";
     static constexpr auto bindings = std::make_tuple(bind_field<&engrave::GenerateExcerpts::parts>("parts", OpFieldKind::PART_REF_LIST));
 
-    static Json example() { return json_obj({{"parts", json_array<Json>({"A_A"})}}); }
+    static Json example() { return json_obj({{"parts", json_array({"A_A"})}}); }
 };
 
 template <>
@@ -315,7 +314,7 @@ struct OpTraits<engrave::Add> {
     static Json example() {
         return json_obj({{"anchor", json_obj({{"measure", 1}})},
                          {"type", "Articulation"},
-                         {"props", json_array<Json>({json_obj({{"name", "symbol"}, {"value", "articStaccatoAbove"}})})}});
+                         {"props", json_array({json_obj({{"name", "symbol"}, {"value", "articStaccatoAbove"}})})}});
     }
 };
 
@@ -352,7 +351,7 @@ struct OpTraits<engrave::AddVolta> {
                         bind_field<&engrave::AddVolta::endings>("endings", OpFieldKind::INT_1_1024_LIST),
                         bind_field<&engrave::AddVolta::closed>("closed", OpFieldKind::BOOL, false));
 
-    static Json example() { return json_obj({{"first_measure", 3}, {"last_measure", 4}, {"endings", json_array<Json>({1})}}); }
+    static Json example() { return json_obj({{"first_measure", 3}, {"last_measure", 4}, {"endings", json_array({1})}}); }
 };
 
 template <>
@@ -368,7 +367,7 @@ struct OpTraits<engrave::AddGraceChord> {
 
     static Json example() {
         return json_obj(
-            {{"principal", "A_A"}, {"kind", "acciac"}, {"duration", "1/4"}, {"pitches", json_array<Json>({json_obj({{"pitch", 60}})})}});
+            {{"principal", "A_A"}, {"kind", "acciac"}, {"duration", "1/4"}, {"pitches", json_array({json_obj({{"pitch", 60}})})}});
     }
 };
 
@@ -379,9 +378,7 @@ struct OpTraits<engrave::EnterDrums> {
                                                      bind_field<&engrave::EnterDrums::duration>("duration", OpFieldKind::FRACTION),
                                                      bind_field<&engrave::EnterDrums::keys>("keys", OpFieldKind::DRUM_KEY_LIST));
 
-    static Json example() {
-        return json_obj({{"at", detail::first_beat_example()}, {"duration", "1/4"}, {"keys", json_array<Json>({60})}});
-    }
+    static Json example() { return json_obj({{"at", detail::first_beat_example()}, {"duration", "1/4"}, {"keys", json_array({60})}}); }
 };
 
 // Published tools.json / runtime_info wire order (distinct from engrave::Op variant index order).

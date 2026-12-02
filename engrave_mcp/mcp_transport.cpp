@@ -19,6 +19,7 @@
 #include <base/algo.h>
 #include <base/charconv.h>
 #include <base/fmt.h>
+#include <base/json.h>
 #include <base/str_view.h>
 #include <base/string.h>
 #include <base/sync.h>
@@ -106,32 +107,6 @@ base::Duration test_hook_ms(const char *name, i64 minimum, base::Duration fallba
     const auto ms = base::from_chars<i64>(text);
     if (!ms || *ms < minimum) return fallback;
     return base::Duration::ms(*ms);
-}
-
-bool json_nesting_exceeds(base::StrView text, int max_depth) {
-    int depth = 0;
-    bool in_string = false;
-    bool escaped = false;
-    for (const char ch : text) {
-        if (in_string) {
-            if (escaped) {
-                escaped = false;
-            } else if (ch == '\\') {
-                escaped = true;
-            } else if (ch == '"') {
-                in_string = false;
-            }
-            continue;
-        }
-        if (ch == '"') {
-            in_string = true;
-        } else if (ch == '{' || ch == '[') {
-            if (++depth > max_depth) return true;
-        } else if (ch == '}' || ch == ']') {
-            --depth;
-        }
-    }
-    return false;
 }
 
 bool is_valid_id(base::JsonRef id) noexcept { return id.is_string() || json_is_int(id); }
@@ -759,14 +734,14 @@ private:
             try {
                 result = make_tool_result(payload, true);
             } catch (...) {
-                Json paths = make_array<Json>();
+                Json paths = make_array();
                 if (const auto *artifacts = payload["artifacts"].try_array()) {
                     base::JsonArray list;
                     list.reserve(artifacts->size());
                     for (const auto &a : *artifacts) list.push_back(json_at(a, "path"));
                     paths = Json(base::move(list));
                 } else {
-                    paths = json_value<Json>(json_at(payload, "error"), "published_artifacts", make_array<Json>());
+                    paths = json_value<Json>(json_at(payload, "error"), "published_artifacts", make_array());
                 }
                 result = make_tool_result(json_obj({{"ok", false},
                                                     {"error", json_obj({{"code", "EngineFailure"},
@@ -1230,13 +1205,11 @@ private:
     }
 
     asio::awaitable<bool> process_line(base::StrView line) {
-        // The protocol caps nesting at 64 levels; the JSON parser's default limit is
-        // higher, so enforce the wire contract before parsing.
-        if (json_nesting_exceeds(line, 64)) {
-            co_return co_await send_error(nullptr, -32600, "Invalid Request: JSON nesting exceeds 64 levels");
-        }
-        auto parsed = music::parse_json(line);
+        auto parsed = base::parse_json(line, {.max_depth = 64, .sort_keys = true});
         if (!parsed) {
+            if (parsed.error().code == base::JsonErrorCode::DepthExceeded) {
+                co_return co_await send_error(nullptr, -32600, "Invalid Request: JSON nesting exceeds 64 levels");
+            }
             co_return co_await send_error(nullptr, -32700, "Parse error");
         }
         Json req = base::move(*parsed);
@@ -1293,7 +1266,7 @@ private:
                 }
             }
 
-            Json params = make_object<Json>();
+            Json params = make_object();
             if (const base::JsonRef req_params = req["params"]) {
                 if (!req_params.is_object()) {
                     co_return co_await send_error(id, -32602, "Invalid params: must be an object");
@@ -1332,7 +1305,7 @@ private:
             if (method == "server/discover") {
                 const auto instructions = server_instructions();
                 Json result = json_obj({{"supportedVersions", supported_versions()},
-                                        {"capabilities", json_obj({{"tools", make_object<Json>()}})},
+                                        {"capabilities", json_obj({{"tools", make_object()}})},
                                         {"instructions", instructions}});
                 add_modern_result_fields(result);
                 add_cache_fields(result);
@@ -1362,7 +1335,7 @@ private:
                 if (version != k_oldest_legacy_version) version = k_latest_legacy_version;
                 const auto instructions = server_instructions();
                 Json result = json_obj({{"protocolVersion", version},
-                                        {"capabilities", json_obj({{"tools", make_object<Json>()}})},
+                                        {"capabilities", json_obj({{"tools", make_object()}})},
                                         {"serverInfo", server_info()},
                                         {"instructions", instructions}});
                 if (!co_await send_result(id, base::move(result))) {
@@ -1373,7 +1346,7 @@ private:
             }
 
             if (method == "ping") {
-                Json result = make_object<Json>();
+                Json result = make_object();
                 if (modern) add_modern_result_fields(result);
                 co_return co_await send_result(id, base::move(result));
             }
@@ -1399,7 +1372,7 @@ private:
                     co_return co_await send_error(id, -32603, list_tools_error);
                 }
 
-                Json tools_list = make_array<Json>();
+                Json tools_list = make_array();
                 if (tools_raw.is_array()) {
                     tools_list = base::move(tools_raw);
                 } else if (const base::JsonRef nested = tools_raw["tools"]; nested.is_array()) {
@@ -1424,7 +1397,7 @@ private:
                 }
 
                 base::String tool_name(*tool_name_sv);
-                Json arguments = make_object<Json>();
+                Json arguments = make_object();
                 if (const base::JsonRef args_ref = params["arguments"]) {
                     if (!args_ref.is_object()) {
                         co_return co_await send_error(id, -32602, "Invalid params: arguments must be an object");
@@ -1444,12 +1417,6 @@ private:
             }
 
             co_return co_await send_error(id, -32601, base::String("Method not found: ") + method);
-        } catch (const std::out_of_range &e) {
-            protocol_error_code = -32600;
-            protocol_error_message = base::String("Malformed request: ") + e.what();
-            if (const base::JsonRef id_ref = req["id"]; is_valid_id(id_ref)) {
-                protocol_error_id = *id_ref.ptr();
-            }
         } catch (...) {
             protocol_error_code = -32603;
             protocol_error_message = "Internal error";

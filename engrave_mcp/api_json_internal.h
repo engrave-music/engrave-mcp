@@ -1,6 +1,5 @@
 #pragma once
 
-#include <cstdint>
 #include <variant>
 
 #include <base/algo.h>
@@ -8,6 +7,7 @@
 #include <base/fmt.h>
 #include <base/json_reflect.h>
 #include <base/optional.h>
+#include <base/span.h>
 #include <base/str_view.h>
 #include <base/string.h>
 #include <base/utility.h>
@@ -19,7 +19,29 @@
 
 namespace music::api::detail {
 
+inline constexpr i32 k_max_i32 = 2147483647;
+
 inline HostError invalid_error(base::String message) { return HostError{"InvalidArgument", base::move(message)}; }
+
+inline base::StrView decode_error_detail(const base::JsonDecodeError &err) noexcept {
+    using base::JsonErrorCode;
+    switch (err.code) {
+        case JsonErrorCode::ExpectedNull: return "wrong type; expected null";
+        case JsonErrorCode::ExpectedBool: return "wrong type; expected true or false";
+        case JsonErrorCode::ExpectedNumber: return "wrong type; expected a number";
+        case JsonErrorCode::ExpectedInt: return "wrong type; expected an integer";
+        case JsonErrorCode::ExpectedString: return "wrong type; expected a string";
+        case JsonErrorCode::ExpectedArray: return "wrong type; expected an array";
+        case JsonErrorCode::ExpectedObject: return "wrong type; expected an object";
+        case JsonErrorCode::NumberOutOfRange: return "out of range; expected a representable number";
+        case JsonErrorCode::MissingKey: return "missing field; expected a value";
+        case JsonErrorCode::UnknownKey: return "unknown field; expected a supported parameter";
+        case JsonErrorCode::DuplicateKey: return "duplicate field; expected unique keys";
+        case JsonErrorCode::InvalidUtf8: return "invalid UTF-8; expected valid UTF-8 text";
+        case JsonErrorCode::ConstraintViolated: return err.detail.empty() ? base::StrView("invalid value") : err.detail.view();
+        default: return err.detail.empty() ? base::json_error_code_name(err.code) : err.detail.view();
+    }
+}
 
 inline HostError decode_error(const base::JsonDecodeError &err, base::StrView prefix = {}) {
     base::String full_path;
@@ -34,24 +56,94 @@ inline HostError decode_error(const base::JsonDecodeError &err, base::StrView pr
     } else {
         full_path = base::format("{}.{}", prefix, err.path);
     }
-    base::StrView detail = err.detail.empty() ? base::json_error_code_name(err.code) : err.detail.view();
-    if (detail == "unknown enum string value") detail = "invalid choice; expected a listed token";
-    auto message = base::format("{}: {}", full_path, detail);
+    auto message = base::format("{}: {}", full_path, decode_error_detail(err));
     // Unknown field names may contain NUL. Preserve the original diagnostic prefix.
     if (const usize nul = message.find('\0'); nul != base::String::npos) message.resize(nul);
     return invalid_error(base::move(message));
 }
 
-// Engine indices are 0-based with -1 for "none"; the wire is 1-based with null for "none". Widened so INT32_MAX + 1 cannot overflow.
+template <class E>
+struct WireEnumCodec {
+    static constexpr auto json_kind_mask = base::JsonKindMask::String;
+
+    static bool read(base::JsonReader &r, E &out, base::JsonDecodeError &err) {
+        base::StrView s{};
+        base::String scratch;
+        if (!r.read_string_view(s, scratch)) {
+            const auto &re = r.error();
+            err.code = re ? re.code : base::JsonErrorCode::ExpectedString;
+            err.offset = re ? re.offset : r.offset();
+            err.detail.assign(re ? re.detail : base::StrView("expected string"));
+            return false;
+        }
+        for (const auto &[name, value] : base::JsonEnum<E>::table) {
+            if (name == s) {
+                out = value;
+                return true;
+            }
+        }
+        err.code = base::JsonErrorCode::ConstraintViolated;
+        err.offset = r.offset();
+        err.detail.assign("invalid choice; expected a listed token");
+        return false;
+    }
+
+    static bool read_dom(base::JsonRef ref, E &out, base::JsonDecodeError &err) {
+        const auto s = ref.try_str();
+        if (!s) {
+            err.code = base::JsonErrorCode::ExpectedString;
+            err.detail.assign("expected string");
+            return false;
+        }
+        for (const auto &[name, value] : base::JsonEnum<E>::table) {
+            if (name == *s) {
+                out = value;
+                return true;
+            }
+        }
+        err.code = base::JsonErrorCode::ConstraintViolated;
+        err.detail.assign("invalid choice; expected a listed token");
+        return false;
+    }
+
+    static void write(base::JsonWriter &w, E val) {
+        for (const auto &[name, value] : base::JsonEnum<E>::table) {
+            if (value == val) {
+                w.write_string(name);
+                return;
+            }
+        }
+        w.write_null();
+    }
+
+    static Json write_dom(E val) {
+        for (const auto &[name, value] : base::JsonEnum<E>::table) {
+            if (value == val) return Json(name);
+        }
+        return Json(nullptr);
+    }
+};
+
+// Engine indices are 0-based with -1 for "none"; the wire is 1-based with null for "none". Widened so k_max_i32 + 1 cannot overflow.
 inline Json one_based(i64 index) { return index >= 0 ? Json(index + 1) : Json(nullptr); }
 
 inline base::Optional<i64> one_based_opt(i64 index) noexcept { return index >= 0 ? base::Optional<i64>(index + 1) : base::nullopt; }
 
-Result<void> validate_tool(base::StrView name, const Json &value);
 Result<void> validate_op(const Json &value, usize index);
+Result<engrave::Batch> decode_batch(base::Span<const Json> ops, const ValueCatalogue &catalogue = {});
 
 // Text persisted to MSCX/MusicXML must satisfy XML 1.0 character rules.
-Result<void> validate_xml_text(base::StrView value);
+inline Result<void> validate_xml_text(base::StrView value) {
+    for (unsigned char c : value) {
+        if (c < 0x20 && c != '\t' && c != '\n' && c != '\r') {
+            return base::Unexpected(invalid_error("text contains a character forbidden by XML 1.0"));
+        }
+    }
+    if (value.find("\xef\xbf\xbe") != base::StrView::npos || value.find("\xef\xbf\xbf") != base::StrView::npos) {
+        return base::Unexpected(invalid_error("text contains a character forbidden by XML 1.0"));
+    }
+    return {};
+}
 
 Result<i64> signed_decimal(base::StrView value);
 Result<engrave::ElementId> eid(const Json &value);
@@ -66,7 +158,6 @@ Result<engrave::ScoreSel> score(const Json &value);
 base::StrView grace_kind_name(engrave::GraceKind kind);
 base::Optional<engrave::GraceKind> grace_kind(base::StrView name);
 Result<engrave::Value> value(const Json &j, engrave::ValueKind kind, base::StrView path);
-Result<base::String> path(const Json &value);
 base::String path_text(base::StrView value);
 
 inline constexpr auto non_null_field = base::json_check(
@@ -180,7 +271,7 @@ struct QueryFilterWire {
     base::JsonNullable<i32> measure_count{};
     base::JsonNullable<engrave::ElementId> from_measure{};
     base::JsonNullable<engrave::ElementId> to_measure{};
-    base::Vec<WireInt<1, INT32_MAX>> staves{};
+    base::Vec<WireInt<1, k_max_i32>> staves{};
     base::Vec<WireInt<1, 4>> voices{};
     base::JsonNullable<engrave::Fraction> from_tick{};
     base::JsonNullable<engrave::Fraction> to_tick{};
@@ -217,6 +308,10 @@ struct SpannerSegmentAddressWire {
 using AddressWire = std::variant<SegmentAddressWire, PageAddressWire, SystemAddressWire, SpannerSegmentAddressWire>;
 using QueryTargetWire = std::variant<engrave::ElementId, AddressWire>;
 
+engrave::Query query_from_wire(QueryFilterWire &&wire);
+engrave::Address address_from_wire(AddressWire &&wire);
+engrave::Ref query_target_from_wire(QueryTargetWire &&wire);
+
 struct RelativePositionWire {
     i32 measure = 0;
     base::JsonNullable<engrave::Fraction> offset{};
@@ -250,7 +345,7 @@ struct JsonCodec<engrave::ElementId> {
     static bool read_dom(JsonRef ref, engrave::ElementId &out, JsonDecodeError &err) {
         const auto s = ref.try_str();
         if (!s) {
-            err.code = JsonErrorCode::ExpectedString;
+            err.code = JsonErrorCode::ConstraintViolated;
             err.detail.assign("invalid element ID; expected a canonical EID");
             return false;
         }
@@ -276,7 +371,7 @@ struct JsonCodec<engrave::Fraction> {
     static bool read_dom(JsonRef ref, engrave::Fraction &out, JsonDecodeError &err) {
         const auto s = ref.try_str();
         if (!s) {
-            err.code = JsonErrorCode::ExpectedString;
+            err.code = JsonErrorCode::ConstraintViolated;
             err.detail.assign("invalid fraction; expected 0 or numerator/positive-denominator");
             return false;
         }
@@ -390,9 +485,9 @@ struct JsonCodec<music::api::detail::WireRevision> {
     static constexpr auto json_kind_mask = JsonKindMask::String;
 
     static bool read_dom(JsonRef ref, music::api::detail::WireRevision &out, JsonDecodeError &err) {
-        if (!ref.exists()) {
+        if (!ref.is_string()) {
             err.code = JsonErrorCode::ExpectedString;
-            err.detail.assign("invalid revision; expected a canonical unsigned decimal string");
+            err.detail.assign("expected string");
             return false;
         }
         auto rev = music::api::decode_revision(*ref.ptr());
@@ -420,6 +515,9 @@ struct JsonEnum<engrave::Format> {
 };
 
 template <>
+struct JsonCodec<engrave::Format> : music::api::detail::WireEnumCodec<engrave::Format> {};
+
+template <>
 struct JsonEnum<engrave::RenderFormat> {
     static constexpr Array<Pair<StrView, engrave::RenderFormat>, 3> table{{
         {"pdf", engrave::RenderFormat::PDF},
@@ -436,6 +534,144 @@ struct JsonEnum<engrave::AudioFormat> {
         {"opus", engrave::AudioFormat::OPUS},
         {"mp3", engrave::AudioFormat::MP3},
     }};
+};
+
+template <>
+struct JsonEnum<engrave::ValueKind> {
+    using K = engrave::ValueKind;
+    static constexpr Array<Pair<StrView, K>, 11> table{{
+        {"bool", K::BOOL},
+        {"int", K::INT},
+        {"real", K::REAL},
+        {"string", K::STRING},
+        {"point", K::POINT},
+        {"size", K::SIZE},
+        {"color", K::COLOR},
+        {"fraction", K::FRACTION},
+        {"enum", K::ENUM},
+        {"int_list", K::INT_LIST},
+        {"opaque", K::OPAQUE},
+    }};
+};
+
+template <>
+struct JsonEnum<engrave::Unit> {
+    using U = engrave::Unit;
+    static constexpr Array<Pair<StrView, U>, 5> table{{
+        {"none", U::NONE},
+        {"spatium", U::SPATIUM},
+        {"absolute", U::ABSOLUTE},
+        {"millimetre", U::MILLIMETRE},
+        {"degree", U::DEGREE},
+    }};
+};
+
+template <>
+struct JsonEnum<engrave::Severity> {
+    using S = engrave::Severity;
+    static constexpr Array<Pair<StrView, S>, 2> table{{
+        {"info", S::INFO},
+        {"warning", S::WARNING},
+    }};
+};
+
+template <>
+struct JsonMeta<engrave::Point> {
+    static constexpr auto order = JsonFieldOrder::Sorted;
+};
+
+template <>
+struct JsonMeta<engrave::Size> {
+    static constexpr auto order = JsonFieldOrder::Sorted;
+};
+
+template <>
+struct JsonMeta<engrave::Color> {
+    static constexpr auto order = JsonFieldOrder::Sorted;
+};
+
+template <>
+struct JsonMeta<engrave::Opaque> {
+    static constexpr Pair<StrView, StrView> const_tag{"kind", "opaque"};
+    static constexpr auto order = JsonFieldOrder::Sorted;
+};
+
+template <>
+struct JsonCodec<engrave::Value> {
+    static Json write_dom(const engrave::Value &v) { return music::api::encode(v); }
+};
+
+template <>
+struct JsonMeta<engrave::PropertyRead> {
+    static constexpr auto order = JsonFieldOrder::Sorted;
+};
+
+template <>
+struct JsonMeta<engrave::Diagnostic> {
+    static constexpr auto order = JsonFieldOrder::Sorted;
+};
+
+template <>
+struct JsonMeta<engrave::ScoreSel> {
+    static constexpr auto order = JsonFieldOrder::Sorted;
+};
+
+template <>
+struct JsonMeta<engrave::LayoutBox> {
+    static constexpr auto order = JsonFieldOrder::Sorted;
+};
+
+template <>
+struct JsonMeta<engrave::AudioMix> {
+    static constexpr auto order = JsonFieldOrder::Sorted;
+};
+
+template <>
+struct JsonMeta<engrave::AudioTrackInfo> {
+    static constexpr auto order = JsonFieldOrder::Sorted;
+};
+
+template <>
+struct JsonMeta<engrave::AudioTracks> {
+    static constexpr auto order = JsonFieldOrder::Sorted;
+};
+
+template <>
+struct JsonMeta<engrave::PropInfo> {
+    static constexpr auto order = JsonFieldOrder::Sorted;
+};
+
+template <>
+struct JsonMeta<engrave::TypeInfo> {
+    static constexpr auto order = JsonFieldOrder::Sorted;
+};
+
+template <>
+struct JsonMeta<engrave::StyleInfo> {
+    static constexpr auto order = JsonFieldOrder::Sorted;
+};
+
+template <>
+struct JsonMeta<engrave::ExportWarningObject> {
+    static constexpr auto order = JsonFieldOrder::Sorted;
+};
+
+template <>
+struct JsonMeta<engrave::ExportWarning> {
+    static constexpr auto order = JsonFieldOrder::Sorted;
+    static constexpr auto fields = json_fields(json_field(&engrave::ExportWarning::code, json_key("code")),
+                                               json_field(&engrave::ExportWarning::message, json_key("message")),
+                                               json_field(&engrave::ExportWarning::object, json_key("object")));
+};
+
+template <>
+struct JsonMeta<engrave::PositionElement> {
+    static constexpr auto order = JsonFieldOrder::Sorted;
+};
+
+template <>
+struct JsonMeta<engrave::PositionEvent> {
+    static constexpr auto order = JsonFieldOrder::Sorted;
 };
 
 template <>
@@ -460,6 +696,9 @@ struct JsonEnum<music::api::detail::ExportFormatWire> {
 };
 
 template <>
+struct JsonCodec<music::api::detail::ExportFormatWire> : music::api::detail::WireEnumCodec<music::api::detail::ExportFormatWire> {};
+
+template <>
 struct JsonMeta<music::api::detail::SoundFontSelector> {
     static constexpr bool by_kind = true;
 };
@@ -468,7 +707,7 @@ template <>
 struct JsonMeta<music::api::detail::AudioTrackWire> {
     using T = music::api::detail::AudioTrackWire;
     static constexpr auto fields =
-        json_fields(json_field(&T::track, json_range(0, INT32_MAX)),
+        json_fields(json_field(&T::track, json_range(0, music::api::detail::k_max_i32)),
                     json_field(&T::volume_db, music::api::detail::non_null_field, json_range(-120.0, 24.0)),
                     json_field(&T::balance, music::api::detail::non_null_field, json_range(-1.0, 1.0)),
                     json_field(&T::mute, music::api::detail::non_null_field), json_field(&T::solo, music::api::detail::non_null_field),
@@ -483,8 +722,8 @@ struct JsonMeta<music::api::detail::ExportOptionsWire> {
         json_field(&T::midi_expand_repeats, music::api::detail::non_null_field),
         json_field(&T::midi_rpns, music::api::detail::non_null_field),
         json_field(&T::native_version, music::api::detail::non_null_field, json_max_chars(4096)),
-        json_field(&T::first_page, music::api::detail::non_null_field, json_range(0, INT32_MAX)),
-        json_field(&T::last_page, music::api::detail::non_null_field, json_range(-1, INT32_MAX)),
+        json_field(&T::first_page, music::api::detail::non_null_field, json_range(0, music::api::detail::k_max_i32)),
+        json_field(&T::last_page, music::api::detail::non_null_field, json_range(-1, music::api::detail::k_max_i32)),
         json_field(&T::dpi, music::api::detail::non_null_field, json_range(36, 1200)),
         json_field(&T::background, music::api::detail::non_null_field), json_field(&T::transparent, music::api::detail::non_null_field),
         json_field(&T::bitrate_kbps, music::api::detail::non_null_field, json_range(0, 512)),
@@ -511,7 +750,7 @@ struct JsonMeta<music::api::detail::QueryFilterWire> {
     using T = music::api::detail::QueryFilterWire;
     static constexpr auto fields = json_fields(
         json_field(&T::excerpt, music::api::detail::non_null_field), json_field(&T::types, json_default),
-        json_field(&T::first_measure, music::api::detail::non_null_field, json_range(1, INT32_MAX)),
+        json_field(&T::first_measure, music::api::detail::non_null_field, json_range(1, music::api::detail::k_max_i32)),
         json_field(&T::measure_count, music::api::detail::non_null_field, json_range(1, 128)),
         json_field(&T::from_measure, music::api::detail::non_null_field), json_field(&T::to_measure, music::api::detail::non_null_field),
         json_field(&T::staves, json_default), json_field(&T::voices, json_default),
@@ -535,32 +774,32 @@ template <>
 struct JsonMeta<music::api::detail::SegmentAddressWire> {
     using T = music::api::detail::SegmentAddressWire;
     static constexpr Pair<StrView, StrView> const_tag{"kind", "segment"};
-    static constexpr auto fields = json_fields(json_field(&T::staff, json_range(1, INT32_MAX)), json_field(&T::voice, json_range(1, 4)),
-                                               json_field(&T::segment_kind, json_max_chars(128)));
+    static constexpr auto fields = json_fields(json_field(&T::staff, json_range(1, music::api::detail::k_max_i32)),
+                                               json_field(&T::voice, json_range(1, 4)), json_field(&T::segment_kind, json_max_chars(128)));
 };
 
 template <>
 struct JsonMeta<music::api::detail::PageAddressWire> {
     using T = music::api::detail::PageAddressWire;
     static constexpr Pair<StrView, StrView> const_tag{"kind", "page"};
-    static constexpr auto fields =
-        json_fields(json_field(&T::excerpt, music::api::detail::non_null_field), json_field(&T::index, json_range(0, INT32_MAX)));
+    static constexpr auto fields = json_fields(json_field(&T::excerpt, music::api::detail::non_null_field),
+                                               json_field(&T::index, json_range(0, music::api::detail::k_max_i32)));
 };
 
 template <>
 struct JsonMeta<music::api::detail::SystemAddressWire> {
     using T = music::api::detail::SystemAddressWire;
     static constexpr Pair<StrView, StrView> const_tag{"kind", "system"};
-    static constexpr auto fields =
-        json_fields(json_field(&T::excerpt, music::api::detail::non_null_field), json_field(&T::page, json_range(0, INT32_MAX)),
-                    json_field(&T::index, json_range(0, INT32_MAX)));
+    static constexpr auto fields = json_fields(json_field(&T::excerpt, music::api::detail::non_null_field),
+                                               json_field(&T::page, json_range(0, music::api::detail::k_max_i32)),
+                                               json_field(&T::index, json_range(0, music::api::detail::k_max_i32)));
 };
 
 template <>
 struct JsonMeta<music::api::detail::SpannerSegmentAddressWire> {
     using T = music::api::detail::SpannerSegmentAddressWire;
     static constexpr Pair<StrView, StrView> const_tag{"kind", "spanner_segment"};
-    static constexpr auto fields = json_fields(json_field(&T::index, json_range(0, INT32_MAX)));
+    static constexpr auto fields = json_fields(json_field(&T::index, json_range(0, music::api::detail::k_max_i32)));
 };
 
 template <>
@@ -576,10 +815,10 @@ struct JsonMeta<music::api::detail::QueryTargetWire> {
 template <>
 struct JsonMeta<music::api::detail::RelativePositionWire> {
     using T = music::api::detail::RelativePositionWire;
-    static constexpr auto fields =
-        json_fields(json_field(&T::measure, json_range(1, INT32_MAX)), json_field(&T::offset, music::api::detail::non_null_field),
-                    json_field(&T::staff, music::api::detail::non_null_field, json_range(1, INT32_MAX)),
-                    json_field(&T::voice, music::api::detail::non_null_field, json_range(1, 4)));
+    static constexpr auto fields = json_fields(
+        json_field(&T::measure, json_range(1, music::api::detail::k_max_i32)), json_field(&T::offset, music::api::detail::non_null_field),
+        json_field(&T::staff, music::api::detail::non_null_field, json_range(1, music::api::detail::k_max_i32)),
+        json_field(&T::voice, music::api::detail::non_null_field, json_range(1, 4)));
 };
 
 template <>

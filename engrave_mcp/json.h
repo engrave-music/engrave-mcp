@@ -28,15 +28,9 @@ using JsonObject = base::JsonObject;
 
 [[nodiscard]] inline std::string to_std_string(base::StrView s) { return std::string(s.data(), s.size()); }
 
-template <class J = Json>
-[[nodiscard]] inline J make_array() noexcept {
-    return J::array();
-}
+[[nodiscard]] inline Json make_array() noexcept { return Json::array(); }
 
-template <class J = Json>
-[[nodiscard]] inline J make_object() noexcept {
-    return J::sorted_object();
-}
+[[nodiscard]] inline Json make_object() noexcept { return Json::sorted_object(); }
 
 [[nodiscard]] inline Json json_obj(std::initializer_list<std::pair<base::StrView, Json>> entries) {
     base::JsonObject map = base::JsonObject::sorted();
@@ -47,38 +41,40 @@ template <class J = Json>
     return Json(base::move(map));
 }
 
-template <class J = Json, class... V>
-[[nodiscard]] inline J json_array(V &&...values) {
+template <class... V>
+[[nodiscard]] inline Json json_array(V &&...values) {
     base::JsonArray elements;
     if constexpr (sizeof...(V) > 0) {
         elements.reserve(sizeof...(V));
-        (elements.emplace_back(J(base::forward<V>(values))), ...);
+        (elements.emplace_back(Json(base::forward<V>(values))), ...);
     }
-    return J(base::move(elements));
+    return Json(base::move(elements));
 }
 
-template <class J = Json>
-[[nodiscard]] inline J json_array(std::initializer_list<J> values) {
+[[nodiscard]] inline Json json_array(std::initializer_list<Json> values) {
     base::JsonArray elements;
     if (values.size() > 0) {
         elements.reserve(values.size());
         for (const auto &value : values) elements.push_back(value);
     }
-    return J(base::move(elements));
+    return Json(base::move(elements));
 }
 
-template <class J, class V>
-inline void json_push(J &array, V &&value) {
-    if (auto *elements = array.try_array()) elements->emplace_back(J(base::forward<V>(value)));
+template <class V>
+inline void json_push(Json &array, V &&value) {
+    auto *elements = array.try_array();
+    if (!elements) throw std::runtime_error("json_push: expected array");
+    elements->emplace_back(Json(base::forward<V>(value)));
 }
 
 template <class V>
 inline void json_set(Json &object, base::StrView key, V &&value) {
-    if (auto *map = object.try_object()) map->set(key, Json(base::forward<V>(value)));
+    auto *map = object.try_object();
+    if (!map) throw std::runtime_error("json_set: expected object");
+    map->set(key, Json(base::forward<V>(value)));
 }
 
-template <class J>
-inline void json_erase(J &object, base::StrView key) {
+inline void json_erase(Json &object, base::StrView key) {
     if (auto *map = object.try_object()) map->erase(key);
 }
 
@@ -152,8 +148,8 @@ template <class T>
 }
 
 // A missing key returns the fallback; wrong-typed present values throw.
-template <class T, class J = Json>
-[[nodiscard]] inline T json_value(const J &object, base::StrView key, T fallback) {
+template <class T>
+[[nodiscard]] inline T json_value(const Json &object, base::StrView key, T fallback) {
     const Json *found = object.find(key);
     if (!found) return fallback;
     if constexpr (base::SameAs<T, Json>) {
@@ -163,8 +159,7 @@ template <class T, class J = Json>
     }
 }
 
-template <class J>
-inline void json_merge(J &target, const J &source) {
+inline void json_merge(Json &target, const Json &source) {
     auto *dst = target.try_object();
     const auto *src = source.try_object();
     if (!dst || !src) return;

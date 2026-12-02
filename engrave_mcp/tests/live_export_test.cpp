@@ -68,12 +68,11 @@ int main(int argc, char **argv) {
                 const bool svg = fmt_sv == "svg" || fmt_sv == "png", pdf = fmt_sv == "pdf";
                 auto target = engrave::fs::join(out, fmt);
                 if (svg) value_fs(engrave::fs::create_directories(target));
-                auto request = decode_export(
-                    music::json_obj({{"document", "doc-oracle-1"},
-                                     {"format", fmt},
-                                     {"options", svg || pdf ? music::json_obj({{"first_page", 0}, {"last_page", pdf ? -1 : 0}}) :
-                                                              music::make_object<Json>()},
-                                     {"path", engrave::fs::to_generic(target)}}));
+                auto request = decode_export(music::json_obj(
+                    {{"document", "doc-oracle-1"},
+                     {"format", fmt},
+                     {"options", svg || pdf ? music::json_obj({{"first_page", 0}, {"last_page", pdf ? -1 : 0}}) : music::make_object()},
+                     {"path", engrave::fs::to_generic(target)}}));
                 if (!request) throw std::runtime_error(request.error().message.c_str());
                 base::Vec<base::u8> expected;
                 if (svg || pdf) {

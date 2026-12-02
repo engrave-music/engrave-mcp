@@ -57,16 +57,6 @@ struct ArtifactWire {
 namespace base {
 
 template <>
-struct JsonMeta<engrave::PositionElement> {
-    static constexpr auto order = JsonFieldOrder::Sorted;
-};
-
-template <>
-struct JsonMeta<engrave::PositionEvent> {
-    static constexpr auto order = JsonFieldOrder::Sorted;
-};
-
-template <>
 struct JsonMeta<music::api::output_wire::PageSizeWire> {
     static constexpr auto order = JsonFieldOrder::Sorted;
 };
@@ -656,7 +646,7 @@ struct ExportContext {
     Result<Json> publish(u64 source_revision, FnRef<bool()> cancelled, ExportTiming &timing, BeginPublication begin_publication,
                          base::Vec<base::String> *visible_paths) {
         // Preflight both complete and worst-case partial reports before any rename.
-        Json all = make_array<Json>(), paths = make_array<Json>();
+        Json all = make_array(), paths = make_array();
         for (const auto &file : staged) {
             if (auto ok = validate_report_path(file.artifact.path); !ok) return fail(base::move(ok.error()), cancelled);
             json_push(all, encode(file.artifact));
@@ -737,7 +727,7 @@ struct ExportContext {
             }
             timing.add("publish", start);
         }
-        Json encoded = make_array<Json>();
+        Json encoded = make_array();
         for (const auto &a : artifacts) json_push(encoded, encode(a));
         return json_obj(
             {{"ok", true}, {"source_revision", revision}, {"artifacts", base::move(encoded)}, {"export_warnings", encode(warnings)}});

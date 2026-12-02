@@ -369,16 +369,24 @@ Result<PhraseLane> lane(const Json &j, const base::String &path, const Outline &
 }
 } // namespace
 
-Result<engrave::Phrase> decode_phrase(const Json &lanes, const engrave::Outline &outline, engrave::ScoreSel score) {
+namespace detail {
+
+Result<engrave::Phrase> decode_phrase(base::Span<const Json> lanes, const engrave::Outline &outline, engrave::ScoreSel score) {
     engrave::Phrase phrase{score, {}};
-    auto array = items(lanes, "lanes");
-    if (!array) return base::Unexpected(base::move(array.error()));
-    if (array->empty()) return reject("lanes", "at least one lane");
-    for (usize i = 0; i < array->size(); ++i) {
-        auto parsed = lane((*array)[i], indexed("lanes", i), outline);
+    if (lanes.empty()) return reject("lanes", "at least one lane");
+    for (usize i = 0; i < lanes.size(); ++i) {
+        auto parsed = lane(lanes[i], indexed("lanes", i), outline);
         if (!parsed) return base::Unexpected(base::move(parsed.error()));
         phrase.lanes.push_back(base::move(*parsed));
     }
     return phrase;
+}
+
+} // namespace detail
+
+Result<engrave::Phrase> decode_phrase(const Json &lanes, const engrave::Outline &outline, engrave::ScoreSel score) {
+    auto array = items(lanes, "lanes");
+    if (!array) return base::Unexpected(base::move(array.error()));
+    return detail::decode_phrase(*array, outline, score);
 }
 } // namespace music::api

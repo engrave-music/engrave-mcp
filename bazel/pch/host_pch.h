@@ -15,7 +15,6 @@
 #include <stdexcept>
 #include <string>
 #include <variant>
-#include <vector>
 
 #include <ankerl/unordered_dense.h>
 #include <base/base.h>
