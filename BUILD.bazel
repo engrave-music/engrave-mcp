@@ -110,7 +110,7 @@ cc_library(
     includes = ["engrave_mcp"],
     deps = [
         ":host_defines",
-        "@base",
+        "@loia",
         "@engrave//:public_headers",
         "@gtl",
     ],
@@ -122,7 +122,7 @@ cc_pch(
     header = "//bazel:pch/host_pch.h",
     deps = [
         ":host_defines",
-        "@base",
+        "@loia",
         "@gtl",
         "@unordered_dense",
     ],
@@ -140,7 +140,7 @@ cc_library(
     deps = [
         ":host_headers",
         "@amc",
-        "@base",
+        "@loia",
         "@engrave//:public_headers",
         "@unordered_dense",
     ],
@@ -162,7 +162,7 @@ cc_library(
         ":host_headers",
         ":tool_registry",
         "@amc",
-        "@base",
+        "@loia",
         "@engrave",
         "@unordered_dense",
     ],
@@ -185,7 +185,7 @@ cc_binary(
     linkopts = HOST_LINKOPTS,
     deps = [
         ":tool_registry",
-        "@base",
+        "@loia",
         "@gtest",
     ],
 )
@@ -201,7 +201,7 @@ cc_library(
     deps = [
         ":host_headers",
         "@amc",
-        "@base",
+        "@loia",
         "@engrave//:engrave_fs",
         "@unordered_dense",
     ],
@@ -230,7 +230,7 @@ cc_library(
         ":host_publication",
         "@amc",
         "@asio",
-        "@base",
+        "@loia",
         "@dyn",
         "@unordered_dense",
     ],
@@ -272,7 +272,7 @@ cc_binary(
     linkopts = HOST_LINKOPTS,
     deps = [
         ":engrave_mcp_core",
-        "@base",
+        "@loia",
         "@gtest",
     ] + WIN_MANIFEST_DEPS,
 )
@@ -285,7 +285,7 @@ cc_binary(
     linkopts = HOST_LINKOPTS,
     deps = [
         ":engrave_mcp_core",
-        "@base",
+        "@loia",
     ] + WIN_MANIFEST_DEPS,
 )
 
@@ -296,7 +296,7 @@ cc_binary(
     linkopts = HOST_LINKOPTS,
     deps = [
         ":host_publication",
-        "@base",
+        "@loia",
         "@gtest",
     ],
 )
@@ -309,7 +309,7 @@ cc_binary(
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
         ":host_publication",
-        "@base",
+        "@loia",
         "@gtest",
     ],
 )

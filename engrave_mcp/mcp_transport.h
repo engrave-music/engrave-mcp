@@ -6,8 +6,8 @@
 #define ASIO_STANDALONE
 #endif
 #include <asio/awaitable.hpp>
-#include <base/str_view.h>
-#include <base/string.h>
+#include <loia/str_view.h>
+#include <loia/string.h>
 
 #include "json.h"
 #include "publication_gate.h"
@@ -16,7 +16,7 @@
 
 namespace music {
 
-using AsyncToolCall = UniqueFn<asio::awaitable<Json>(base::String, Json, std::shared_ptr<RequestExecution>)>;
+using AsyncToolCall = UniqueFn<asio::awaitable<Json>(loia::String, Json, std::shared_ptr<RequestExecution>)>;
 
 // Asynchronous MCP stdio server. The local io_context is run on the caller's
 // SESSION thread; list_tools, tool_exists, call_tool and shutdown are invoked
@@ -39,7 +39,7 @@ using AsyncToolCall = UniqueFn<asio::awaitable<Json>(base::String, Json, std::sh
 // result. The server keeps draining the io_context until all engine completion
 // handlers have returned; it never calls io_context::stop() from a transport
 // failure path.
-int serve_stdio_async(UniqueFn<Json()> list_tools, UniqueFn<bool(base::StrView)> tool_exists, AsyncToolCall call_tool,
+int serve_stdio_async(UniqueFn<Json()> list_tools, UniqueFn<bool(loia::StrView)> tool_exists, AsyncToolCall call_tool,
                       UniqueFn<void()> shutdown);
 
 } // namespace music

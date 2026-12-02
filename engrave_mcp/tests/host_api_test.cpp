@@ -6,21 +6,21 @@
 #include <stdexcept>
 #include <tuple>
 
-#include <base/algo.h>
-#include <base/array.h>
-#include <base/charconv.h>
-#include <base/expected.h>
-#include <base/fmt.h>
-#include <base/optional.h>
-#include <base/span.h>
-#include <base/str_view.h>
-#include <base/string.h>
-#include <base/thread.h>
-#include <base/time.h>
-#include <base/utility.h>
-#include <base/vec.h>
 #include <engrave/fs.h>
 #include <gtest/gtest.h>
+#include <loia/algo.h>
+#include <loia/array.h>
+#include <loia/charconv.h>
+#include <loia/expected.h>
+#include <loia/fmt.h>
+#include <loia/optional.h>
+#include <loia/span.h>
+#include <loia/str_view.h>
+#include <loia/string.h>
+#include <loia/thread.h>
+#include <loia/time.h>
+#include <loia/utility.h>
+#include <loia/vec.h>
 
 #include "api_json_internal.h"
 #include "arguments.h"
@@ -34,29 +34,29 @@ using music::json_at;
 using music::json_obj;
 
 namespace {
-base::Vec<base::String> g_args;
+loia::Vec<loia::String> g_args;
 
-void require(bool condition, base::StrView message) {
-    if (!condition) throw std::runtime_error(base::String(message).c_str());
+void require(bool condition, loia::StrView message) {
+    if (!condition) throw std::runtime_error(loia::String(message).c_str());
 }
 
 template <class T>
-T require_fs(engrave::fs::Result<T> r, base::StrView context) {
-    if (!r.is_ok()) throw std::runtime_error(base::format("{}: {}", context, r.error().message).c_str());
-    return base::move(*r);
+T require_fs(engrave::fs::Result<T> r, loia::StrView context) {
+    if (!r.is_ok()) throw std::runtime_error(loia::format("{}: {}", context, r.error().message).c_str());
+    return loia::move(*r);
 }
 
-inline void require_fs(engrave::fs::Result<void> r, base::StrView context) {
-    if (!r) throw std::runtime_error(base::format("{}: {}", context, r.error().message).c_str());
+inline void require_fs(engrave::fs::Result<void> r, loia::StrView context) {
+    if (!r) throw std::runtime_error(loia::format("{}: {}", context, r.error().message).c_str());
 }
 
-base::String read(base::StrView p) { return require_fs(engrave::fs::read_file_string(p), base::format("cannot read {}", p)); }
+loia::String read(loia::StrView p) { return require_fs(engrave::fs::read_file_string(p), loia::format("cannot read {}", p)); }
 
-Json b64(base::StrView s) {
+Json b64(loia::StrView s) {
     constexpr char chars[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    base::String out;
+    loia::String out;
     out.reserve(((s.size() + 2) / 3) * 4);
-    for (base::usize i = 0; i < s.size(); i += 3) {
+    for (loia::usize i = 0; i < s.size(); i += 3) {
         unsigned a = static_cast<unsigned char>(s[i]), b = i + 1 < s.size() ? static_cast<unsigned char>(s[i + 1]) : 0,
                  c = i + 2 < s.size() ? static_cast<unsigned char>(s[i + 2]) : 0;
         out += chars[a >> 2];
@@ -64,16 +64,16 @@ Json b64(base::StrView s) {
         out += i + 1 < s.size() ? chars[((b & 15) << 2) | (c >> 6)] : '=';
         out += i + 2 < s.size() ? chars[c & 63] : '=';
     }
-    return Json(base::move(out));
+    return Json(loia::move(out));
 }
 
-Json idref(base::StrView id) { return Json(id); }
+Json idref(loia::StrView id) { return Json(id); }
 
 Json opref(int op, int item) { return json_obj({{"from_op", op}, {"item", item}}); }
 
-Json fraction(const char *num, const char *den) { return Json(base::format("{}/{}", num, den)); }
+Json fraction(const char *num, const char *den) { return Json(loia::format("{}/{}", num, den)); }
 
-Json address(base::StrView measure, const char *num, const char *den) {
+Json address(loia::StrView measure, const char *num, const char *den) {
     return json_obj({{"kind", "segment"},
                      {"measure", measure},
                      {"staff", 1},
@@ -82,9 +82,9 @@ Json address(base::StrView measure, const char *num, const char *den) {
                      {"segment_kind", "ChordRest"}});
 }
 
-Json path_text(base::StrView p) { return Json(engrave::fs::to_generic(p)); }
+Json path_text(loia::StrView p) { return Json(engrave::fs::to_generic(p)); }
 
-Json call(HostApi &host, base::StrView tool, const Json &arg) {
+Json call(HostApi &host, loia::StrView tool, const Json &arg) {
     Json out;
     if (tool == "score_open") {
         out = host.open(arg);
@@ -112,21 +112,21 @@ Json call(HostApi &host, base::StrView tool, const Json &arg) {
         throw std::logic_error("unknown test tool");
     }
     const auto line =
-        base::format("HOST_CASE {}\n", base::StrView(music::dump_json(json_obj({{"tool", tool}, {"arguments", arg}, {"result", out}}))));
+        loia::format("HOST_CASE {}\n", loia::StrView(music::dump_json(json_obj({{"tool", tool}, {"arguments", arg}, {"result", out}}))));
     std::fwrite(line.data(), 1, line.size(), stdout);
     return out;
 }
 
-Json ok(HostApi &host, base::StrView tool, const Json &arg) {
+Json ok(HostApi &host, loia::StrView tool, const Json &arg) {
     auto out = call(host, tool, arg);
-    require(music::json_value<bool>(out, "ok", false), base::format("{} failed: {}", tool, base::StrView(music::dump_json(out))));
+    require(music::json_value<bool>(out, "ok", false), loia::format("{} failed: {}", tool, loia::StrView(music::dump_json(out))));
     return out;
 }
 
-Json error(HostApi &host, base::StrView tool, const Json &arg, base::StrView code) {
+Json error(HostApi &host, loia::StrView tool, const Json &arg, loia::StrView code) {
     auto out = call(host, tool, arg);
     require(!music::json_value<bool>(out, "ok", true) && json_at(json_at(out, "error"), "code") == code,
-            base::format("{} expected {}: {}", tool, code, base::StrView(music::dump_json(out))));
+            loia::format("{} expected {}: {}", tool, code, loia::StrView(music::dump_json(out))));
     return out;
 }
 
@@ -142,7 +142,7 @@ Json enter_at(const Json &at, int pitch) {
 Json edit_ops(const Json &doc, std::initializer_list<Json> ops) { return json_obj({{"document", doc}, {"ops", music::json_array(ops)}}); }
 
 // The MIDI pitch of the single-note chord at a 1-based staff and voice and a bar offset of a read_music bar, or -1.
-int chord_pitch(base::JsonRef bar, int staff, int voice, base::StrView offset) {
+int chord_pitch(loia::JsonRef bar, int staff, int voice, loia::StrView offset) {
     for (const auto &v : bar["voices"].elements()) {
         if (json_at(v, "staff") != staff || json_at(v, "voice") != voice) continue;
         for (const auto &event : v["events"].elements()) {
@@ -155,7 +155,7 @@ int chord_pitch(base::JsonRef bar, int staff, int voice, base::StrView offset) {
 }
 
 // The marking of a read_music bar whose `key` field equals `value`, or null.
-const Json *find_marking(base::JsonRef bar, base::StrView key, base::StrView value) {
+const Json *find_marking(loia::JsonRef bar, loia::StrView key, loia::StrView value) {
     if (!bar.contains("markings")) return nullptr;
     for (const auto &mark : bar["markings"].elements()) {
         if (mark.contains(key) && json_at(mark, key) == value) return &mark;
@@ -164,7 +164,7 @@ const Json *find_marking(base::JsonRef bar, base::StrView key, base::StrView val
 }
 
 // Two piano staves whose first bar carries one marking of every family; eids name the elements the tests check.
-constexpr base::StrView expressive_score = R"(<museScore version="5.00"><Score><Division>480</Division>
+constexpr loia::StrView expressive_score = R"(<museScore version="5.00"><Score><Division>480</Division>
 <Part id="1"><Staff/><trackName>Upper</trackName><Instrument id="piano"><longName>Upper</longName></Instrument></Part>
 <Part id="2"><Staff/><trackName>Lower</trackName><Instrument id="piano"><longName>Lower</longName></Instrument></Part>
 <Staff id="1">
@@ -225,8 +225,8 @@ constexpr base::StrView expressive_score = R"(<museScore version="5.00"><Score><
 </Score></museScore>)";
 
 // The numeric pageWidth style a native MSCX export of the master or an excerpt writes, or nullopt when it omits it.
-base::Optional<double> exported_page_width(HostApi &api, const Json &doc, base::Optional<Json> excerpt = {}) {
-    base::String xml;
+loia::Optional<double> exported_page_width(HostApi &api, const Json &doc, loia::Optional<Json> excerpt = {}) {
+    loia::String xml;
     const auto exported = api.with_document(music::json_sv(doc), {}, [&](engrave::Document &d) -> music::api::Result<void> {
         engrave::ExportOptions options{.format = engrave::Format::MSCX};
         if (excerpt) {
@@ -234,18 +234,18 @@ base::Optional<double> exported_page_width(HostApi &api, const Json &doc, base::
             require(options.score.excerpt.has_value(), "excerpt is not an EID");
         }
         auto bytes = d.export_score(options);
-        if (!bytes) return base::Unexpected(music::api::api_error(bytes.error()));
+        if (!bytes) return loia::Unexpected(music::api::api_error(bytes.error()));
         xml.assign(reinterpret_cast<const char *>(bytes->data()), bytes->size());
         return {};
     });
-    require(bool(exported), exported ? base::StrView("") : base::StrView(exported.error().message));
-    constexpr base::StrView open = "<pageWidth>";
+    require(bool(exported), exported ? loia::StrView("") : loia::StrView(exported.error().message));
+    constexpr loia::StrView open = "<pageWidth>";
     const auto start = xml.find(open);
-    if (!start) return base::nullopt;
+    if (!start) return loia::nullopt;
     const auto value_start = *start + open.size();
     const auto value_end = xml.find('<', value_start);
     const auto number = (value_end ? xml.view().substr(value_start, *value_end - value_start) : xml.view().substr(value_start)).trim();
-    const auto parsed = base::from_chars<base::f64>(number);
+    const auto parsed = loia::from_chars<loia::f64>(number);
     require(parsed.has_value(), "invalid <pageWidth> number");
     return *parsed;
 }
@@ -258,7 +258,7 @@ Json short_score(HostApi &api, int bars) {
     require(total > bars, "template is shorter than the requested score");
     ok(api, "score_edit", edit_ops(doc, {json_obj({{"op", "remove_measures"}, {"first", bars + 1}, {"last", total}})}));
     require(json_at(json_at(ok(api, "score_outline", json_obj({{"document", doc}})), "outline"), "measures").size() ==
-                static_cast<base::usize>(bars),
+                static_cast<loia::usize>(bars),
             "ordinal remove_measures left the wrong bar count");
     return doc;
 }
@@ -282,14 +282,14 @@ TEST(HostApi, RuntimeOperationExamplesDecodeAndAddAnArticulation) {
     const auto ops = ops_resp["ops"].elements();
     ASSERT_EQ(ops.size(), music::api::operation_names.size());
     ASSERT_EQ(ops.size(), music::api::op_specs().size());
-    for (base::usize i = 0; i < ops.size(); ++i) {
+    for (loia::usize i = 0; i < ops.size(); ++i) {
         EXPECT_EQ(json_at(ops[i], "op"), music::api::op_specs()[i].name);
     }
     for (const auto name : music::api::operation_names) {
         const auto name_sv = music::to_std_sv(name);
         const auto same_op = [&](const Json &entry) { return json_at(entry, "op") == name; };
-        EXPECT_EQ(base::count_if(ops.begin(), ops.end(), same_op), 1u) << name_sv;
-        const auto entry = base::find_if(ops.begin(), ops.end(), same_op);
+        EXPECT_EQ(loia::count_if(ops.begin(), ops.end(), same_op), 1u) << name_sv;
+        const auto entry = loia::find_if(ops.begin(), ops.end(), same_op);
         ASSERT_NE(entry, ops.end()) << name_sv;
         const auto decoded = music::api::decode_batch(music::json_array({json_at(*entry, "example")}), catalogue);
         ASSERT_TRUE(decoded) << name_sv << ": " << decoded.error().message.c_str();
@@ -321,7 +321,7 @@ TEST(HostApi, InstrumentFilterAndDrumMetadata) {
     auto host = HostApi::create({.resources = g_args.front()});
     ASSERT_TRUE(host) << host.error().message.c_str();
     auto &api = **host;
-    const auto lookup = [&](base::StrView query) {
+    const auto lookup = [&](loia::StrView query) {
         const auto result = api.runtime_info(json_obj({{"scope", "instruments"}, {"query", query}}));
         require(json_at(result, "ok") == true, music::dump_json(result));
         return json_at(result, "instruments");
@@ -331,7 +331,7 @@ TEST(HostApi, InstrumentFilterAndDrumMetadata) {
     EXPECT_LT(bass_drums.size(), lookup("").size());
     EXPECT_TRUE(lookup("no-such-instrument").empty());
     const auto instruments = bass_drums.elements();
-    const auto bass = base::find_if(instruments.begin(), instruments.end(), [](const Json &i) { return json_at(i, "id") == "bass-drum"; });
+    const auto bass = loia::find_if(instruments.begin(), instruments.end(), [](const Json &i) { return json_at(i, "id") == "bass-drum"; });
     ASSERT_NE(bass, instruments.end());
     EXPECT_EQ(json_at(*bass, "uses_drumset"), true);
     EXPECT_EQ(json_at(*bass, "transpose"), json_obj({{"diatonic", 0}, {"chromatic", 0}}));
@@ -353,7 +353,7 @@ TEST(HostApi, ScoreEditRollsBackMidBatchByDefaultAndWhenExplicit) {
     const Json range = json_obj({{"document", doc}, {"count", 1}, {"include_ids", true}});
     const auto before = api.read_music(range);
     ASSERT_EQ(json_at(before, "ok"), true) << music::dump_json(before);
-    const auto enter = [](base::StrView offset, int pitch) {
+    const auto enter = [](loia::StrView offset, int pitch) {
         return json_obj({{"op", "enter_notes"},
                          {"at", json_obj({{"measure", 1}, {"offset", offset}})},
                          {"duration", "1/4"},
@@ -383,7 +383,7 @@ TEST(HostApi, PresetCancellationStopsSnapshotCaptureAndLeavesTheScoreEditable) {
     ASSERT_EQ(json_at(before, "ok"), true) << music::dump_json(before);
 
     std::atomic<bool> cancelled{true};
-    const auto expect_cancelled = [&](const Json &out, base::StrView message) {
+    const auto expect_cancelled = [&](const Json &out, loia::StrView message) {
         ASSERT_EQ(json_at(out, "ok"), false) << music::dump_json(out);
         const auto &e = json_at(out, "error");
         EXPECT_EQ(json_at(e, "code"), "Cancelled") << music::dump_json(out);
@@ -421,35 +421,35 @@ TEST(HostApi, OnlyUncompressedScoreFilesMayExceedTheByteInputLimit) {
     ASSERT_TRUE(host) << host.error().message.c_str();
     auto &api = **host;
     const auto limits = json_at(ok(api, "runtime_info", music::make_object()), "limits");
-    EXPECT_EQ(json_as<base::usize>(json_at(limits, "input_bytes")), 8u * 1024 * 1024);
-    EXPECT_EQ(json_as<base::usize>(json_at(limits, "uncompressed_file_bytes")), 64u * 1024 * 1024);
+    EXPECT_EQ(json_as<loia::usize>(json_at(limits, "input_bytes")), 8u * 1024 * 1024);
+    EXPECT_EQ(json_as<loia::usize>(json_at(limits, "uncompressed_file_bytes")), 64u * 1024 * 1024);
 
     const auto created = ok(api, "score_create", json_obj({{"title", "Large native score"}}));
     const auto doc = music::json_string(json_at(created, "document"));
     const auto exported = [&](engrave::Format format) {
-        base::String bytes;
+        loia::String bytes;
         const auto done = api.with_document(doc, {}, [&](engrave::Document &d) -> music::api::Result<void> {
             auto out = d.export_score({.format = format});
-            if (!out) return base::Unexpected(music::api::api_error(out.error()));
+            if (!out) return loia::Unexpected(music::api::api_error(out.error()));
             bytes.assign(reinterpret_cast<const char *>(out->data()), out->size());
             return {};
         });
-        require(bool(done), done ? base::StrView("") : base::StrView(done.error().message));
+        require(bool(done), done ? loia::StrView("") : loia::StrView(done.error().message));
         return bytes;
     };
     auto xml = exported(engrave::Format::MSCX);
     const auto archive = exported(engrave::Format::MSCZ);
 
     struct Scratch {
-        base::String root;
+        loia::String root;
 
-        ~Scratch() { base::ignore = engrave::fs::remove_all(root); }
+        ~Scratch() { loia::ignore = engrave::fs::remove_all(root); }
     } scratch{engrave::fs::join(require_fs(engrave::fs::temp_directory_path(), "temp_directory_path"),
-                                base::format("host-api-input-limit-{}", base::SteadyClock::now().since_epoch().as_ns()))};
+                                loia::format("host-api-input-limit-{}", loia::SteadyClock::now().since_epoch().as_ns()))};
 
     require_fs(engrave::fs::create_directories(scratch.root), "cannot create scratch dir");
-    const auto write = [](base::StrView p, base::StrView bytes) {
-        require_fs(engrave::fs::write_file_string(p, bytes), base::format("cannot write {}", p));
+    const auto write = [](loia::StrView p, loia::StrView bytes) {
+        require_fs(engrave::fs::write_file_string(p, bytes), loia::format("cannot write {}", p));
     };
 
     // Trailing whitespace after the root element keeps the score readable while passing the byte limit.
@@ -502,15 +502,15 @@ TEST(HostApi, ScoreEditResolvesOneBasedPositions) {
     ASSERT_EQ(json_at(bar, "id"), bar_two);
     const auto voices = bar["voices"].elements();
     const auto voice =
-        base::find_if(voices.begin(), voices.end(), [](const Json &v) { return json_at(v, "staff") == 2 && json_at(v, "voice") == 2; });
+        loia::find_if(voices.begin(), voices.end(), [](const Json &v) { return json_at(v, "staff") == 2 && json_at(v, "voice") == 2; });
     ASSERT_NE(voice, voices.end());
     const auto events = (*voice)["events"].elements();
-    const auto chord = base::find_if(events.begin(), events.end(), [](const Json &event) { return event.contains("notes"); });
+    const auto chord = loia::find_if(events.begin(), events.end(), [](const Json &event) { return event.contains("notes"); });
     ASSERT_NE(chord, events.end());
     EXPECT_EQ(json_at(*chord, "offset"), "1/4");
     const auto changes = bar["signature_changes"].elements();
     EXPECT_EQ(
-        base::count_if(changes.begin(), changes.end(),
+        loia::count_if(changes.begin(), changes.end(),
                        [](const Json &s) { return json_at(s, "type") == "KeySig" && json_at(s, "staff") == 2 && json_at(s, "key") == 2; }),
         1u);
     ASSERT_EQ(json_at(window, "spanners").size(), 1u);
@@ -542,9 +542,9 @@ TEST(EditCodec, OneBasedOrdinalsDecodeToZeroBasedSelectors) {
     const auto decode = [&](const Json &op) {
         auto batch = music::api::decode_batch(music::json_array({op}), catalogue);
         require(bool(batch),
-                base::format("{}: {}", base::StrView(music::dump_json(op)), batch ? base::StrView("") : batch.error().message.view()));
+                loia::format("{}: {}", loia::StrView(music::dump_json(op)), batch ? loia::StrView("") : batch.error().message.view()));
         require(!batch->scope, "decode_batch set a batch scope");
-        return base::move(batch->ops[0]);
+        return loia::move(batch->ops[0]);
     };
     const auto entered =
         std::get<engrave::EnterNotes>(decode(enter_at(json_obj({{"measure", 3}, {"staff", 2}, {"voice", 4}, {"offset", "3/8"}}), 60)));
@@ -716,9 +716,9 @@ TEST(HostApi, ScoreEditOffsetsAndOrdinalsResolveAgainstTheLiveScore) {
             EXPECT_TRUE(msg.starts_with(field)) << music::to_std_sv(msg);
             EXPECT_FALSE(rejected.contains("poisoned"));
             EXPECT_EQ(json_at(rejected, "applied"), atomic ? 0 : 1);
-            EXPECT_EQ(json_at(rejected, "revision"), base::format("{}", revision + (atomic ? 0 : 1)));
+            EXPECT_EQ(json_at(rejected, "revision"), loia::format("{}", revision + (atomic ? 0 : 1)));
             const auto measures = first_bar(doc);
-            const auto shape = bars == 1 ? music::json_string(json_at(measures[0], "duration")) : base::format("{}", measures.size());
+            const auto shape = bars == 1 ? music::json_string(json_at(measures[0], "duration")) : loia::format("{}", measures.size());
             EXPECT_EQ(shape, atomic ? before : after);
             ok(api, "score_edit", edit_ops(doc, {enter_at(pos(1, "1/4"), 65)}));
             const auto window = api.read_music(json_obj({{"document", doc}, {"count", 1}}));
@@ -752,11 +752,11 @@ TEST(HostApi, ScoreEditStaffOrdinalsFollowAddedPartsAndStaves) {
     const auto outline = json_at(ok(api, "score_outline", json_obj({{"document", doc}})), "outline");
     EXPECT_EQ(staff_number(outline, staff), 3);
     const auto signatures = outline["signatures"].elements();
-    EXPECT_EQ(base::count_if(signatures.begin(), signatures.end(),
+    EXPECT_EQ(loia::count_if(signatures.begin(), signatures.end(),
                              [](const Json &s) { return json_at(s, "type") == "KeySig" && json_at(s, "key") == 2; }),
               1u);
     EXPECT_EQ(
-        base::count_if(signatures.begin(), signatures.end(),
+        loia::count_if(signatures.begin(), signatures.end(),
                        [](const Json &s) { return json_at(s, "type") == "KeySig" && json_at(s, "key") == 2 && json_at(s, "staff") == 3; }),
         1u);
     const auto window = api.read_music(json_obj({{"document", doc}, {"count", 1}}));
@@ -788,18 +788,18 @@ TEST(HostApi, ScoreEditExcerptScopesOrdinalsStylesAndOperands) {
     const auto outline = json_at(ok(api, "score_outline", json_obj({{"document", doc}})), "outline");
     const auto excerpts = outline["excerpts"].elements();
     for (const auto &id : {violin, treble}) {
-        EXPECT_EQ(base::count_if(excerpts.begin(), excerpts.end(), [&](const Json &e) { return json_at(e, "id") == id; }), 1u)
+        EXPECT_EQ(loia::count_if(excerpts.begin(), excerpts.end(), [&](const Json &e) { return json_at(e, "id") == id; }), 1u)
             << music::dump_json(id);
     }
 
     // Excerpt staff 1 is the violin, which is master staff 2.
-    const auto scoped = [&](std::initializer_list<Json> ops, base::Optional<bool> atomic = {}) {
+    const auto scoped = [&](std::initializer_list<Json> ops, loia::Optional<bool> atomic = {}) {
         auto request = edit_ops(doc, ops);
         music::json_set(request, "excerpt", violin);
         if (atomic.has_value()) music::json_set(request, "atomic", *atomic);
         return request;
     };
-    const auto style = [](base::Optional<Json> excerpt, double width) {
+    const auto style = [](loia::Optional<Json> excerpt, double width) {
         Json op = json_obj({{"op", "set_style"}, {"style", "pageWidth"}, {"value", width}});
         if (excerpt) music::json_set(op, "excerpt", *excerpt);
         return op;
@@ -857,7 +857,7 @@ TEST(HostApi, ScoreEditBoundaryOperandsAndOneBasedDiagnostics) {
     auto &api = **host;
     const auto doc = short_score(api, 2);
     const auto revision = json_at(ok(api, "score_outline", json_obj({{"document", doc}})), "revision");
-    const base::i64 int32_max = 2147483647;
+    const loia::i64 int32_max = 2147483647;
     const auto layout_break = [](const Json &measure) {
         return json_obj({{"op", "set_layout_break"}, {"measure", measure}, {"kind", "line"}, {"on", true}});
     };
@@ -868,7 +868,7 @@ TEST(HostApi, ScoreEditBoundaryOperandsAndOneBasedDiagnostics) {
     const auto at = [](Json position) { return enter_at(position, 60); };
 
     // The two-bar, one-staff score has neither the named bar nor the named staff.
-    const base::Pair<Json, base::StrView> out_of_range_cases[] = {
+    const loia::Pair<Json, loia::StrView> out_of_range_cases[] = {
         {layout_break(3), "measure: the score has no measure 3 (2 available)"},
         {layout_break(int32_max), "measure: the score has no measure 2147483647 (2 available)"},
         {key_sig(2), "staff: the score has no staff 2 (1 available)"},
@@ -885,7 +885,7 @@ TEST(HostApi, ScoreEditBoundaryOperandsAndOneBasedDiagnostics) {
     }
 
     // Out-of-domain wire values never reach the engine.
-    const base::Pair<Json, base::StrView> invalid_domain_cases[] = {
+    const loia::Pair<Json, loia::StrView> invalid_domain_cases[] = {
         {layout_break(int32_max + 1), "ops[0].measure:"},
         {layout_break(1.5), "ops[0].measure:"},
         {layout_break(0), "ops[0].measure:"},
@@ -938,15 +938,15 @@ TEST(HostApi, ScoreEditPositionalAnchorsReachTheirOnsets) {
                      {"query", json_obj({{"types", music::json_array({"Articulation", "Dynamic", "Fermata", "Harmony"})}})}}));
     const auto marks = marks_resp["elements"].elements();
     ASSERT_EQ(marks.size(), 4u);
-    const base::Pair<const char *, const char *> mark_cases[] = {
+    const loia::Pair<const char *, const char *> mark_cases[] = {
         {"Articulation", "0"}, {"Dynamic", "0"}, {"Fermata", "1/4"}, {"Harmony", "0"}};
     for (const auto &[type, tick] : mark_cases) {
-        const auto found = base::find_if(marks.begin(), marks.end(), [&](const Json &e) { return json_at(e, "type") == type; });
+        const auto found = loia::find_if(marks.begin(), marks.end(), [&](const Json &e) { return json_at(e, "type") == type; });
         ASSERT_NE(found, marks.end()) << type;
         EXPECT_EQ(json_at(*found, "measure_number"), 1) << type;
         EXPECT_EQ(json_at(*found, "tick"), tick) << type;
         EXPECT_EQ(json_at(*found, "staff"), 1) << type;
-        if (base::StrView(type) == "Articulation") EXPECT_EQ(json_at(*found, "parent"), first_chord);
+        if (loia::StrView(type) == "Articulation") EXPECT_EQ(json_at(*found, "parent"), first_chord);
     }
 
     const auto window = api.read_music(json_obj({{"document", doc}, {"count", 3}, {"include_ids", true}}));
@@ -956,7 +956,7 @@ TEST(HostApi, ScoreEditPositionalAnchorsReachTheirOnsets) {
     ASSERT_EQ(lines.size(), 4u) << music::dump_json(json_at(window, "spanners"));
     for (const auto &[type, start, end_measure, end] :
          {std::tuple{"Slur", "0", 1, "1/4"}, {"HairPin", "0", 1, "1/4"}, {"TextLine", "0", 3, "1/1"}, {"Pedal", "1/4", 3, "1/1"}}) {
-        const auto found = base::find_if(lines.begin(), lines.end(), [&](const Json &s) { return json_at(s, "type") == type; });
+        const auto found = loia::find_if(lines.begin(), lines.end(), [&](const Json &s) { return json_at(s, "type") == type; });
         ASSERT_NE(found, lines.end()) << type;
         EXPECT_EQ(json_at(json_at(*found, "start"), "measure"), 1) << type;
         EXPECT_EQ(json_at(json_at(*found, "start"), "offset"), start) << type;
@@ -994,14 +994,14 @@ TEST(HostApi, ScoreEditSegmentAddressesMixWithCompactEndpoints) {
             {{"document", doc}, {"mode", "elements"}, {"query", json_obj({{"types", music::json_array({"Articulation", "Dynamic"})}})}}));
     const auto marks = marks_resp["elements"].elements();
     ASSERT_EQ(marks.size(), 2u);
-    const base::Pair<const char *, const char *> mark_cases[] = {{"Articulation", "0"}, {"Dynamic", "1/4"}};
+    const loia::Pair<const char *, const char *> mark_cases[] = {{"Articulation", "0"}, {"Dynamic", "1/4"}};
     for (const auto &[type, tick] : mark_cases) {
-        const auto found = base::find_if(marks.begin(), marks.end(), [&](const Json &e) { return json_at(e, "type") == type; });
+        const auto found = loia::find_if(marks.begin(), marks.end(), [&](const Json &e) { return json_at(e, "type") == type; });
         ASSERT_NE(found, marks.end()) << type;
         EXPECT_EQ(json_at(*found, "measure_number"), 1) << type;
         EXPECT_EQ(json_at(*found, "tick"), tick) << type;
         EXPECT_EQ(json_at(*found, "staff"), 1) << type;
-        if (base::StrView(type) == "Articulation") EXPECT_EQ(json_at(*found, "parent"), first_chord);
+        if (loia::StrView(type) == "Articulation") EXPECT_EQ(json_at(*found, "parent"), first_chord);
     }
 
     const auto window = api.read_music(json_obj({{"document", doc}, {"count", 2}}));
@@ -1010,7 +1010,7 @@ TEST(HostApi, ScoreEditSegmentAddressesMixWithCompactEndpoints) {
     ASSERT_EQ(lines.size(), 3u) << music::dump_json(json_at(window, "spanners"));
     for (const auto &[type, start, end_measure, end] :
          {std::tuple{"Slur", "0", 1, "1/4"}, {"HairPin", "1/4", 1, "1/2"}, {"Pedal", "1/2", 2, "1/1"}}) {
-        const auto found = base::find_if(lines.begin(), lines.end(), [&](const Json &s) { return json_at(s, "type") == type; });
+        const auto found = loia::find_if(lines.begin(), lines.end(), [&](const Json &s) { return json_at(s, "type") == type; });
         ASSERT_NE(found, lines.end()) << type;
         EXPECT_EQ(json_at(*found, "start"), json_obj({{"measure", 1}, {"offset", start}, {"staff", 1}, {"voice", 1}})) << type;
         EXPECT_EQ(json_at(json_at(*found, "end"), "measure"), end_measure) << type;
@@ -1038,7 +1038,7 @@ TEST(HostApi, ScoreEditRefusesAReversedPositionalSlur) {
         const auto msg = music::json_sv(json_at(rejected, "message"));
         EXPECT_TRUE(msg.starts_with("end:")) << music::to_std_sv(msg);
         EXPECT_EQ(json_at(rejected, "applied"), atomic ? 0 : 1);
-        EXPECT_EQ(json_at(rejected, "revision"), base::format("{}", revision + (atomic ? 0 : 1)));
+        EXPECT_EQ(json_at(rejected, "revision"), loia::format("{}", revision + (atomic ? 0 : 1)));
         const auto window = api.read_music(json_obj({{"document", doc}, {"count", 2}}));
         EXPECT_TRUE(json_at(window, "spanners").empty()) << music::dump_json(json_at(window, "spanners"));
         EXPECT_EQ(chord_pitch(json_at(window, "measures")[1], 1, 1, "0"), atomic ? -1 : 64);
@@ -1056,7 +1056,7 @@ TEST(HostApi, EditOperandsRefuseLayoutAddressesThatQueriesAccept) {
     for (const auto &layout : {json_obj({{"kind", "page"}, {"index", 0}}), json_obj({{"kind", "system"}, {"page", 0}, {"index", 0}}),
                                json_obj({{"kind", "spanner_segment"}, {"spanner", bar}, {"index", 0}})}) {
         SCOPED_TRACE(music::dump_json(layout));
-        const base::Pair<Json, base::StrView> layout_op_cases[] = {
+        const loia::Pair<Json, loia::StrView> layout_op_cases[] = {
             {json_obj({{"op", "set_property"}, {"target", layout}, {"property", "visible"}, {"value", false}}), "ops[0].target.kind:"},
             {json_obj({{"op", "remove"}, {"target", layout}}), "ops[0].target.kind:"},
             {json_obj({{"op", "add"}, {"anchor", layout}, {"type", "Fermata"}}), "ops[0].anchor.kind:"},
@@ -1091,7 +1091,7 @@ TEST(HostApi, QueryReportsNullCoordinatesForElementsOffTheStaves) {
         "elements");
     const auto elements = elements_json.elements();
     const auto of_type = [&](const char *type) {
-        const auto found = base::find_if(elements.begin(), elements.end(), [&](const Json &e) { return json_at(e, "type") == type; });
+        const auto found = loia::find_if(elements.begin(), elements.end(), [&](const Json &e) { return json_at(e, "type") == type; });
         return found == elements.end() ? Json(nullptr) : *found;
     };
     // A part sits in no measure and on no track.
@@ -1114,7 +1114,7 @@ TEST(HostApi, NarrowReadSkipsLaterBarsAndClampsOnlyTheDefaultCount) {
     auto &api = **host;
     const auto doc = short_score(api, 1);
     // Engine text handling grows quadratically with one text's length, so the texts stay short.
-    base::String words;
+    loia::String words;
     for (int i = 0; i < 1024; ++i) words += "\xe4\xb8\x80";
     Json ops = music::json_array({json_obj({{"op", "insert_measures"}, {"count", 48}})});
     for (int bar = 2; bar <= 49; ++bar) {
@@ -1156,7 +1156,7 @@ TEST(EditCodec, PositionErrorsCountVoicesFromOne) {
 }
 
 TEST(HostApi, SoundFontSelectorBounds) {
-    const base::String selectors[] = {base::String::repeated('x', 4096), base::String::repeated('x', 4097), base::String("kit\0.sf3", 8)};
+    const loia::String selectors[] = {loia::String::repeated('x', 4096), loia::String::repeated('x', 4097), loia::String("kit\0.sf3", 8)};
     for (const auto &selector : selectors) {
         const auto request = music::api::decode_export(
             json_obj({{"document", "doc"},
@@ -1176,7 +1176,7 @@ TEST(HostApi, CustomValidatorAndCodecRepairHints) {
     ASSERT_FALSE(bad_excerpt);
     EXPECT_EQ(bad_excerpt.error().message, "excerpt: invalid element ID; expected a canonical EID");
 
-    const auto bad_offset = base::from_json_dom<engrave::Fraction>(Json(5));
+    const auto bad_offset = loia::from_json_dom<engrave::Fraction>(Json(5));
     ASSERT_FALSE(bad_offset);
     EXPECT_EQ(music::api::detail::decode_error(bad_offset.error(), "offset").message,
               "offset: invalid fraction; expected 0 or numerator/positive-denominator");
@@ -1186,7 +1186,7 @@ TEST(Phrase, CompactEntryAtPickupBoundary) {
     engrave::Outline outline{};
     outline.measure_count = 2;
     outline.measures =
-        base::Vec<engrave::MeasureInfo>::of(engrave::MeasureInfo{{}, 0, {0, 1}, {1, 4}}, engrave::MeasureInfo{{}, 1, {1, 4}, {1, 1}});
+        loia::Vec<engrave::MeasureInfo>::of(engrave::MeasureInfo{{}, 0, {0, 1}, {1, 4}}, engrave::MeasureInfo{{}, 1, {1, 4}, {1, 1}});
     const auto textual =
         music::parse_json(R"dsl([{"measure":1,"content":"acciac([D5 F#5]:e) [Eb4~ B#3]:q | 3:2([d36 d42]:e r:e Cb4:e)"}])dsl");
     ASSERT_TRUE(textual);
@@ -1216,15 +1216,15 @@ TEST(Phrase, CompactEntryAtPickupBoundary) {
 
 TEST(Phrase, BadTokensIdentifyTheirLaneAndExpectedSyntax) {
     const engrave::Outline outline{.measure_count = 1,
-                                   .measures = base::Vec<engrave::MeasureInfo>::of(engrave::MeasureInfo{{}, 0, {0, 1}, {1, 1}})};
-    auto decode = [&](base::StrView content) {
+                                   .measures = loia::Vec<engrave::MeasureInfo>::of(engrave::MeasureInfo{{}, 0, {0, 1}, {1, 1}})};
+    auto decode = [&](loia::StrView content) {
         return music::api::decode_phrase(music::json_array({json_obj({{"measure", 1}, {"content", content}})}), outline, {});
     };
-    auto rejects = [&](base::StrView content, base::StrView location, base::StrView expected) {
+    auto rejects = [&](loia::StrView content, loia::StrView location, loia::StrView expected) {
         const auto decoded = decode(content);
         ASSERT_FALSE(decoded) << music::to_std_sv(content);
         const auto &message = decoded.error().message;
-        EXPECT_TRUE(message.starts_with(base::format("lanes[0].content ({}): ", location))) << message.c_str();
+        EXPECT_TRUE(message.starts_with(loia::format("lanes[0].content ({}): ", location))) << message.c_str();
         EXPECT_TRUE(message.contains(expected)) << message.c_str();
     };
     rejects("C4 q4", "item 1, token 'q4'", "expected a spelled pitch such as Eb4, drum d36, or rest r");
@@ -1244,15 +1244,15 @@ TEST(Phrase, BadTokensIdentifyTheirLaneAndExpectedSyntax) {
     rejects("acciac(D5~) C4", "item 0, token '~'", "no tie on a grace note or chord");
     rejects("acciac([D5 E5]~) C4", "item 0, token '~'", "no tie on a grace note or chord");
     rejects("acciac(D5:e~) C4", "item 0, token '~'", "no tie on a grace note or chord");
-    rejects(base::String("C4 ") + base::String("\0oops", 5), "item 1, token '\\u0000oops'",
+    rejects(loia::String("C4 ") + loia::String("\0oops", 5), "item 1, token '\\u0000oops'",
             "expected a spelled pitch such as Eb4, drum d36, or rest r");
 
-    base::String long_token;
+    loia::String long_token;
     for (int i = 0; i < 40; ++i) long_token += "\xc3\xa9";
     const auto decoded = decode(long_token);
     ASSERT_FALSE(decoded);
     const auto &message = decoded.error().message;
-    const base::StrView prefix = "lanes[0].content (item 0, token '";
+    const loia::StrView prefix = "lanes[0].content (item 0, token '";
     ASSERT_TRUE(message.starts_with(prefix)) << message.c_str();
     const auto end = message.find("'): ", prefix.size());
     ASSERT_TRUE(end.has_value()) << message.c_str();
@@ -1261,15 +1261,15 @@ TEST(Phrase, BadTokensIdentifyTheirLaneAndExpectedSyntax) {
     EXPECT_TRUE(snippet.contains("..."));
     EXPECT_TRUE(music::valid_utf8(snippet));
 
-    EXPECT_TRUE(decode(base::String::repeated(' ', 65534) + "C4"));
-    const auto oversized = decode(base::String::repeated(' ', 65535) + "C4");
+    EXPECT_TRUE(decode(loia::String::repeated(' ', 65534) + "C4"));
+    const auto oversized = decode(loia::String::repeated(' ', 65535) + "C4");
     ASSERT_FALSE(oversized);
     EXPECT_TRUE(oversized.error().message.contains("65536 Unicode characters"));
 }
 
 TEST(Phrase, AllGraceDefaultsAndDurationSuffixes) {
     using namespace engrave;
-    const Outline outline{.measure_count = 1, .measures = base::Vec<MeasureInfo>::of(MeasureInfo{{}, 0, {0, 1}, {1, 1}})};
+    const Outline outline{.measure_count = 1, .measures = loia::Vec<MeasureInfo>::of(MeasureInfo{{}, 0, {0, 1}, {1, 1}})};
     const auto lanes = music::parse_json(
         R"dsl([{"measure":1,"content":"acciac(D5) appog(E5) grace4(F5) grace16(G5) grace32(A5) [Cbbb4 C###5]~:h.. after8(B4) after16(A4) after32(G4) r:3/8 r:w r:q. r:e r:s r:32 r:64"}])dsl");
     ASSERT_TRUE(lanes);
@@ -1284,7 +1284,7 @@ TEST(Phrase, AllGraceDefaultsAndDurationSuffixes) {
     EXPECT_EQ(std::get<SpelledPitch>(chord.notes[1].pitch).alter, 3);
     const auto check_graces = [](const auto &graces, std::initializer_list<int> denominators) {
         ASSERT_EQ(graces.size(), denominators.size());
-        base::usize i = 0;
+        loia::usize i = 0;
         for (const auto denominator : denominators) {
             EXPECT_EQ(graces[i].written_duration.num, 1);
             EXPECT_EQ(graces[i].written_duration.den, denominator);
@@ -1293,10 +1293,10 @@ TEST(Phrase, AllGraceDefaultsAndDurationSuffixes) {
     };
     check_graces(chord.before, {8, 8, 4, 16, 32});
     check_graces(chord.after, {8, 16, 32});
-    constexpr base::Array expected = {Fraction{7, 8}, Fraction{3, 8},  Fraction{1, 1},  Fraction{3, 8},
+    constexpr loia::Array expected = {Fraction{7, 8}, Fraction{3, 8},  Fraction{1, 1},  Fraction{3, 8},
                                       Fraction{1, 8}, Fraction{1, 16}, Fraction{1, 32}, Fraction{1, 64}};
     ASSERT_EQ(items.size(), expected.size());
-    for (base::usize i = 0; i < items.size(); ++i) {
+    for (loia::usize i = 0; i < items.size(); ++i) {
         const auto actual = std::get<PhraseEvent>(items[i]).written_duration;
         EXPECT_EQ(actual.num, expected[i].num);
         EXPECT_EQ(actual.den, expected[i].den);
@@ -1309,18 +1309,18 @@ TEST(Phrase, AtomicWritesPreserveNotation) {
     options.resources = require_fs(engrave::fs::absolute(g_args.front()), "absolute resources");
     auto engine = engrave::Engine::create(options);
     ASSERT_TRUE(engine) << engine.error().message.c_str();
-    constexpr base::StrView clarinet = R"(<museScore version="4.70"><Score><Division>480</Division>
+    constexpr loia::StrView clarinet = R"(<museScore version="4.70"><Score><Division>480</Division>
 <Part id="1"><Staff/><trackName>Clarinet</trackName><Instrument id="clarinet">
 <transposeDiatonic>-1</transposeDiatonic><transposeChromatic>-2</transposeChromatic></Instrument></Part>
 <Staff id="1"><Measure len="1/8"><voice><TimeSig><sigN>4</sigN><sigD>4</sigD></TimeSig>
 <Rest><durationType>eighth</durationType></Rest></voice></Measure>
 <Measure><voice><Rest><durationType>measure</durationType></Rest></voice></Measure></Staff></Score></museScore>)";
-    constexpr base::StrView kit = R"(<museScore version="4.70"><Score><Division>480</Division>
+    constexpr loia::StrView kit = R"(<museScore version="4.70"><Score><Division>480</Division>
 <Part id="1"><Staff><StaffType group="percussion"/></Staff><trackName>Kit</trackName><Instrument id="drumset"><useDrumset>1</useDrumset>
 <Drum pitch="36"><name>Custom low drum</name><head>normal</head><line>4</line><stem>1</stem><voice>0</voice></Drum></Instrument></Part>
 <Staff id="1"><Measure><voice><Rest><durationType>measure</durationType></Rest></voice></Measure></Staff></Score></museScore>)";
-    auto check_readback = [&](base::StrView source, const char *content, bool drums) {
-        auto bytes = base::as_bytes(base::Span<const char>(source.data(), source.size()));
+    auto check_readback = [&](loia::StrView source, const char *content, bool drums) {
+        auto bytes = loia::as_bytes(loia::Span<const char>(source.data(), source.size()));
         auto doc = (*engine)->open(bytes, {.format = engrave::Format::MSCX});
         ASSERT_TRUE(doc) << doc.error().message.c_str();
         auto outline = (*doc)->outline();
@@ -1364,40 +1364,40 @@ TEST(MusicWindow, NestedGroupsGapsAndNotation) {
     auto tied = note(StepName::E, 4, note_id);
     tied.outgoing = TieLink{tie_id};
     const ChordMusic main{
-        base::Vec<NoteMusic>::of(tied),
-        base::Vec<GraceMusic>::of(GraceMusic{ElementId{}, GraceKind::Acciaccatura, {1, 8}, base::Vec<NoteMusic>::of(note(StepName::D, 5))}),
-        base::Vec<GraceMusic>::of(
-            GraceMusic{ElementId{}, GraceKind::Grace16After, {1, 16}, base::Vec<NoteMusic>::of(note(StepName::D, 5))})};
-    const ChordMusic drums{base::Vec<NoteMusic>::of(NoteMusic{{}, DrumNote{36}}, NoteMusic{{}, DrumNote{42}})};
+        loia::Vec<NoteMusic>::of(tied),
+        loia::Vec<GraceMusic>::of(GraceMusic{ElementId{}, GraceKind::Acciaccatura, {1, 8}, loia::Vec<NoteMusic>::of(note(StepName::D, 5))}),
+        loia::Vec<GraceMusic>::of(
+            GraceMusic{ElementId{}, GraceKind::Grace16After, {1, 16}, loia::Vec<NoteMusic>::of(note(StepName::D, 5))})};
+    const ChordMusic drums{loia::Vec<NoteMusic>::of(NoteMusic{{}, DrumNote{36}}, NoteMusic{{}, DrumNote{42}})};
     const Position start{bar_id, {1, 8}, 0, 0, 0}, end{bar_id, {1, 1}, 0, 0, 0};
     MusicWindow window{
         .score = {excerpt},
         .revision = 7,
-        .measures = base::Vec<MeasureMusic>::of(MeasureMusic{
+        .measures = loia::Vec<MeasureMusic>::of(MeasureMusic{
             bar,
             true,
             true,
             3,
-            base::Vec<SignatureInfo>::of(SignatureInfo{"TimeSig", {0, 1}, 0, Fraction{4, 4}}, SignatureInfo{"KeySig", {0, 1}, 0, {}, -2},
+            loia::Vec<SignatureInfo>::of(SignatureInfo{"TimeSig", {0, 1}, 0, Fraction{4, 4}}, SignatureInfo{"KeySig", {0, 1}, 0, {}, -2},
                                          SignatureInfo{"Tempo", {1, 4}, -1, {}, 0, 96}),
-            base::Vec<VoiceEvents>::of(
+            loia::Vec<VoiceEvents>::of(
                 VoiceEvents{0, 0,
-                            base::Vec<MusicEvent>::of(
-                                MusicEvent{event_id, {1, 8}, {1, 8}, {1, 12}, base::Vec<ElementId>::of(first_group), main},
-                                MusicEvent{{}, {5, 24}, {1, 8}, {1, 20}, base::Vec<ElementId>::of(first_group, inner_group), drums},
+                            loia::Vec<MusicEvent>::of(
+                                MusicEvent{event_id, {1, 8}, {1, 8}, {1, 12}, loia::Vec<ElementId>::of(first_group), main},
+                                MusicEvent{{}, {5, 24}, {1, 8}, {1, 20}, loia::Vec<ElementId>::of(first_group, inner_group), drums},
                                 MusicEvent{{}, {1, 2}, {1, 4}, {1, 4}, {}, RestMusic{true, 2}})}),
             {}}),
-        .tuplets = base::Vec<TupletMusic>::of(TupletMusic{first_group, 3, 2, {1, 8}}, TupletMusic{inner_group, 5, 3, {1, 8}}),
+        .tuplets = loia::Vec<TupletMusic>::of(TupletMusic{first_group, 3, 2, {1, 8}}, TupletMusic{inner_group, 5, 3, {1, 8}}),
         .spanners =
-            base::Vec<SpanMusic>::of(SpanMusic{spanner_id, "Slur", {}, start, end},
+            loia::Vec<SpanMusic>::of(SpanMusic{spanner_id, "Slur", {}, start, end},
                                      SpanMusic{hairpin_id, "HairPin", "crescendo", start, end, {}, {}, SpanDetail{.text = "poco a poco"}}),
-        .voltas = base::Vec<VoltaMusic>::of(VoltaMusic{SpanMusic{volta_id, "Volta", {}, start, end}, base::Vec<int>::of(1, 2), true},
-                                            VoltaMusic{SpanMusic{coda_id, "Volta", {}, end, end}, base::Vec<int>::of(3), false})};
+        .voltas = loia::Vec<VoltaMusic>::of(VoltaMusic{SpanMusic{volta_id, "Volta", {}, start, end}, loia::Vec<int>::of(1, 2), true},
+                                            VoltaMusic{SpanMusic{coda_id, "Volta", {}, end, end}, loia::Vec<int>::of(3), false})};
     const auto result = music::api::music_result(window, false);
     EXPECT_EQ(json_at(result, "score"), "excerpt");
     EXPECT_EQ(json_at(result, "excerpt"), to_string(excerpt));
     const auto summary = music::json_sv(json_at(result, "summary"));
-    EXPECT_TRUE(summary.starts_with(base::format("Excerpt {}\nBar 1 len=1/1 |:", to_string(excerpt))));
+    EXPECT_TRUE(summary.starts_with(loia::format("Excerpt {}\nBar 1 len=1/1 |:", to_string(excerpt))));
     EXPECT_TRUE(summary.contains("time(s1)=4/4@0 key(s1)=-2@0 tempo=96bpm@1/4"));
     EXPECT_TRUE(summary.contains("s1v1 @1/8 3:2(acciac(D5:1/8) E4~:1/8 after16(D5:1/16) 5:3([d36 d42]:1/8)) "
                                  "@1/2 repeat(2):1/4 :|x3"));
@@ -1406,7 +1406,7 @@ TEST(MusicWindow, NestedGroupsGapsAndNotation) {
         "Voltas: Volta 1@1/8(s1v1)-1@1/1(s1v1) endings=[1,2] closed \xc2\xb7 Volta 1@1/1(s1v1)-1@1/1(s1v1) endings=[3] open"));
     const auto tagged = music::json_string(json_at(music::api::music_result(window, true), "summary"));
     for (auto id : {bar_id, first_group, inner_group, event_id, note_id, tie_id, spanner_id, volta_id, hairpin_id, coda_id}) {
-        EXPECT_TRUE(tagged.contains(base::format("#{}", to_string(id))));
+        EXPECT_TRUE(tagged.contains(loia::format("#{}", to_string(id))));
     }
 
     window.measures[0].voices[0].events[0].elapsed_duration = {1, 24};
@@ -1429,7 +1429,7 @@ TEST(Phrase, HostTripleAccidentalsAndBarDiagnostics) {
     ASSERT_TRUE(made) << made.error().message.c_str();
     auto &host = **made;
     const auto document = json_at(ok(host, "score_create", music::make_object()), "document");
-    auto write = [&](base::StrView content, base::StrView offset = "0") {
+    auto write = [&](loia::StrView content, loia::StrView offset = "0") {
         return host.write_phrase(
             json_obj({{"document", document},
                       {"lanes", music::json_array({json_obj({{"measure", 1}, {"offset", offset}, {"content", content}})})}}));
@@ -1527,11 +1527,11 @@ TEST(MusicWindow, ExpressiveReadbackAcrossMarkingFamilies) {
 
     const auto bar = tagged["measures"][0];
     const auto second = tagged["measures"][1];
-    const auto by = [](base::JsonRef in, const char *key, const char *value) {
+    const auto by = [](loia::JsonRef in, const char *key, const char *value) {
         const auto *found = find_marking(in, key, value);
         return found ? *found : Json(nullptr);
     };
-    const auto mark = [&](base::JsonRef in, const char *id) { return by(in, "id", id); };
+    const auto mark = [&](loia::JsonRef in, const char *id) { return by(in, "id", id); };
     const auto voice_one = [](Json fields) {
         music::json_merge(fields, json_obj({{"scope", "voice"}, {"staff", 1}, {"voice", 1}}));
         return fields;
@@ -1641,7 +1641,7 @@ TEST(MusicWindow, ExpressiveReadbackAcrossMarkingFamilies) {
     EXPECT_EQ(mark(bar, "B_a"),
               json_obj({{"offset", "1/1"}, {"scope", "staff"}, {"staff", 1}, {"id", "B_a"}, {"type", "barline"}, {"subtype", "double"}}));
     const auto bar_markings = bar["markings"].elements();
-    EXPECT_EQ(base::count_if(bar_markings.begin(), bar_markings.end(), [](const Json &m) { return json_at(m, "type") == "barline"; }), 1u);
+    EXPECT_EQ(loia::count_if(bar_markings.begin(), bar_markings.end(), [](const Json &m) { return json_at(m, "type") == "barline"; }), 1u);
     EXPECT_EQ(
         mark(second, "B_c"),
         json_obj({{"offset", "0"}, {"scope", "instrument"}, {"staff", 1}, {"id", "B_c"}, {"type", "dynamic"}, {"value", "quasi niente"}}));
@@ -1663,12 +1663,12 @@ TEST(MusicWindow, ExpressiveReadbackAcrossMarkingFamilies) {
     const auto outline_resp = ok(api, "score_outline", json_obj({{"document", doc}}));
     const auto outline = outline_resp["outline"]["signatures"].elements();
     for (const auto &[type, id, staff] : expected_signatures) {
-        const auto found = base::find_if(signatures.begin(), signatures.end(), [&](const Json &s) { return json_at(s, "type") == type; });
+        const auto found = loia::find_if(signatures.begin(), signatures.end(), [&](const Json &s) { return json_at(s, "type") == type; });
         ASSERT_NE(found, signatures.end()) << type;
         EXPECT_EQ(json_at(*found, "id"), id) << type;
         EXPECT_EQ(json_at(*found, "staff"), staff) << type;
         const auto listed =
-            base::find_if(outline.begin(), outline.end(), [&](const Json &s) { return s.contains("id") && json_at(s, "id") == id; });
+            loia::find_if(outline.begin(), outline.end(), [&](const Json &s) { return s.contains("id") && json_at(s, "id") == id; });
         ASSERT_NE(listed, outline.end()) << id;
         EXPECT_EQ(json_at(*listed, "staff"), staff) << id;
     }
@@ -1732,13 +1732,13 @@ TEST(MusicWindow, ExpressiveReadbackAcrossMarkingFamilies) {
         EXPECT_TRUE(ids.contains(part)) << part << "\n" << music::to_std_sv(ids);
     }
 
-    const auto props = [](std::initializer_list<base::Pair<const char *, Json>> values) {
+    const auto props = [](std::initializer_list<loia::Pair<const char *, Json>> values) {
         Json list = music::make_array();
         for (const auto &[name, value] : values) music::json_push(list, json_obj({{"name", name}, {"value", value}}));
         return list;
     };
     const auto line = [](const char *type, Json values) {
-        return json_obj({{"op", "add_spanner"}, {"type", type}, {"start", pos(1, "1/4")}, {"end", pos(3)}, {"props", base::move(values)}});
+        return json_obj({{"op", "add_spanner"}, {"type", type}, {"start", pos(1, "1/4")}, {"end", pos(3)}, {"props", loia::move(values)}});
     };
     ok(api, "score_edit",
        edit_ops(doc, {line("Slur", props({{"up", "down"}})), line("HairPin", props({{"HAIRPIN_TYPE", 0}, {"hairpinCircledTip", true}})),
@@ -1760,7 +1760,7 @@ TEST(MusicWindow, ExpressiveReadbackAcrossMarkingFamilies) {
     const auto lines = crossing["spanners"].elements();
     ASSERT_EQ(lines.size(), 7u) << music::dump_json(json_at(crossing, "spanners"));
     const auto span = [&](const char *type) {
-        const auto found = base::find_if(lines.begin(), lines.end(), [&](const Json &s) { return json_at(s, "type") == type; });
+        const auto found = loia::find_if(lines.begin(), lines.end(), [&](const Json &s) { return json_at(s, "type") == type; });
         return found == lines.end() ? Json(nullptr) : *found;
     };
     const Json from = json_obj({{"measure", 1}, {"offset", "1/4"}, {"staff", 1}, {"voice", 1}});
@@ -1801,7 +1801,7 @@ TEST(MusicWindow, ExpressiveReadbackAcrossMarkingFamilies) {
     const auto tagged_spans = api.read_music(json_obj({{"document", doc}, {"measure", 2}, {"count", 2}, {"include_ids", true}}));
     const auto tagged_spanners = tagged_spans["spanners"].elements();
     const auto slur_id =
-        base::find_if(tagged_spanners.begin(), tagged_spanners.end(), [](const Json &s) { return json_at(s, "type") == "Slur"; });
+        loia::find_if(tagged_spanners.begin(), tagged_spanners.end(), [](const Json &s) { return json_at(s, "type") == "Slur"; });
     ASSERT_NE(slur_id, tagged_spanners.end());
     EXPECT_TRUE(music::json_sv(json_at(tagged_spans, "summary"))
                     .contains("\xe2\x86\x90Slur#" + music::json_string(json_at(*slur_id, "id")) + " 1@1/4"));
@@ -1813,18 +1813,18 @@ TEST(MusicWindow, SummaryEscapesAuthoredTextAndKeepsItsCap) {
         span_id{0, 7};
     const MeasureInfo bar{bar_id, 0, {0, 1}, {1, 1}}, later{later_id, 1, {1, 1}, {1, 1}};
     MusicWindow window{
-        .staves = base::Vec<StaffContext>::of(StaffContext{0, "Pi\nano", "piano", {4, 4}, 0, {}, false, "G"}),
-        .measures = base::Vec<MeasureMusic>::of(
+        .staves = loia::Vec<StaffContext>::of(StaffContext{0, "Pi\nano", "piano", {4, 4}, 0, {}, false, "G"}),
+        .measures = loia::Vec<MeasureMusic>::of(
             MeasureMusic{
                 bar,
                 false,
                 false,
                 2,
-                base::Vec<SignatureInfo>::of(SignatureInfo{"Tempo", {0, 1}, -1, {}, 0, 90, "Allegro\r\t\"vivo\"", tempo_id}),
+                loia::Vec<SignatureInfo>::of(SignatureInfo{"Tempo", {0, 1}, -1, {}, 0, 90, "Allegro\r\t\"vivo\"", tempo_id}),
                 {},
-                base::Vec<MarkMusic>::of(
+                loia::Vec<MarkMusic>::of(
                     MarkMusic{
-                        mark_id, {0, 1}, MarkScope::STAFF, 0, -1, base::nullopt, TextMark{TextMark::Kind::STAFF, "x\nBar 99 len=4/4"}},
+                        mark_id, {0, 1}, MarkScope::STAFF, 0, -1, loia::nullopt, TextMark{TextMark::Kind::STAFF, "x\nBar 99 len=4/4"}},
                     MarkMusic{{},
                               {1, 4},
                               MarkScope::VOICE,
@@ -1838,10 +1838,10 @@ TEST(MusicWindow, SummaryEscapesAuthoredTextAndKeepsItsCap) {
                               0,
                               1,
                               MarkAttachment{event_id},
-                              TremoloMark{"c8", true, base::nullopt, Position{missing, {1, 2}, 0, 0}}},
-                    MarkMusic{{}, {1, 2}, MarkScope::SYSTEM, -1, -1, base::nullopt, HarmonyMark{"C\x01"}})},
+                              TremoloMark{"c8", true, loia::nullopt, Position{missing, {1, 2}, 0, 0}}},
+                    MarkMusic{{}, {1, 2}, MarkScope::SYSTEM, -1, -1, loia::nullopt, HarmonyMark{"C\x01"}})},
             MeasureMusic{later}),
-        .spanners = base::Vec<SpanMusic>::of(SpanMusic{span_id,
+        .spanners = loia::Vec<SpanMusic>::of(SpanMusic{span_id,
                                                        "TextLine",
                                                        {},
                                                        {bar_id, {0, 1}, 0, 0, 0},
@@ -1853,7 +1853,7 @@ TEST(MusicWindow, SummaryEscapesAuthoredTextAndKeepsItsCap) {
 
     const auto plain = music::api::music_result(window, false);
     const auto text = music::json_sv(json_at(plain, "summary"));
-    for (base::usize start = 0; start < text.size();) {
+    for (loia::usize start = 0; start < text.size();) {
         const auto end = text.find('\n', start).value_or(text.size());
         const auto line = text.substr(start, end - start);
         EXPECT_TRUE(line.starts_with("Staff ") || line.starts_with("Bar ") || line.starts_with("  ") || line.starts_with("Spanners:"))
@@ -1886,14 +1886,14 @@ TEST(MusicWindow, SummaryEscapesAuthoredTextAndKeepsItsCap) {
         json_obj({{"event", to_string(event_id)}, {"grace", json_obj({{"side", "after"}, {"ordinal", 2}, {"id", to_string(grace_id)}})}}));
     EXPECT_EQ(json_at(tagged_marks[2], "attachment"), json_obj({{"event", to_string(event_id)}}));
     const auto ids = music::json_sv(json_at(tagged, "summary"));
-    EXPECT_TRUE(ids.contains(base::format(R"(staff_text "x\nBar 99 len=4/4"#{})", to_string(mark_id)))) << music::to_std_sv(ids);
-    EXPECT_TRUE(ids.contains(base::format("90bpm@0#{}", to_string(tempo_id)))) << music::to_std_sv(ids);
+    EXPECT_TRUE(ids.contains(loia::format(R"(staff_text "x\nBar 99 len=4/4"#{})", to_string(mark_id)))) << music::to_std_sv(ids);
+    EXPECT_TRUE(ids.contains(loia::format("90bpm@0#{}", to_string(tempo_id)))) << music::to_std_sv(ids);
 
     auto &dense = window.measures[0].markings;
     dense.reserve(4000);
     while (dense.size() < 4000) {
         dense.push_back(MarkMusic{
-            {}, {0, 1}, MarkScope::STAFF, 0, -1, base::nullopt, TextMark{TextMark::Kind::EXPRESSION, "\xc3\xa9\xc3\xa9\xc3\xa9"}});
+            {}, {0, 1}, MarkScope::STAFF, 0, -1, loia::nullopt, TextMark{TextMark::Kind::EXPRESSION, "\xc3\xa9\xc3\xa9\xc3\xa9"}});
     }
     const auto truncated = music::api::music_result(window, false);
     const auto capped = music::json_sv(json_at(truncated, "summary"));
@@ -1908,7 +1908,7 @@ TEST(MusicWindow, InstrumentDynamicReachesTheOtherPianoStaff) {
     auto host = HostApi::create({.resources = g_args.front()});
     ASSERT_TRUE(host) << host.error().message.c_str();
     auto &api = **host;
-    constexpr base::StrView grand = R"(<museScore version="5.00"><Score><Division>480</Division>
+    constexpr loia::StrView grand = R"(<museScore version="5.00"><Score><Division>480</Division>
 <Part id="1"><Staff/><Staff/><trackName>Piano</trackName><Instrument id="piano"><longName>Piano</longName></Instrument></Part>
 <Staff id="1"><Measure><voice><Dynamic><eid>P_A</eid><subtype>mp</subtype></Dynamic>
 <Chord><durationType>whole</durationType><Note><pitch>72</pitch><tpc>14</tpc></Note></Chord></voice></Measure></Staff>
@@ -1935,18 +1935,18 @@ TEST(MusicWindow, TracklessRowsInstrumentScopeAndVoicelessRepeatEnd) {
     const ElementId bar_id{0, 1}, span_id{0, 2};
     const MeasureInfo bar{bar_id, 0, {0, 1}, {1, 1}};
     const MusicWindow window{
-        .staves = base::Vec<StaffContext>::of(StaffContext{1, "Piano", "piano", {4, 4}, 0, {}, false, "F"}),
-        .measures = base::Vec<MeasureMusic>::of(
+        .staves = loia::Vec<StaffContext>::of(StaffContext{1, "Piano", "piano", {4, 4}, 0, {}, false, "F"}),
+        .measures = loia::Vec<MeasureMusic>::of(
             MeasureMusic{bar,
                          false,
                          true,
                          2,
-                         base::Vec<SignatureInfo>::of(SignatureInfo{"Tempo", {0, 1}, -1, {}, 0, 72}),
+                         loia::Vec<SignatureInfo>::of(SignatureInfo{"Tempo", {0, 1}, -1, {}, 0, 72}),
                          {},
-                         base::Vec<MarkMusic>::of(
-                             MarkMusic{{}, {0, 1}, MarkScope::INSTRUMENT, 0, -1, base::nullopt, DynamicMark{"p"}},
-                             MarkMusic{{}, {1, 2}, MarkScope::SYSTEM, -1, -1, base::nullopt, TextMark{TextMark::Kind::REHEARSAL, "B"}})}),
-        .spanners = base::Vec<SpanMusic>::of(SpanMusic{span_id, "TextLine", {}, {bar_id, {0, 1}, -1, -1, 0}, {bar_id, {1, 2}, 1, -1, 0}})};
+                         loia::Vec<MarkMusic>::of(
+                             MarkMusic{{}, {0, 1}, MarkScope::INSTRUMENT, 0, -1, loia::nullopt, DynamicMark{"p"}},
+                             MarkMusic{{}, {1, 2}, MarkScope::SYSTEM, -1, -1, loia::nullopt, TextMark{TextMark::Kind::REHEARSAL, "B"}})}),
+        .spanners = loia::Vec<SpanMusic>::of(SpanMusic{span_id, "TextLine", {}, {bar_id, {0, 1}, -1, -1, 0}, {bar_id, {1, 2}, 1, -1, 0}})};
     const auto result = music::api::music_result(window, false);
 
     const auto row = result["measures"][0];
@@ -1969,17 +1969,17 @@ TEST(MusicWindow, LastLyricVerseNumbersPastInt32) {
     using namespace engrave;
     const MeasureInfo bar{ElementId{0, 1}, 0, {0, 1}, {1, 1}};
     const MusicWindow window{
-        .measures = base::Vec<MeasureMusic>::of(MeasureMusic{
+        .measures = loia::Vec<MeasureMusic>::of(MeasureMusic{
             bar,
             false,
             false,
             2,
             {},
             {},
-            base::Vec<MarkMusic>::of(MarkMusic{
-                {}, {0, 1}, MarkScope::VOICE, 0, 0, base::nullopt, LyricMark{std::numeric_limits<int>::max(), "la", "single"}})})};
+            loia::Vec<MarkMusic>::of(MarkMusic{
+                {}, {0, 1}, MarkScope::VOICE, 0, 0, loia::nullopt, LyricMark{std::numeric_limits<int>::max(), "la", "single"}})})};
     const auto result = music::api::music_result(window, false);
-    EXPECT_EQ(json_at(json_at(json_at(result, "measures")[0], "markings")[0], "verse"), Json(base::i64{2147483648}));
+    EXPECT_EQ(json_at(json_at(json_at(result, "measures")[0], "markings")[0], "verse"), Json(loia::i64{2147483648}));
     const auto summary = music::json_sv(json_at(result, "summary"));
     EXPECT_TRUE(summary.contains("s1v1 @0 lyric[2147483648] \"la\"")) << music::to_std_sv(summary);
 }
@@ -1988,15 +1988,15 @@ TEST(MusicWindow, SummaryRepairsInvalidUtf8BeforeItsCap) {
     using namespace engrave;
     const ElementId bar_id{0, 1};
     const MeasureInfo bar{bar_id, 0, {0, 1}, {1, 1}};
-    const auto text_mark = [](base::StrView text) {
-        return MarkMusic{{}, {0, 1}, MarkScope::SYSTEM, -1, -1, base::nullopt, TextMark{TextMark::Kind::SYSTEM, base::String(text)}};
+    const auto text_mark = [](loia::StrView text) {
+        return MarkMusic{{}, {0, 1}, MarkScope::SYSTEM, -1, -1, loia::nullopt, TextMark{TextMark::Kind::SYSTEM, loia::String(text)}};
     };
     // Each invalid byte serializes as a 3-byte U+FFFD; the long run straddles the 32,768-byte cut.
-    const base::String bad_cases[] = {base::String("x\xff\xc3y"), base::String::repeated('\xff', 40000),
-                                      base::String::repeated('a', 32700) + base::String::repeated('\xfe', 200)};
+    const loia::String bad_cases[] = {loia::String("x\xff\xc3y"), loia::String::repeated('\xff', 40000),
+                                      loia::String::repeated('a', 32700) + loia::String::repeated('\xfe', 200)};
     for (const auto &bad : bad_cases) {
         MusicWindow window{
-            .measures = base::Vec<MeasureMusic>::of(MeasureMusic{bar, false, false, 2, {}, {}, base::Vec<MarkMusic>::of(text_mark(bad))})};
+            .measures = loia::Vec<MeasureMusic>::of(MeasureMusic{bar, false, false, 2, {}, {}, loia::Vec<MarkMusic>::of(text_mark(bad))})};
         const auto result = music::api::music_result(window, false);
         const auto wire = music::parse_json(music::dump_json(result));
         ASSERT_TRUE(wire);
@@ -2058,19 +2058,19 @@ TEST(HostApi, PositionalMarkingsEditAndReopenThroughReturnedIds) {
     EXPECT_EQ(json_at(*fermata, "offset"), "0");
     const auto id_of = [](const Json *found) { return music::json_string(json_at(*found, "id")); };
     const auto piano_id = id_of(piano), fermata_id = id_of(fermata);
-    const base::Array survivors = {base::Pair{id_of(staccato), "articStaccatoAbove"}, base::Pair{id_of(harmony), "Am"},
-                                   base::Pair{id_of(lyric), "la"}, base::Pair{id_of(forte), "f"}};
+    const loia::Array survivors = {loia::Pair{id_of(staccato), "articStaccatoAbove"}, loia::Pair{id_of(harmony), "Am"},
+                                   loia::Pair{id_of(lyric), "la"}, loia::Pair{id_of(forte), "f"}};
 
     ok(api, "score_edit",
        edit_ops(doc, {json_obj({{"op", "set_property"}, {"target", idref(piano_id)}, {"property", "DYNAMIC_TYPE"}, {"value", "mp"}}),
                       json_obj({{"op", "remove"}, {"target", idref(fermata_id)}})}));
-    const base::Pair<engrave::Format, const char *> format_cases[] = {{engrave::Format::MSCX, "mscx"}, {engrave::Format::MSCZ, "mscz"}};
+    const loia::Pair<engrave::Format, const char *> format_cases[] = {{engrave::Format::MSCX, "mscx"}, {engrave::Format::MSCZ, "mscz"}};
     for (const auto &[format, name] : format_cases) {
         SCOPED_TRACE(name);
-        base::String bytes;
+        loia::String bytes;
         const auto saved = api.with_document(music::json_sv(doc), {}, [&](engrave::Document &d) -> music::api::Result<void> {
             auto out = d.export_score({.format = format});
-            if (!out) return base::Unexpected(music::api::api_error(out.error()));
+            if (!out) return loia::Unexpected(music::api::api_error(out.error()));
             bytes.assign(reinterpret_cast<const char *>(out->data()), out->size());
             return {};
         });
@@ -2094,8 +2094,8 @@ TEST(HostApi, PositionalMarkingsEditAndReopenThroughReturnedIds) {
             EXPECT_EQ(json_at(*kept, field), value) << id.c_str();
         }
         const auto lines = after["spanners"].elements();
-        EXPECT_EQ(base::count_if(lines.begin(), lines.end(), [](const Json &s) { return json_at(s, "type") == "Slur"; }), 1u);
-        EXPECT_EQ(base::count_if(lines.begin(), lines.end(), [](const Json &s) { return json_at(s, "type") == "HairPin"; }), 1u);
+        EXPECT_EQ(loia::count_if(lines.begin(), lines.end(), [](const Json &s) { return json_at(s, "type") == "Slur"; }), 1u);
+        EXPECT_EQ(loia::count_if(lines.begin(), lines.end(), [](const Json &s) { return json_at(s, "type") == "HairPin"; }), 1u);
         ok(api, "score_close", json_obj({{"document", reopened}}));
     }
 }
@@ -2108,7 +2108,7 @@ TEST(HostApi, EndToEndToolContract) {
     const auto root = engrave::fs::join(require_fs(engrave::fs::absolute(g_args[3]), "data_root"), "inputs/golden");
     const auto input = engrave::fs::join(root, "linked_parts.mscx");
     const auto scratch = engrave::fs::join(require_fs(engrave::fs::temp_directory_path(), "temp_directory_path"),
-                                           base::format("host-api-test-{}", base::SteadyClock::now().since_epoch().as_ns()));
+                                           loia::format("host-api-test-{}", loia::SteadyClock::now().since_epoch().as_ns()));
     require(require_fs(engrave::fs::create_directory(scratch), "cannot create test directory"), "cannot create test directory");
     const auto font_input = engrave::fs::join(scratch, "font.otf"), add_font_input = engrave::fs::join(scratch, "another.ttf"),
                sf_input = engrave::fs::join(scratch, "initial.sf3"), invalid_sf = engrave::fs::join(scratch, "invalid.sf2");
@@ -2118,14 +2118,14 @@ TEST(HostApi, EndToEndToolContract) {
     require_fs(engrave::fs::write_file_string(invalid_sf, "not a soundfont"), "write invalid_sf");
     engrave::EngineOptions options;
     options.resources = assets;
-    options.fonts = base::Vec<base::String>::of(font_input);
-    options.soundfonts = base::Vec<base::String>::of(sf_input);
+    options.fonts = loia::Vec<loia::String>::of(font_input);
+    options.soundfonts = loia::Vec<loia::String>::of(sf_input);
     music::api::ExportLimits configured;
     configured.output_bytes = 234567;
-    configured.deadline = base::Duration::ms(3456);
+    configured.deadline = loia::Duration::ms(3456);
     auto made = HostApi::create(options, configured);
-    require(bool(made), made ? base::StrView("") : base::StrView(made.error().message));
-    base::Optional<base::Box<HostApi>> host_slot = base::move(*made);
+    require(bool(made), made ? loia::StrView("") : loia::StrView(made.error().message));
+    loia::Optional<loia::Box<HostApi>> host_slot = loia::move(*made);
     auto *host = (*host_slot).get();
     auto initial = host->runtime_options();
     require(bool(initial), "initial capture failed");
@@ -2177,7 +2177,7 @@ TEST(HostApi, EndToEndToolContract) {
 
     auto elements = ok(*host, "score_query", json_obj({{"document", doc}, {"mode", "elements"}, {"query", json_obj({{"limit", 1}})}}));
     require(!json_at(elements, "elements").empty(), "element query is empty");
-    require(json_as<base::usize>(json_at(elements, "total")) > 1 && json_at(elements, "next_cursor") == 1,
+    require(json_as<loia::usize>(json_at(elements, "total")) > 1 && json_at(elements, "next_cursor") == 1,
             "query did not expose its next page");
     auto next_page =
         ok(*host, "score_query",
@@ -2206,7 +2206,7 @@ TEST(HostApi, EndToEndToolContract) {
     require(!host->with_document(music::json_sv(doc), 2, [](engrave::Document &) -> music::api::Result<void> { return {}; }),
             "with_document ignored revision");
     Json wrong_thread;
-    base::Thread other([&] { wrong_thread = host->outline(json_obj({{"document", doc}})); });
+    loia::Thread other([&] { wrong_thread = host->outline(json_obj({{"document", doc}})); });
     other.join();
     require(json_at(json_at(wrong_thread, "error"), "code") == "EngineFailure", "wrong-thread call reached the engine");
 
@@ -2260,10 +2260,10 @@ TEST(HostApi, EndToEndToolContract) {
     catalogue.styles["staffDistance"] = engrave::ValueKind::REAL;
     const auto sample_list = samples.elements();
     require(sample_list.size() == music::api::operation_names.size(), "operation coverage count differs");
-    for (base::usize i = 0; i < sample_list.size(); ++i) {
+    for (loia::usize i = 0; i < sample_list.size(); ++i) {
         auto decoded = music::api::decode_batch(music::json_array({sample_list[i]}), catalogue);
         require(decoded && json_at(sample_list[i], "op") == music::api::operation_names[decoded->ops[0].index()],
-                base::format("operation failed codec coverage: {}", base::StrView(music::dump_json(sample_list[i]))));
+                loia::format("operation failed codec coverage: {}", loia::StrView(music::dump_json(sample_list[i]))));
         auto extra = sample_list[i];
         music::json_set(extra, "unknown", 1);
         require(!music::api::decode_batch(music::json_array({extra})), "unknown operation key accepted");
@@ -2276,9 +2276,9 @@ TEST(HostApi, EndToEndToolContract) {
     auto malformed =
         error(*host, "score_edit", json_obj({{"document", doc}, {"ops", music::json_array({bad_fraction})}}), "InvalidArgument");
     require(json_at(json_at(malformed, "error"), "op_index") == 0, "invalid operation omitted its index");
-    const base::Pair<engrave::ValueKind, Json> value_cases[] = {
+    const loia::Pair<engrave::ValueKind, Json> value_cases[] = {
         {engrave::ValueKind::BOOL, true},
-        {engrave::ValueKind::INT, std::numeric_limits<base::i64>::min()},
+        {engrave::ValueKind::INT, std::numeric_limits<loia::i64>::min()},
         {engrave::ValueKind::REAL, 1.5},
         {engrave::ValueKind::STRING, "text"},
         {engrave::ValueKind::FRACTION, "-1/4"},
@@ -2286,7 +2286,7 @@ TEST(HostApi, EndToEndToolContract) {
         {engrave::ValueKind::SIZE, json_obj({{"w", 4}, {"h", 5}})},
         {engrave::ValueKind::COLOR, json_obj({{"r", 1}, {"g", 2}, {"b", 3}, {"a", 4}})},
         {engrave::ValueKind::ENUM, "up"},
-        {engrave::ValueKind::INT_LIST, music::json_array({-1, 0, std::numeric_limits<base::i64>::max()})},
+        {engrave::ValueKind::INT_LIST, music::json_array({-1, 0, std::numeric_limits<loia::i64>::max()})},
     };
     for (const auto &[kind, v] : value_cases) {
         auto item = sample_list[0];
@@ -2318,8 +2318,8 @@ TEST(HostApi, EndToEndToolContract) {
         if (!json_as<bool>(json_at(out, "ok"))) {
             require(music::json_value<int>(json_at(out, "error"), "op_index", -1) == 0 &&
                         json_at(json_at(out, "error"), "code") != "EngineFailure",
-                    base::format("operation did not reach the engine: {} => {}", base::StrView(music::dump_json(operation)),
-                                 base::StrView(music::dump_json(out))));
+                    loia::format("operation did not reach the engine: {} => {}", loia::StrView(music::dump_json(operation)),
+                                 loia::StrView(music::dump_json(out))));
         }
     }
     ok(*host, "score_close", json_obj({{"document", all_ops_doc}}));
@@ -2507,14 +2507,14 @@ TEST(HostApi, EndToEndToolContract) {
             "restore_checkpoint did not revert linked copy pitch");
 
     auto export_mscx = [&](const Json &token) {
-        base::Vec<base::u8> out;
+        loia::Vec<loia::u8> out;
         auto res = host->with_document(music::json_sv(token), {}, [&](engrave::Document &d) -> music::api::Result<void> {
             auto saved = d.export_score({.format = engrave::Format::MSCX});
-            if (!saved) return base::Unexpected(music::api::api_error(saved.error()));
-            out = base::move(*saved);
+            if (!saved) return loia::Unexpected(music::api::api_error(saved.error()));
+            out = loia::move(*saved);
             return {};
         });
-        require(bool(res), res ? base::StrView("") : base::StrView(res.error().message));
+        require(bool(res), res ? loia::StrView("") : loia::StrView(res.error().message));
         return out;
     };
     const auto mscx_before = export_mscx(linked_doc);
@@ -2612,7 +2612,7 @@ TEST(HostApi, EndToEndToolContract) {
     const auto created_note = music::json_string(json_at(json_at(prefix_notes, "elements")[0], "id"));
     const auto created_ids = prefix_err["created"].elements();
     require(json_at(json_at(json_at(prefix_notes, "elements")[0], "props")[0], "value") == Json(60) &&
-                base::find(created_ids.begin(), created_ids.end(), idref(created_note)) != created_ids.end(),
+                loia::find(created_ids.begin(), created_ids.end(), idref(created_note)) != created_ids.end(),
             "created note ID or pitch missing from score after prefix rejection");
     ok(*host, "score_edit",
        json_obj({{"document", prefix_doc},
@@ -2724,9 +2724,9 @@ TEST(HostApi, EndToEndToolContract) {
     const auto export_doc = json_at(ok(*host, "score_create", music::make_object()), "document");
     ASSERT_TRUE(json_as<bool>(
         json_at(host->write_phrase(json_obj({{"document", export_doc}, {"lanes", music::json_array({phrase_lane})}})), "ok")));
-    base::Vec<base::String> selectors = base::Vec<base::String>::of(
+    loia::Vec<loia::String> selectors = loia::Vec<loia::String>::of(
         replacement_sf, engrave::fs::join(engrave::fs::parent_path(replacement_sf), ".", engrave::fs::filename(replacement_sf)),
-        selected_path, base::String(engrave::fs::filename(replacement_sf)), base::String(engrave::fs::stem(replacement_sf)));
+        selected_path, loia::String(engrave::fs::filename(replacement_sf)), loia::String(engrave::fs::stem(replacement_sf)));
     if (const auto cwd = engrave::fs::current_path()) {
         if (const auto rel = engrave::fs::relative(replacement_sf, *cwd); rel && !rel->empty()) {
             selectors.push_back(*rel);
@@ -2745,7 +2745,7 @@ TEST(HostApi, EndToEndToolContract) {
                 music::api::ExportTiming timing("test", target);
                 auto result = music::api::live_export(
                     document, *request, {}, [] { return false; }, music::api::ExportTiming::Clock::now(), timing, *retained);
-                if (!result) return base::Unexpected(result.error());
+                if (!result) return loia::Unexpected(result.error());
                 return {};
             });
         ASSERT_TRUE(rendered) << engrave::fs::to_generic(selector).c_str() << ": " << rendered.error().message.c_str();
@@ -2765,8 +2765,8 @@ TEST(HostApi, EndToEndToolContract) {
             auto output = music::api::live_export(
                 document, *cancel_req, {}, [] { return false; }, music::api::ExportTiming::Clock::now(), timing, *retained,
                 [](music::FnRef<bool()>) { return music::api::PublicationAdmission::CANCELLED; });
-            if (output) return base::Unexpected(music::api::HostError{"EngineFailure", "expected Cancelled"});
-            if (output.error().code != "Cancelled") return base::Unexpected(output.error());
+            if (output) return loia::Unexpected(music::api::HostError{"EngineFailure", "expected Cancelled"});
+            if (output.error().code != "Cancelled") return loia::Unexpected(output.error());
             return {};
         });
         ASSERT_TRUE(res) << res.error().code.c_str() << ": " << res.error().message.c_str();
@@ -2782,8 +2782,8 @@ TEST(HostApi, EndToEndToolContract) {
                 auto output = music::api::live_export(
                     document, *deadline_req, {}, [] { return false; }, music::api::ExportTiming::Clock::now(), timing, *retained,
                     [](music::FnRef<bool()>) { return music::api::PublicationAdmission::DEADLINE_EXCEEDED; });
-                if (output) return base::Unexpected(music::api::HostError{"EngineFailure", "expected DeadlineExceeded"});
-                if (output.error().code != "DeadlineExceeded") return base::Unexpected(output.error());
+                if (output) return loia::Unexpected(music::api::HostError{"EngineFailure", "expected DeadlineExceeded"});
+                if (output.error().code != "DeadlineExceeded") return loia::Unexpected(output.error());
                 return {};
             });
         ASSERT_TRUE(dl_res) << dl_res.error().code.c_str() << ": " << dl_res.error().message.c_str();
@@ -2799,7 +2799,7 @@ TEST(HostApi, EndToEndToolContract) {
                 music::api::ExportTiming timing("test", midi_target);
                 auto output =
                     music::api::live_export(document, *midi_req, {}, [] { return false; }, music::api::ExportTiming::Clock::now(), timing);
-                if (!output) return base::Unexpected(output.error());
+                if (!output) return loia::Unexpected(output.error());
                 return {};
             });
         ASSERT_TRUE(midi_res) << midi_res.error().code.c_str() << ": " << midi_res.error().message.c_str();
@@ -2815,8 +2815,8 @@ TEST(HostApi, EndToEndToolContract) {
                 music::api::ExportTiming timing("test", midi_cancel_target);
                 auto output = music::api::live_export(
                     document, *midi_cancel_req, {}, [] { return true; }, music::api::ExportTiming::Clock::now(), timing);
-                if (output) return base::Unexpected(music::api::HostError{"EngineFailure", "expected Cancelled"});
-                if (output.error().code != "Cancelled") return base::Unexpected(output.error());
+                if (output) return loia::Unexpected(music::api::HostError{"EngineFailure", "expected Cancelled"});
+                if (output.error().code != "Cancelled") return loia::Unexpected(output.error());
                 return {};
             });
         ASSERT_TRUE(cancel_res) << cancel_res.error().code.c_str() << ": " << cancel_res.error().message.c_str();
@@ -2833,8 +2833,8 @@ TEST(HostApi, EndToEndToolContract) {
                 music::api::ExportTiming timing("test", midi_limit_target);
                 auto output = music::api::live_export(
                     document, *midi_limit_req, tiny, [] { return false; }, music::api::ExportTiming::Clock::now(), timing);
-                if (output) return base::Unexpected(music::api::HostError{"EngineFailure", "expected ResourceLimit"});
-                if (output.error().code != "ResourceLimit") return base::Unexpected(output.error());
+                if (output) return loia::Unexpected(music::api::HostError{"EngineFailure", "expected ResourceLimit"});
+                if (output.error().code != "ResourceLimit") return loia::Unexpected(output.error());
                 return {};
             });
         ASSERT_TRUE(limit_res) << limit_res.error().code.c_str() << ": " << limit_res.error().message.c_str();

@@ -2,19 +2,19 @@
 
 #include <cassert>
 
-#include <base/algo.h>
-#include <base/array.h>
-#include <base/fmt.h>
-#include <base/json_reflect.h>
-#include <base/span.h>
-#include <base/str_view.h>
-#include <base/string.h>
-#include <base/utility.h>
+#include <loia/algo.h>
+#include <loia/array.h>
+#include <loia/fmt.h>
+#include <loia/json_reflect.h>
+#include <loia/span.h>
+#include <loia/str_view.h>
+#include <loia/string.h>
+#include <loia/utility.h>
 
 namespace music::api::detail {
 namespace {
-using View = base::StrView;
-using Check = Result<void> (*)(JsonRef, const base::String &);
+using View = loia::StrView;
+using Check = Result<void> (*)(JsonRef, const loia::String &);
 
 struct OpField {
     View name;
@@ -24,97 +24,97 @@ struct OpField {
 
 template <class T>
 Result<T> decode_args(const Json &j) {
-    auto parsed = base::from_json_dom<T>(JsonRef(j));
-    if (!parsed) return base::Unexpected(decode_error(parsed.error()));
-    return base::move(*parsed);
+    auto parsed = loia::from_json_dom<T>(JsonRef(j));
+    if (!parsed) return loia::Unexpected(decode_error(parsed.error()));
+    return loia::move(*parsed);
 }
 
 template <class T>
 Result<void> check_as(JsonRef j, View prefix = {}) {
-    auto parsed = base::from_json_dom<T>(j);
-    if (!parsed) return base::Unexpected(decode_error(parsed.error(), prefix));
+    auto parsed = loia::from_json_dom<T>(j);
+    if (!parsed) return loia::Unexpected(decode_error(parsed.error(), prefix));
     return {};
 }
 
-Result<void> fail(const base::String &p, View why, View expected) {
-    auto message = base::format("{}: {}; expected {}", p.empty() ? View("arguments") : p.view(), why, expected);
+Result<void> fail(const loia::String &p, View why, View expected) {
+    auto message = loia::format("{}: {}; expected {}", p.empty() ? View("arguments") : p.view(), why, expected);
     // Unknown field names may contain NUL. Preserve the original diagnostic prefix.
     if (const auto nul = message.find('\0')) message.resize(*nul);
-    return base::Unexpected(invalid_error(base::move(message)));
+    return loia::Unexpected(invalid_error(loia::move(message)));
 }
 
-base::String child(const base::String &p, View key) { return p.empty() ? base::String(key) : p + "." + key; }
+loia::String child(const loia::String &p, View key) { return p.empty() ? loia::String(key) : p + "." + key; }
 
 template <Check Item>
-Result<void> list(JsonRef j, const base::String &p) {
+Result<void> list(JsonRef j, const loia::String &p) {
     if (!j.is_array()) return fail(p, "wrong type", "an array");
     const auto elems = j.elements();
     for (usize i = 0; i < elems.size(); ++i) {
-        if (auto checked = Item(JsonRef(elems[i]), base::format("{}[{}]", p, i)); !checked) return checked;
+        if (auto checked = Item(JsonRef(elems[i]), loia::format("{}[{}]", p, i)); !checked) return checked;
     }
     return {};
 }
 
 template <usize Max>
-Result<void> text(JsonRef j, const base::String &p) {
+Result<void> text(JsonRef j, const loia::String &p) {
     return check_as<WireText<Max>>(j, p.view());
 }
 
 template <i32 Min, i32 Max>
-Result<void> integer(JsonRef j, const base::String &p) {
+Result<void> integer(JsonRef j, const loia::String &p) {
     return check_as<WireInt<Min, Max>>(j, p.view());
 }
 
-Result<void> boolean(JsonRef j, const base::String &p) {
+Result<void> boolean(JsonRef j, const loia::String &p) {
     if (!j.is_bool()) return fail(p, "wrong type", "true or false");
     return {};
 }
 
-Result<void> any(JsonRef, const base::String &) { return {}; }
+Result<void> any(JsonRef, const loia::String &) { return {}; }
 
-Result<void> check_eid(JsonRef j, const base::String &p) { return check_as<engrave::ElementId>(j, p.view()); }
+Result<void> check_eid(JsonRef j, const loia::String &p) { return check_as<engrave::ElementId>(j, p.view()); }
 
-Result<void> check_fraction(JsonRef j, const base::String &p) { return check_as<engrave::Fraction>(j, p.view()); }
+Result<void> check_fraction(JsonRef j, const loia::String &p) { return check_as<engrave::Fraction>(j, p.view()); }
 
-Result<void> check_edit_address(JsonRef j, const base::String &p) {
-    if (j["kind"].try_str() != base::Optional<View>("segment")) return fail(child(p, "kind"), "address not editable", "segment");
+Result<void> check_edit_address(JsonRef j, const loia::String &p) {
+    if (j["kind"].try_str() != loia::Optional<View>("segment")) return fail(child(p, "kind"), "address not editable", "segment");
     return check_as<SegmentAddressWire>(j, p.view());
 }
 
-Result<void> check_pos(JsonRef j, const base::String &p) {
+Result<void> check_pos(JsonRef j, const loia::String &p) {
     if (!j.is_object()) return fail(p, "wrong type", "a compact position or segment address");
     if (!j.contains("kind")) return check_as<RelativePositionWire>(j, p.view());
     return check_edit_address(j, p);
 }
 
-Result<void> check_op_ref(JsonRef j, const base::String &p) { return check_as<OpRefWire>(j, p.view()); }
+Result<void> check_op_ref(JsonRef j, const loia::String &p) { return check_as<OpRefWire>(j, p.view()); }
 
-Result<void> check_edit_ref(JsonRef j, const base::String &p) {
+Result<void> check_edit_ref(JsonRef j, const loia::String &p) {
     if (j.is_string()) return check_eid(j, p);
     if (j.is_object() && j.contains("kind")) return check_edit_address(j, p);
     return check_op_ref(j, p);
 }
 
-Result<void> check_ordinal(JsonRef j, const base::String &p) {
+Result<void> check_ordinal(JsonRef j, const loia::String &p) {
     if (j.is_number()) return integer<1, k_max_i32>(j, p);
     if (j.is_object() && j.contains("kind")) return fail(p, "address not accepted", "a 1-based number, EID or {from_op,item}");
     return check_edit_ref(j, p);
 }
 
-Result<void> check_anchor(JsonRef j, const base::String &p) {
+Result<void> check_anchor(JsonRef j, const loia::String &p) {
     if (j.is_object() && !j.contains("kind") && !j.contains("from_op")) return check_as<RelativePositionWire>(j, p.view());
     return check_edit_ref(j, p);
 }
 
-Result<void> check_grace(JsonRef j, const base::String &p) {
+Result<void> check_grace(JsonRef j, const loia::String &p) {
     const auto s = j.try_str();
     if (!s || !grace_kind(*s)) return fail(p, "invalid choice", "a listed grace kind");
     return {};
 }
 
-Result<void> check_midinote(JsonRef j, const base::String &p) { return check_as<MidiNoteWire>(j, p.view()); }
+Result<void> check_midinote(JsonRef j, const loia::String &p) { return check_as<MidiNoteWire>(j, p.view()); }
 
-Result<void> check_prop(JsonRef j, const base::String &p) { return check_as<NamedPropWire>(j, p.view()); }
+Result<void> check_prop(JsonRef j, const loia::String &p) { return check_as<NamedPropWire>(j, p.view()); }
 
 Check op_field_check(OpFieldKind kind) {
     switch (kind) {
@@ -148,7 +148,7 @@ Check op_field_check(OpFieldKind kind) {
         case OpFieldKind::NAMED_PROPS: return list<check_prop>;
     }
     assert(false);
-    base::unreachable();
+    loia::unreachable();
 }
 } // namespace
 
@@ -175,26 +175,26 @@ Result<args_wire::ScoreWritePhraseArgs> decode_score_write_phrase(const Json &j)
 Result<args_wire::RuntimeConfigureArgs> decode_runtime_configure(const Json &j) { return decode_args<args_wire::RuntimeConfigureArgs>(j); }
 
 Result<void> validate_op(const Json &j, usize index) {
-    const auto path = base::format("ops[{}]", index);
+    const auto path = loia::format("ops[{}]", index);
     if (!j.is_object() || !j.contains("op")) return fail(path + ".op", "missing operation", "an operation name");
     const auto name = j["op"].try_str();
     if (!name) return fail(path + ".op", "unknown operation", "a runtime_info ops entry");
     const OpSpec *spec = find_op_spec(*name);
     if (!spec) return fail(path + ".op", "unknown operation", "a runtime_info ops entry");
     constexpr usize max_fields = max_op_fields() + 1;
-    base::Array<OpField, max_fields> fields{};
+    loia::Array<OpField, max_fields> fields{};
     fields[0] = {"op", text<4096>, true};
     for (usize i = 0; i < spec->fields.size(); ++i) {
         const auto &f = spec->fields[i];
         fields[i + 1] = {f.name, op_field_check(f.kind), f.required};
     }
-    const base::Span<const OpField> field_span(fields.data(), spec->fields.size() + 1);
+    const loia::Span<const OpField> field_span(fields.data(), spec->fields.size() + 1);
     for (const auto &field : field_span) {
         if (field.required && !j.contains(field.name)) return fail(child(path, field.name), "missing field", "a value");
     }
     for (const auto &[key, v] : j.members()) {
         const View key_view = key.view();
-        const auto *it = base::find_if(field_span.begin(), field_span.end(), [&](const OpField &f) { return f.name == key_view; });
+        const auto *it = loia::find_if(field_span.begin(), field_span.end(), [&](const OpField &f) { return f.name == key_view; });
         if (it == field_span.end()) return fail(child(path, key_view), "unknown field", "a supported parameter");
         if (auto checked = it->check(JsonRef(v), child(path, key_view)); !checked) return checked;
     }

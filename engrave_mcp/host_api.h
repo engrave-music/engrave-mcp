@@ -2,9 +2,9 @@
 
 #include <atomic>
 
-#include <base/box.h>
-#include <base/optional.h>
-#include <base/str_view.h>
+#include <loia/box.h>
+#include <loia/optional.h>
+#include <loia/str_view.h>
 
 #include "api_output.h"
 #include "runtime_limits.h"
@@ -24,8 +24,8 @@ private:
     struct Impl;
 
 public:
-    HostApi(PrivateTag, base::Box<Impl>);
-    static Result<base::Box<HostApi>> create(const engrave::EngineOptions &, ExportLimits = {});
+    HostApi(PrivateTag, loia::Box<Impl>);
+    static Result<loia::Box<HostApi>> create(const engrave::EngineOptions &, ExportLimits = {});
     ~HostApi();
     HostApi(const HostApi &) = delete;
     HostApi &operator=(const HostApi &) = delete;
@@ -45,13 +45,13 @@ public:
     Json drop_checkpoint(const Json &);
     Json runtime_info(const Json &);
 
-    Result<void> with_document(base::StrView token, base::Optional<u64> expected_revision, FnRef<Result<void>(engrave::Document &)> fn);
+    Result<void> with_document(loia::StrView token, loia::Optional<u64> expected_revision, FnRef<Result<void>(engrave::Document &)> fn);
 
     // Current private asset paths; valid until the next owner-thread runtime change.
     Result<RuntimeOptions> runtime_options() const;
 
 private:
-    base::Box<Impl> impl_;
+    loia::Box<Impl> impl_;
 };
 
 } // namespace music::api

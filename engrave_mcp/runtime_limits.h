@@ -1,6 +1,6 @@
 #pragma once
 
-#include <base/time.h>
+#include <loia/time.h>
 
 #include "types.h"
 
@@ -11,7 +11,7 @@ inline constexpr usize transport_request_limit = 4 * 1024 * 1024;
 
 struct ExportLimits {
     u64 output_bytes = 1024ull * 1024 * 1024;
-    base::Duration deadline = base::Duration::ms(120000);
+    loia::Duration deadline = loia::Duration::ms(120000);
 };
 
 } // namespace music::api

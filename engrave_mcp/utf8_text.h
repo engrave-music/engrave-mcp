@@ -1,7 +1,7 @@
 #pragma once
 
-#include <base/str_view.h>
-#include <base/string.h>
+#include <loia/str_view.h>
+#include <loia/string.h>
 
 #include "types.h"
 
@@ -9,8 +9,8 @@ namespace music {
 
 // Escapes backslash, [quote] (0 escapes none), ASCII controls and the Unicode line breaks NEL, LS and PS, so the
 // result never breaks a line or closes its quotes in a one-line text rendering.
-inline base::String escape_text(base::StrView text, char quote = 0) {
-    base::String out;
+inline loia::String escape_text(loia::StrView text, char quote = 0) {
+    loia::String out;
     out.reserve(text.size());
     for (usize i = 0; i < text.size(); ++i) {
         const auto c = static_cast<unsigned char>(text[i]);
@@ -42,7 +42,7 @@ inline base::String escape_text(base::StrView text, char quote = 0) {
     return out;
 }
 
-inline bool utf8_exceeds_length(base::StrView text, usize limit) {
+inline bool utf8_exceeds_length(loia::StrView text, usize limit) {
     if (text.size() <= limit) return false;
     usize count = 0;
     for (char ch : text) {
@@ -54,7 +54,7 @@ inline bool utf8_exceeds_length(base::StrView text, usize limit) {
 }
 
 // Largest prefix of [text] that ends on a UTF-8 code-point boundary.
-inline usize utf8_prefix(base::StrView text, usize limit) {
+inline usize utf8_prefix(loia::StrView text, usize limit) {
     if (text.size() <= limit) return text.size();
     usize cut = limit;
     while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80) --cut;
@@ -62,15 +62,15 @@ inline usize utf8_prefix(base::StrView text, usize limit) {
 }
 
 // Abbreviate to [limit] bytes, keeping both ends and a UTF-8-safe boundary.
-inline base::String utf8_abbrev(base::StrView text, usize limit) {
-    if (text.size() <= limit) return base::String(text.data(), text.size());
+inline loia::String utf8_abbrev(loia::StrView text, usize limit) {
+    if (text.size() <= limit) return loia::String(text.data(), text.size());
     constexpr usize ellipsis = 3;
-    if (limit <= ellipsis) return base::String(text.data(), utf8_prefix(text, limit));
+    if (limit <= ellipsis) return loia::String(text.data(), utf8_prefix(text, limit));
     const usize head_budget = (limit - ellipsis) / 2;
     const usize head = utf8_prefix(text, head_budget);
     usize tail_start = text.size() - (limit - ellipsis - head_budget);
     while (tail_start < text.size() && (static_cast<unsigned char>(text[tail_start]) & 0xC0) == 0x80) ++tail_start;
-    base::String result;
+    loia::String result;
     result.reserve(head + ellipsis + (text.size() - tail_start));
     result.append(text.data(), head);
     result.append("...");

@@ -36,7 +36,7 @@ class StaticNoticeTests(unittest.TestCase):
                 "deps/amc/LICENSE",
                 "deps/asio/LICENSE_1_0.txt",
                 "deps/asio/COPYING",
-                "deps/base/LICENSE",
+                "deps/loia/LICENSE",
                 "deps/cairo/COPYING",
                 "deps/cairo/COPYING-LGPL-2.1",
                 "deps/cairo/COPYING-MPL-1.1",

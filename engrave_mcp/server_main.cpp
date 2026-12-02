@@ -6,11 +6,11 @@
 #include <stdexcept>
 #include <system_error>
 
-#include <base/optional.h>
-#include <base/str_view.h>
-#include <base/string.h>
-#include <base/utility.h>
 #include <engrave/fs.h>
+#include <loia/optional.h>
+#include <loia/str_view.h>
+#include <loia/string.h>
+#include <loia/utility.h>
 
 #ifdef _WIN32
 #include <fcntl.h>
@@ -33,8 +33,8 @@ constexpr const char *usage_text = "Usage: engrave-mcp [--soundfont FILE.sf2|FIL
 enum class EarlyExit { NONE, HELP, VERSION };
 
 struct CliOptions {
-    base::StrView soundfont;
-    base::StrView resources;
+    loia::StrView soundfont;
+    loia::StrView resources;
     EarlyExit early_exit = EarlyExit::NONE;
 };
 
@@ -48,22 +48,22 @@ void print_help() {
                 usage_text);
 }
 
-base::Optional<CliOptions> parse_cli(int argc, char **argv) noexcept {
+loia::Optional<CliOptions> parse_cli(int argc, char **argv) noexcept {
     CliOptions cli;
     for (int i = 1; i < argc; ++i) {
-        const base::StrView arg(argv[i]);
+        const loia::StrView arg(argv[i]);
         if (arg == "--soundfont" || arg == "--resources") {
             auto &value = arg == "--soundfont" ? cli.soundfont : cli.resources;
-            if (!value.empty() || i + 1 >= argc) return base::nullopt;
-            const base::StrView next(argv[++i]);
-            if (next.empty() || next.starts_with('-')) return base::nullopt;
+            if (!value.empty() || i + 1 >= argc) return loia::nullopt;
+            const loia::StrView next(argv[++i]);
+            if (next.empty() || next.starts_with('-')) return loia::nullopt;
             value = next;
         } else if (arg == "--help" || arg == "-h") {
             if (cli.early_exit == EarlyExit::NONE) cli.early_exit = EarlyExit::HELP;
         } else if (arg == "--version" || arg == "-V") {
             if (cli.early_exit == EarlyExit::NONE) cli.early_exit = EarlyExit::VERSION;
         } else {
-            return base::nullopt;
+            return loia::nullopt;
         }
     }
     return cli;
@@ -92,14 +92,14 @@ int run_server(int argc, char **argv) {
     }
 #endif
     try {
-        base::String exe_dir;
+        loia::String exe_dir;
         if (cli->resources.empty()) {
             const auto exe_path = current_executable_path();
-            exe_dir = base::String(engrave::fs::parent_path(exe_path));
+            exe_dir = loia::String(engrave::fs::parent_path(exe_path));
         } else if (cli->soundfont.empty()) {
             try {
                 const auto exe_path = current_executable_path();
-                exe_dir = base::String(engrave::fs::parent_path(exe_path));
+                exe_dir = loia::String(engrave::fs::parent_path(exe_path));
             } catch (const std::runtime_error &) {
                 // Explicit resources allow startup without sibling SoundFont discovery.
             }
@@ -110,19 +110,19 @@ int run_server(int argc, char **argv) {
         } else {
             auto abs = engrave::fs::absolute(cli->resources);
             if (!abs) throw std::system_error(abs.error().code, abs.error().message.c_str());
-            options.resources = base::move(*abs);
+            options.resources = loia::move(*abs);
         }
         if (!cli->soundfont.empty()) {
             auto abs = engrave::fs::absolute(cli->soundfont);
             if (!abs) throw std::system_error(abs.error().code, abs.error().message.c_str());
-            options.soundfonts.push_back(base::move(*abs));
+            options.soundfonts.push_back(loia::move(*abs));
         } else if (!exe_dir.empty()) {
             const auto default_soundfont = engrave::fs::join(exe_dir, "soundfonts", "FluidR3Mono_GM.sf3");
             if (engrave::fs::is_regular_file(default_soundfont)) {
                 options.soundfonts.push_back(default_soundfont);
             }
         }
-        AsyncSession session(base::move(options));
+        AsyncSession session(loia::move(options));
         const bool hooks = test_hooks_enabled();
         return serve_stdio_async(
             [hooks] {
@@ -143,12 +143,12 @@ int run_server(int argc, char **argv) {
                 }
                 return tools;
             },
-            [hooks](base::StrView name) {
+            [hooks](loia::StrView name) {
                 if (api::find_tool(name)) return true;
                 return hooks && (name == "test_owner_state" || name == "test_owner_sleep");
             },
-            [&session](base::String name, Json args, std::shared_ptr<RequestExecution> execution) {
-                return session.call(base::move(name), base::move(args), base::move(execution));
+            [&session](loia::String name, Json args, std::shared_ptr<RequestExecution> execution) {
+                return session.call(loia::move(name), loia::move(args), loia::move(execution));
             },
             [&session] { session.shutdown(); });
     } catch (const std::exception &e) {

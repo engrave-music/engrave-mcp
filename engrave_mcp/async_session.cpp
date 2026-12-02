@@ -15,19 +15,19 @@
 #include <asio/post.hpp>
 #include <asio/this_coro.hpp>
 #include <asio/use_awaitable.hpp>
-#include <base/algo.h>
-#include <base/box.h>
-#include <base/charconv.h>
-#include <base/expected.h>
-#include <base/fmt.h>
-#include <base/optional.h>
-#include <base/string.h>
-#include <base/sync.h>
-#include <base/thread.h>
-#include <base/time.h>
-#include <base/utility.h>
-#include <base/vec.h>
 #include <engrave/fs.h>
+#include <loia/algo.h>
+#include <loia/box.h>
+#include <loia/charconv.h>
+#include <loia/expected.h>
+#include <loia/fmt.h>
+#include <loia/optional.h>
+#include <loia/string.h>
+#include <loia/sync.h>
+#include <loia/thread.h>
+#include <loia/time.h>
+#include <loia/utility.h>
+#include <loia/vec.h>
 
 #include "api_output.h"
 #include "export_timing.h"
@@ -111,7 +111,7 @@ bool consume_test_trigger(const char *env_name) {
     const auto *value = std::getenv(env_name);
     if (!value || !*value) return false;
     if (!engrave::fs::exists(value)) return false;
-    base::ignore = engrave::fs::remove(value);
+    loia::ignore = engrave::fs::remove(value);
     return true;
 }
 
@@ -126,20 +126,20 @@ bool consume_test_trigger(const char *env_name) {
 // cancellation, and a deadline expiring while waiting for the gate. On
 // COMMITTED, `publication` owns an active_publications token until the report
 // finishes, with no mutex held across disk publication.
-PublicationAdmission begin_publication(RequestExecution *execution, PublicationScope &publication, base::TimePoint deadline,
+PublicationAdmission begin_publication(RequestExecution *execution, PublicationScope &publication, loia::TimePoint deadline,
                                        FnRef<bool()> cancelled, FnRef<bool()> deadline_expired) {
     if (!execution) {
         if (cancelled()) return PublicationAdmission::CANCELLED;
         if (deadline_expired()) return PublicationAdmission::DEADLINE_EXCEEDED;
         return PublicationAdmission::COMMITTED;
     }
-    auto check_rejected = [&]() -> base::Optional<PublicationAdmission> {
+    auto check_rejected = [&]() -> loia::Optional<PublicationAdmission> {
         if (publication_gate.closing.load(std::memory_order_acquire)) return PublicationAdmission::CANCELLED;
         auto response = execution->response.lock();
         if (response->cancel_before_publication || cancelled()) return PublicationAdmission::CANCELLED;
         if (deadline_expired()) return PublicationAdmission::DEADLINE_EXCEEDED;
         if (execution->state.load(std::memory_order_acquire) != ExecutionState::EXECUTING) return PublicationAdmission::CANCELLED;
-        return base::nullopt;
+        return loia::nullopt;
     };
 
     auto state = publication_gate.state.lock();
@@ -186,7 +186,7 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
     struct AudioRun {
         ExportRequest request;
         std::shared_ptr<std::atomic<bool>> cancel;
-        base::TimePoint submitted;
+        loia::TimePoint submitted;
         std::shared_ptr<ExportTiming> timing;
         std::shared_ptr<RequestExecution> execution;
         std::shared_ptr<RequestExecution> state; // execution, or a private state without one
@@ -194,7 +194,7 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
         UniqueFn<void()> release_lane;
         // Session thread only: prevents double release when complete() falls back after a release_lane() post failure.
         bool lane_released = false;
-        base::Optional<PreparedAudioExport> prepared;
+        loia::Optional<PreparedAudioExport> prepared;
     };
 
     ExportLimits limits;
@@ -204,10 +204,10 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
     // thread posts to it, starts it and joins it, before destroying the Engine.
     asio::io_context audio_io{1};
     asio::executor_work_guard<asio::io_context::executor_type> audio_work{asio::make_work_guard(audio_io)};
-    base::Optional<base::Box<HostApi>> host;
-    base::Thread audio_thread;
-    base::Thread owner_thread;
-    base::ThreadId session_thread = base::this_thread::id();
+    loia::Optional<loia::Box<HostApi>> host;
+    loia::Thread audio_thread;
+    loia::Thread owner_thread;
+    loia::ThreadId session_thread = loia::this_thread::id();
     usize owner_pending = 0;
     bool closing = false;
     // Session thread: set from an audio export's dispatch to the owner until
@@ -220,10 +220,10 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
     explicit Impl(engrave::EngineOptions options) {
         if (test_hooks_enabled()) {
             if (const auto *bytes = std::getenv("ENGRAVE_MCP_TEST_OUTPUT_BYTES")) {
-                if (const auto parsed = base::from_chars<u64>(bytes)) limits.output_bytes = *parsed;
+                if (const auto parsed = loia::from_chars<u64>(bytes)) limits.output_bytes = *parsed;
             }
             if (const auto *deadline_ms = std::getenv("ENGRAVE_MCP_TEST_DEADLINE_MS")) {
-                if (const auto parsed = base::from_chars<i64>(deadline_ms)) limits.deadline = base::Duration::ms(*parsed);
+                if (const auto parsed = loia::from_chars<i64>(deadline_ms)) limits.deadline = loia::Duration::ms(*parsed);
             }
         }
         validate_registry();
@@ -235,8 +235,8 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
         };
 
         struct InitSync {
-            base::Mutex<InitState> state;
-            base::CondVar cv;
+            loia::Mutex<InitState> state;
+            loia::CondVar cv;
         };
 
         auto init = std::make_shared<InitSync>();
@@ -248,12 +248,12 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
             }
             init->cv.notify_one();
         };
-        owner_thread = base::Thread([this, options = base::move(options), signal_init = base::move(signal_init)]() mutable {
+        owner_thread = loia::Thread([this, options = loia::move(options), signal_init = loia::move(signal_init)]() mutable {
             try {
                 auto created = HostApi::create(options, limits);
-                if (!created) throw std::runtime_error(base::format("{}: {}", created.error().code, created.error().message).c_str());
-                host = base::move(*created);
-                audio_thread = base::Thread([this] { audio_io.run(); });
+                if (!created) throw std::runtime_error(loia::format("{}: {}", created.error().code, created.error().message).c_str());
+                host = loia::move(*created);
+                audio_thread = loia::Thread([this] { audio_io.run(); });
                 signal_init(nullptr);
             } catch (...) {
                 audio_work.reset();
@@ -288,7 +288,7 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
         closing = true;
         stopping.store(true, std::memory_order_release);
         publication_gate.notify_state_change();
-        auto queued = base::move(audio_queue);
+        auto queued = loia::move(audio_queue);
         audio_queue.clear();
         for (const auto &run : queued) abort_queued(*run);
         owner_work.reset();
@@ -313,7 +313,7 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
     // Session thread: hands the next queued audio export to the owner.
     void start_audio() noexcept {
         while (!audio_busy && !audio_queue.empty()) {
-            auto run = base::move(audio_queue.front());
+            auto run = loia::move(audio_queue.front());
             audio_queue.pop_front();
             if (closing || publication_gate.closing.load(std::memory_order_acquire)) {
                 abort_queued(*run);
@@ -363,7 +363,7 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
             // Fall back to releasing the lane inside complete() on the session thread.
         }
         try {
-            run.complete(error, base::move(payload), !release_posted);
+            run.complete(error, loia::move(payload), !release_posted);
         } catch (...) {
             fatal_audio_post_failure(run.execution.get(), "audio lane completion post failed");
         }
@@ -426,8 +426,8 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
                     run->request.document, run->request.expected_revision, [&](engrave::Document &document) -> Result<void> {
                         auto prepared =
                             prepare_audio_export(document, run->request, limits, cancelled, run->submitted, *run->timing, *runtime);
-                        if (!prepared) return base::Unexpected(base::move(prepared.error()));
-                        run->prepared.emplace(base::move(*prepared));
+                        if (!prepared) return loia::Unexpected(loia::move(prepared.error()));
+                        run->prepared.emplace(loia::move(*prepared));
                         return {};
                     });
                 if (!result) {
@@ -449,7 +449,7 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
                 error = std::current_exception();
             }
         }
-        finish_audio_task(*run, error, base::move(payload));
+        finish_audio_task(*run, error, loia::move(payload));
     }
 
     // Audio lane: renders into staging, then publishes and reports.
@@ -457,29 +457,29 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
         std::exception_ptr error;
         Json payload{};
         const char *fatal_report_failure = nullptr;
-        base::Vec<base::String> visible_paths;
+        loia::Vec<loia::String> visible_paths;
         PublicationScope publication;
         auto *execution = run->execution.get();
         const auto deadline = run->submitted + limits.deadline;
         try {
-            auto prepared = base::move(*run->prepared);
+            auto prepared = loia::move(*run->prepared);
             run->prepared.reset();
             auto cancelled = [&] { return audio_cancelled(*run); };
             auto output = finish_audio_export(
-                base::move(prepared), cancelled, *run->timing,
+                loia::move(prepared), cancelled, *run->timing,
                 [&](FnRef<bool()> deadline_expired) {
                     return begin_publication(execution, publication, deadline, cancelled, deadline_expired);
                 },
                 &visible_paths);
             if (!output) {
                 if (output.error().code == "Cancelled") throw asio::system_error(asio::error::operation_aborted);
-                if (output.error().published_artifacts.empty()) output.error().published_artifacts = base::move(visible_paths);
+                if (output.error().published_artifacts.empty()) output.error().published_artifacts = loia::move(visible_paths);
                 payload = error_envelope(output.error());
             } else {
-                payload = base::move(*output);
+                payload = loia::move(*output);
             }
             if (publication.active() && execution && execution->report) {
-                fatal_report_failure = execution->report(base::move(payload));
+                fatal_report_failure = execution->report(loia::move(payload));
                 if (!fatal_report_failure) {
                     execution->mark_report_sent();
                     payload = Json{};
@@ -503,12 +503,12 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
             if (execution && execution->abort_transport) execution->abort_transport(fatal_report_failure);
             std::_Exit(74);
         }
-        finish_audio_task(*run, error, base::move(payload));
+        finish_audio_task(*run, error, loia::move(payload));
     }
 
     // Admission matches dispatch(). While the lane is busy the export waits in
     // audio_queue, so cancelling it never touches the owner or the lane.
-    asio::awaitable<Json> audio_export(ExportRequest request, std::shared_ptr<std::atomic<bool>> request_cancel, base::TimePoint submitted,
+    asio::awaitable<Json> audio_export(ExportRequest request, std::shared_ptr<std::atomic<bool>> request_cancel, loia::TimePoint submitted,
                                        std::shared_ptr<ExportTiming> timing, std::shared_ptr<RequestExecution> execution) {
         if (closing) throw asio::system_error(asio::error::operation_aborted);
         if (publication_gate.closing.load(std::memory_order_acquire)) {
@@ -520,12 +520,12 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
         }
         if (owner_pending >= 64) co_return error_envelope(HostError{"ResourceLimit", "Engine queue full (limit 64)"});
         auto run = std::make_shared<AudioRun>();
-        run->request = base::move(request);
-        run->cancel = base::move(request_cancel);
+        run->request = loia::move(request);
+        run->cancel = loia::move(request_cancel);
         run->submitted = submitted;
-        run->timing = base::move(timing);
+        run->timing = loia::move(timing);
         run->execution = execution;
-        run->state = execution ? base::move(execution) : std::make_shared<RequestExecution>();
+        run->state = execution ? loia::move(execution) : std::make_shared<RequestExecution>();
         auto self = shared_from_this();
         auto token = asio::use_awaitable;
         co_return co_await asio::async_initiate<decltype(token), void(std::exception_ptr, Json)>(
@@ -533,7 +533,7 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
                 auto executor = asio::get_associated_executor(handler);
                 auto guard = std::make_shared<decltype(asio::make_work_guard(executor))>(asio::make_work_guard(executor));
                 auto slot = asio::get_associated_cancellation_slot(handler);
-                auto completion_handler = std::make_shared<decltype(handler)>(base::move(handler));
+                auto completion_handler = std::make_shared<decltype(handler)>(loia::move(handler));
                 // Weak: the owner or lane thread may drop the last AudioRun, and
                 // ~Impl must never run there (it joins those threads).
                 const std::weak_ptr<Impl> weak = self;
@@ -542,7 +542,7 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
                                                                                             bool release_fallback) mutable {
                     if (consume_test_trigger("ENGRAVE_MCP_TEST_FAIL_AUDIO_COMPLETE_POST")) throw std::bad_alloc();
                     asio::post(executor, [weak, weak_run, guard, slot, completion_handler, error, release_fallback,
-                                          result = base::move(result)]() mutable {
+                                          result = loia::move(result)]() mutable {
                         if (const auto session = weak.lock()) {
                             if (release_fallback) {
                                 if (const auto locked_run = weak_run.lock(); !locked_run || !locked_run->lane_released) {
@@ -555,7 +555,7 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
                         } else if (slot.is_connected()) {
                             slot.clear();
                         }
-                        (*completion_handler)(error, base::move(result));
+                        (*completion_handler)(error, loia::move(result));
                     });
                 };
                 // Posted before the completion, so the lane is free when it resumes.
@@ -620,11 +620,11 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
     // rethrow run outside catch$) so Win64 ASan unwinds cleanly alongside
     // -mllvm -asan-stack-dynamic-alloca=0.
     [[gnu::noinline]] Json run_live_export(const ExportRequest &request, const std::shared_ptr<std::atomic<bool>> &request_cancel,
-                                           const std::shared_ptr<ExportTiming> &timing, base::TimePoint submitted,
+                                           const std::shared_ptr<ExportTiming> &timing, loia::TimePoint submitted,
                                            const std::shared_ptr<RequestExecution> &execution) {
         timing->add("owner_dispatch", submitted);
         Json payload;
-        base::Vec<base::String> visible_paths;
+        loia::Vec<loia::String> visible_paths;
         PublicationScope publication;
         const auto deadline = submitted + limits.deadline;
         auto runtime = (*host)->runtime_options();
@@ -648,20 +648,20 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
                     if (test_hooks_enabled() && !visible_paths.empty() && std::getenv("ENGRAVE_MCP_TEST_THROW_DOCUMENT_CALLBACK")) {
                         throw 42; // exercise the non-standard exception boundary too
                     }
-                    if (!output) return base::Unexpected(base::move(output.error()));
-                    payload = base::move(*output);
+                    if (!output) return loia::Unexpected(loia::move(output.error()));
+                    payload = loia::move(*output);
                     return {};
                 });
             if (!result) {
                 if (result.error().code == "Cancelled") {
                     cancelled_result = true;
                 } else {
-                    if (result.error().published_artifacts.empty()) result.error().published_artifacts = base::move(visible_paths);
+                    if (result.error().published_artifacts.empty()) result.error().published_artifacts = loia::move(visible_paths);
                     payload = error_envelope(result.error());
                 }
             }
             if (!cancelled_result && publication.active() && execution && execution->report) {
-                if (const char *failure = execution->report(base::move(payload))) {
+                if (const char *failure = execution->report(loia::move(payload))) {
                     fatal_failure = failure;
                 } else {
                     execution->mark_report_sent();
@@ -696,7 +696,7 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
         auto self = shared_from_this();
         auto token = asio::use_awaitable;
         co_return co_await asio::async_initiate<decltype(token), void(std::exception_ptr, Json)>(
-            [self, function = base::move(function), running_cancel, preserve_completed, execution](auto handler) mutable {
+            [self, function = loia::move(function), running_cancel, preserve_completed, execution](auto handler) mutable {
                 auto executor = asio::get_associated_executor(handler);
                 auto work = asio::make_work_guard(executor);
                 auto slot = asio::get_associated_cancellation_slot(handler);
@@ -704,19 +704,19 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
                 // The session thread releases queued closures immediately; a stale
                 // owner-queue entry can only observe Cancelled and return.
                 auto state = execution ? execution : std::make_shared<RequestExecution>();
-                auto task = std::make_shared<base::Optional<Function>>(base::move(function));
-                auto completion_handler = std::make_shared<decltype(handler)>(base::move(handler));
-                auto guard = std::make_shared<decltype(work)>(base::move(work));
+                auto task = std::make_shared<loia::Optional<Function>>(loia::move(function));
+                auto completion_handler = std::make_shared<decltype(handler)>(loia::move(handler));
+                auto guard = std::make_shared<decltype(work)>(loia::move(work));
                 auto complete = [self, executor, guard, slot, completion_handler, running_cancel,
                                  preserve_completed](std::exception_ptr error, Json result) mutable {
                     asio::post(executor, [self, guard, slot, completion_handler, error, running_cancel, preserve_completed,
-                                          result = base::move(result)]() mutable {
+                                          result = loia::move(result)]() mutable {
                         if (!preserve_completed && !error && running_cancel && running_cancel->load(std::memory_order_acquire)) {
                             error = aborted();
                         }
                         if (slot.is_connected()) slot.clear();
                         --self->owner_pending;
-                        (*completion_handler)(error, base::move(result));
+                        (*completion_handler)(error, loia::move(result));
                     });
                 };
                 if (slot.is_connected()) {
@@ -796,7 +796,7 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
                         if (state->abort_transport) state->abort_transport(fatal_report_failure);
                         std::_Exit(74);
                     }
-                    complete(error, base::move(result));
+                    complete(error, loia::move(result));
                 });
                 post_guard.committed = true;
                 if (test_hooks_enabled()) {
@@ -808,7 +808,7 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
     }
 };
 
-AsyncSession::AsyncSession(engrave::EngineOptions options) : impl_(std::make_shared<Impl>(base::move(options))) {}
+AsyncSession::AsyncSession(engrave::EngineOptions options) : impl_(std::make_shared<Impl>(loia::move(options))) {}
 
 AsyncSession::~AsyncSession() { shutdown(); }
 
@@ -816,20 +816,20 @@ void AsyncSession::shutdown() noexcept {
     if (impl_) impl_->shutdown();
 }
 
-asio::awaitable<Json> AsyncSession::call(base::String name, Json arguments, std::shared_ptr<RequestExecution> execution) {
+asio::awaitable<Json> AsyncSession::call(loia::String name, Json arguments, std::shared_ptr<RequestExecution> execution) {
     auto self = impl_;
-    if (base::this_thread::id() != self->session_thread) throw std::logic_error("AsyncSession called from non-session thread");
+    if (loia::this_thread::id() != self->session_thread) throw std::logic_error("AsyncSession called from non-session thread");
     if (self->closing) throw asio::system_error(asio::error::operation_aborted);
     if (test_hooks_enabled()) {
         if (name == "test_owner_state") co_return json_obj({{"ok", true}, {"busy", self->test_owner_busy.load()}});
         if (name == "test_owner_sleep") {
-            base::String barrier;
+            loia::String barrier;
             if (const auto *b = arguments["barrier"].try_string()) barrier = *b;
             i64 ms = 2000;
             if (const auto v = arguments["ms"].try_f64()) {
-                ms = static_cast<i64>(base::clamp(*v, 1.0, 60000.0));
+                ms = static_cast<i64>(loia::clamp(*v, 1.0, 60000.0));
             }
-            co_return co_await self->dispatch([self, ms, barrier = base::move(barrier)] {
+            co_return co_await self->dispatch([self, ms, barrier = loia::move(barrier)] {
                 struct ClearBusy {
                     std::atomic<bool> &busy;
                     ~ClearBusy() { busy.store(false); }
@@ -837,19 +837,19 @@ asio::awaitable<Json> AsyncSession::call(base::String name, Json arguments, std:
                 self->test_owner_busy.store(true);
                 const ClearBusy clear_busy{self->test_owner_busy};
                 if (!barrier.empty()) {
-                    const auto deadline = base::SteadyClock::now() + base::Duration::s(30);
+                    const auto deadline = loia::SteadyClock::now() + loia::Duration::s(30);
                     while (!engrave::fs::exists(barrier)) {
                         if (self->stopping.load(std::memory_order_acquire)) {
                             throw asio::system_error(asio::error::operation_aborted);
                         }
-                        if (base::SteadyClock::now() >= deadline) {
+                        if (loia::SteadyClock::now() >= deadline) {
                             throw std::runtime_error("test owner barrier timed out");
                         }
-                        base::this_thread::sleep_for(base::Duration::ms(1));
+                        loia::this_thread::sleep_for(loia::Duration::ms(1));
                     }
                     return json_obj({{"ok", true}, {"barrier", barrier}});
                 }
-                base::this_thread::sleep_for(base::Duration::ms(ms));
+                loia::this_thread::sleep_for(loia::Duration::ms(ms));
                 return json_obj({{"ok", true}, {"slept_ms", ms}});
             });
         }
@@ -857,7 +857,7 @@ asio::awaitable<Json> AsyncSession::call(base::String name, Json arguments, std:
     const auto *spec = find_tool(name);
     if (!spec) co_return error_envelope(HostError{"InvalidArgument", "Unknown tool"});
     const auto handler = handlers[static_cast<usize>(spec->handler)];
-    const auto submitted = base::SteadyClock::now();
+    const auto submitted = loia::SteadyClock::now();
     auto request_cancel = (spec->handler == HandlerId::EXPORT || spec->handler == HandlerId::EDIT ||
                            spec->handler == HandlerId::WRITE_PHRASE || spec->handler == HandlerId::CHECKPOINT) ?
                               std::make_shared<std::atomic<bool>>(false) :
@@ -868,7 +868,7 @@ asio::awaitable<Json> AsyncSession::call(base::String name, Json arguments, std:
         auto timing = std::make_shared<ExportTiming>("live", request->destination.path);
         Json payload;
         if (request->kind == ExportKind::AUDIO) {
-            payload = co_await self->audio_export(base::move(*request), request_cancel, submitted, timing, execution);
+            payload = co_await self->audio_export(loia::move(*request), request_cancel, submitted, timing, execution);
         } else {
             payload = co_await self->dispatch(
                 [self, request = *request, request_cancel, timing, submitted, execution] {
@@ -883,7 +883,7 @@ asio::awaitable<Json> AsyncSession::call(base::String name, Json arguments, std:
         co_return payload;
     }
     co_return co_await self->dispatch(
-        [self, handler, request_cancel, arguments = base::move(arguments)] {
+        [self, handler, request_cancel, arguments = loia::move(arguments)] {
             HandlerContext context;
             context.host = (*self->host).get();
             context.cancelled = request_cancel.get();

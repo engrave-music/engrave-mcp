@@ -1,12 +1,12 @@
 #pragma once
 
-#include <base/array.h>
-#include <base/json_reflect.h>
-#include <base/optional.h>
-#include <base/str_view.h>
-#include <base/string.h>
-#include <base/utility.h>
-#include <base/vec.h>
+#include <loia/array.h>
+#include <loia/json_reflect.h>
+#include <loia/optional.h>
+#include <loia/str_view.h>
+#include <loia/string.h>
+#include <loia/utility.h>
+#include <loia/vec.h>
 
 #include "api_json_internal.h"
 
@@ -16,94 +16,94 @@ enum class QueryMode : u8 { ELEMENTS, PROPERTIES, PAGE_COUNT, AUDIO_TRACKS };
 enum class RuntimeScope : u8 { OVERVIEW, TEMPLATES, INSTRUMENTS, TYPES, TYPE, STYLES, OPS };
 
 struct ScoreOpenArgs {
-    base::Optional<base::String> path{};
-    base::Optional<base::String> data{};
-    base::Optional<engrave::Format> format{};
-    base::Optional<base::String> filename_hint{};
+    loia::Optional<loia::String> path{};
+    loia::Optional<loia::String> data{};
+    loia::Optional<engrave::Format> format{};
+    loia::Optional<loia::String> filename_hint{};
     bool strict_ids = false;
 };
 
 struct ScoreCreateArgs {
-    static constexpr base::StrView default_template_id = "Treble_Clef";
+    static constexpr loia::StrView default_template_id = "Treble_Clef";
 
-    base::Optional<base::String> template_id{};
-    base::Optional<base::String> template_path{};
-    base::String title{};
-    base::String subtitle{};
-    base::String composer{};
-    base::String lyricist{};
+    loia::Optional<loia::String> template_id{};
+    loia::Optional<loia::String> template_path{};
+    loia::String title{};
+    loia::String subtitle{};
+    loia::String composer{};
+    loia::String lyricist{};
 };
 
 struct ScoreCloseArgs {
-    base::String document{};
+    loia::String document{};
 };
 
 struct ScoreOutlineArgs {
-    base::String document{};
-    base::Optional<WireRevision> expected_revision{};
-    base::Optional<engrave::ElementId> excerpt{};
+    loia::String document{};
+    loia::Optional<WireRevision> expected_revision{};
+    loia::Optional<engrave::ElementId> excerpt{};
 };
 
 struct ScoreQueryArgs {
-    base::String document{};
-    base::Optional<WireRevision> expected_revision{};
+    loia::String document{};
+    loia::Optional<WireRevision> expected_revision{};
     QueryMode mode{};
-    base::Optional<QueryFilterWire> query{};
-    base::Optional<QueryTargetWire> target{};
-    base::Optional<base::Vec<WireText<4096>>> props{};
-    base::Optional<engrave::ElementId> excerpt{};
+    loia::Optional<QueryFilterWire> query{};
+    loia::Optional<QueryTargetWire> target{};
+    loia::Optional<loia::Vec<WireText<4096>>> props{};
+    loia::Optional<engrave::ElementId> excerpt{};
 };
 
 struct ScoreReadMusicArgs {
     static constexpr i32 default_count = 4;
 
-    base::String document{};
-    base::Optional<WireRevision> expected_revision{};
-    base::Optional<engrave::ElementId> excerpt{};
+    loia::String document{};
+    loia::Optional<WireRevision> expected_revision{};
+    loia::Optional<engrave::ElementId> excerpt{};
     i32 measure = 1;
-    base::Optional<i32> count{};
-    base::Vec<WireInt<1, k_max_i32>> staves{};
-    base::Vec<WireInt<1, 4>> voices{};
+    loia::Optional<i32> count{};
+    loia::Vec<WireInt<1, k_max_i32>> staves{};
+    loia::Vec<WireInt<1, 4>> voices{};
     bool include_ids = false;
 };
 
 struct ScoreEditArgs {
-    base::String document{};
-    base::Optional<WireRevision> expected_revision{};
-    base::Optional<engrave::ElementId> excerpt{};
+    loia::String document{};
+    loia::Optional<WireRevision> expected_revision{};
+    loia::Optional<engrave::ElementId> excerpt{};
     bool atomic = true;
     bool detail = false;
-    base::Vec<Json> ops{};
+    loia::Vec<Json> ops{};
 };
 
 struct RuntimeInfoArgs {
     RuntimeScope scope = RuntimeScope::OVERVIEW;
-    base::Optional<base::String> query{};
-    base::Optional<base::String> type{};
-    base::Optional<base::String> op{};
+    loia::Optional<loia::String> query{};
+    loia::Optional<loia::String> type{};
+    loia::Optional<loia::String> op{};
 };
 
 struct CheckpointArgs {
-    base::String document{};
-    base::Optional<WireRevision> expected_revision{};
-    base::String name{};
+    loia::String document{};
+    loia::Optional<WireRevision> expected_revision{};
+    loia::String name{};
 };
 
 struct ScoreWritePhraseArgs {
-    base::String document{};
-    base::Optional<WireRevision> expected_revision{};
-    base::Optional<engrave::ElementId> excerpt{};
-    base::Vec<Json> lanes{};
+    loia::String document{};
+    loia::Optional<WireRevision> expected_revision{};
+    loia::Optional<engrave::ElementId> excerpt{};
+    loia::Vec<Json> lanes{};
 };
 
 struct RuntimeConfigureArgs {
-    base::Optional<WireFilename> add_font{};
-    base::Optional<base::Vec<WireFilename>> soundfonts{};
+    loia::Optional<WireFilename> add_font{};
+    loia::Optional<loia::Vec<WireFilename>> soundfonts{};
 };
 
 } // namespace music::api::detail::args_wire
 
-namespace base {
+namespace loia {
 
 template <>
 struct JsonEnum<music::api::detail::args_wire::QueryMode> {
@@ -306,7 +306,7 @@ struct JsonMeta<music::api::detail::args_wire::RuntimeConfigureArgs> {
     }
 };
 
-} // namespace base
+} // namespace loia
 
 namespace music::api::detail {
 

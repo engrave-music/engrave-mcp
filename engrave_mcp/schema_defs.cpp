@@ -3,10 +3,10 @@
 #include <initializer_list>
 #include <stdexcept>
 
-#include <base/span.h>
-#include <base/str_view.h>
-#include <base/string.h>
-#include <base/utility.h>
+#include <loia/span.h>
+#include <loia/str_view.h>
+#include <loia/string.h>
+#include <loia/utility.h>
 
 #include "containers.h"
 #include "op_defs.h"
@@ -18,7 +18,7 @@ namespace {
 using SchemaBuilder = Json (*)();
 
 struct FieldSpec {
-    base::StrView key;
+    loia::StrView key;
     SchemaBuilder build;
 };
 
@@ -30,72 +30,72 @@ struct ToolDef {
     bool destructive;
 };
 
-[[gnu::noinline]] Json str_list(std::initializer_list<base::StrView> values) {
-    base::JsonArray items;
+[[gnu::noinline]] Json str_list(std::initializer_list<loia::StrView> values) {
+    loia::JsonArray items;
     items.reserve(values.size());
-    for (const base::StrView v : values) items.emplace_back(v);
-    return Json(base::move(items));
+    for (const loia::StrView v : values) items.emplace_back(v);
+    return Json(loia::move(items));
 }
 
 [[gnu::noinline]] Json int_list(std::initializer_list<int> values) {
-    base::JsonArray items;
+    loia::JsonArray items;
     items.reserve(values.size());
     for (const int v : values) items.emplace_back(v);
-    return Json(base::move(items));
+    return Json(loia::move(items));
 }
 
 [[gnu::noinline]] Json schema_array(Json item) {
-    base::JsonObject out = base::JsonObject::sorted();
+    loia::JsonObject out = loia::JsonObject::sorted();
     out.set("type", "array");
-    out.set("items", base::move(item));
-    return Json(base::move(out));
+    out.set("items", loia::move(item));
+    return Json(loia::move(out));
 }
 
-[[gnu::noinline]] Json choices(std::initializer_list<base::StrView> values) {
-    base::JsonObject out = base::JsonObject::sorted();
+[[gnu::noinline]] Json choices(std::initializer_list<loia::StrView> values) {
+    loia::JsonObject out = loia::JsonObject::sorted();
     out.set("type", "string");
     out.set("enum", str_list(values));
-    return Json(base::move(out));
+    return Json(loia::move(out));
 }
 
 [[gnu::noinline]] Json alternatives(std::initializer_list<SchemaBuilder> builders, const char *description) {
-    base::JsonArray items;
+    loia::JsonArray items;
     items.reserve(builders.size());
     for (const SchemaBuilder build : builders) items.push_back(build());
 
-    base::JsonObject out = base::JsonObject::sorted();
-    out.set("anyOf", Json(base::move(items)));
+    loia::JsonObject out = loia::JsonObject::sorted();
+    out.set("anyOf", Json(loia::move(items)));
     out.set("description", description);
-    return Json(base::move(out));
+    return Json(loia::move(out));
 }
 
 [[gnu::noinline]] Json integer(int low, int high) {
-    base::JsonObject out = base::JsonObject::sorted();
+    loia::JsonObject out = loia::JsonObject::sorted();
     out.set("type", "integer");
     out.set("minimum", low);
     out.set("maximum", high);
-    return Json(base::move(out));
+    return Json(loia::move(out));
 }
 
 [[gnu::noinline]] Json number_range(int low, int high) {
-    base::JsonObject out = base::JsonObject::sorted();
+    loia::JsonObject out = loia::JsonObject::sorted();
     out.set("type", "number");
     out.set("minimum", low);
     out.set("maximum", high);
-    return Json(base::move(out));
+    return Json(loia::move(out));
 }
 
-[[gnu::noinline]] Json object_from(base::Span<const FieldSpec> fields, std::initializer_list<base::StrView> required) {
-    base::JsonObject props = base::JsonObject::sorted();
+[[gnu::noinline]] Json object_from(loia::Span<const FieldSpec> fields, std::initializer_list<loia::StrView> required) {
+    loia::JsonObject props = loia::JsonObject::sorted();
     props.reserve(fields.size());
     for (const FieldSpec &field : fields) props.set(field.key, field.build());
 
-    base::JsonObject out = base::JsonObject::sorted();
+    loia::JsonObject out = loia::JsonObject::sorted();
     out.set("type", "object");
-    out.set("properties", Json(base::move(props)));
+    out.set("properties", Json(loia::move(props)));
     out.set("required", str_list(required));
     out.set("additionalProperties", false);
-    return Json(base::move(out));
+    return Json(loia::move(out));
 }
 
 [[gnu::noinline]] Json described(Json schema, const char *description) {
@@ -104,16 +104,16 @@ struct ToolDef {
 }
 
 [[gnu::noinline]] Json str_max(int max_length) {
-    base::JsonObject out = base::JsonObject::sorted();
+    loia::JsonObject out = loia::JsonObject::sorted();
     out.set("type", "string");
     out.set("maxLength", max_length);
-    return Json(base::move(out));
+    return Json(loia::move(out));
 }
 
 [[gnu::noinline]] Json primitive_type(const char *type_name) {
-    base::JsonObject out = base::JsonObject::sorted();
+    loia::JsonObject out = loia::JsonObject::sorted();
     out.set("type", type_name);
-    return Json(base::move(out));
+    return Json(loia::move(out));
 }
 
 Json text_schema() { return str_max(4096); }
@@ -135,11 +135,11 @@ Json offset_fraction_schema() { return described(fraction_schema(), "Exact whole
 Json time_sig_schema() { return described(fraction_schema(), "Written time signature, e.g. 6/8; keeps its numerator and denominator."); }
 
 Json revision_schema() {
-    base::JsonObject out = base::JsonObject::sorted();
+    loia::JsonObject out = loia::JsonObject::sorted();
     out.set("type", "string");
     out.set("pattern", "^(0|[1-9][0-9]*)$");
     out.set("maxLength", 20);
-    return Json(base::move(out));
+    return Json(loia::move(out));
 }
 
 Json boolean_schema() { return primitive_type("boolean"); }
@@ -270,10 +270,10 @@ Json pos_schema() { return alternatives({compact_pos_schema, segment_addr_schema
 Json soundfont_schema() { return alternatives({idx_schema, text_schema, null_type_schema}, "SoundFont index, path, name, or null."); }
 
 Json bit_depth_schema() {
-    base::JsonObject out = base::JsonObject::sorted();
+    loia::JsonObject out = loia::JsonObject::sorted();
     out.set("type", "integer");
     out.set("enum", int_list({0, 16, 24, 32}));
-    return Json(base::move(out));
+    return Json(loia::move(out));
 }
 
 Json track_array_schema() {
@@ -329,7 +329,7 @@ Json query_schema() {
 
 Json lane_content_schema() {
     Json content = long_text_schema();
-    json_set(content, "description", base::String(phrase_grammar) + " " + phrase_grace_defaults);
+    json_set(content, "description", loia::String(phrase_grammar) + " " + phrase_grace_defaults);
     return content;
 }
 
@@ -344,14 +344,14 @@ Json lanes_schema() {
 }
 
 Json op_name_schema() {
-    base::JsonArray items;
+    loia::JsonArray items;
     items.reserve(op_specs().size());
     for (const OpSpec &spec : op_specs()) items.emplace_back(spec.name);
 
-    base::JsonObject out = base::JsonObject::sorted();
+    loia::JsonObject out = loia::JsonObject::sorted();
     out.set("type", "string");
-    out.set("enum", Json(base::move(items)));
-    return Json(base::move(out));
+    out.set("enum", Json(loia::move(items)));
+    return Json(loia::move(out));
 }
 
 Json pitches_array_schema() {
@@ -427,10 +427,10 @@ constexpr SchemaBuilder schema_for_kind(OpFieldKind kind) {
         case OpFieldKind::STYLE_VALUE: return value_schema;
         case OpFieldKind::NAMED_PROPS: return named_props_array_schema;
     }
-    base::unreachable();
+    loia::unreachable();
 }
 
-constexpr SchemaBuilder polymorphic_op_field_schema(base::StrView name) {
+constexpr SchemaBuilder polymorphic_op_field_schema(loia::StrView name) {
     static constexpr FieldSpec overrides[] = {
         {"before", op_before_schema},   {"count", op_count_schema}, {"kind", op_kind_schema}, {"first", op_first_last_schema},
         {"last", op_first_last_schema}, {"start", op_start_schema}, {"end", op_end_schema},
@@ -460,11 +460,11 @@ consteval bool verify_op_field_schemas() {
 static_assert(verify_op_field_schemas());
 
 Json ops_schema() {
-    HashMap<base::StrView, SchemaBuilder> builders;
+    HashMap<loia::StrView, SchemaBuilder> builders;
     builders.emplace("op", op_name_schema);
     for (const OpSpec &spec : op_specs()) {
         for (const OpFieldSpec &field : spec.fields) {
-            const base::StrView key = field.name;
+            const loia::StrView key = field.name;
             if (SchemaBuilder poly = polymorphic_op_field_schema(field.name)) {
                 builders.try_emplace(key, poly);
                 continue;
@@ -474,17 +474,17 @@ Json ops_schema() {
             if (!inserted && it->second != build) throw std::logic_error("conflicting op field schema");
         }
     }
-    base::JsonObject props = base::JsonObject::sorted();
+    loia::JsonObject props = loia::JsonObject::sorted();
     props.reserve(builders.size());
     for (const auto &[key, build] : builders) props.set(key, build());
 
-    base::JsonObject item = base::JsonObject::sorted();
+    loia::JsonObject item = loia::JsonObject::sorted();
     item.set("type", "object");
-    item.set("properties", Json(base::move(props)));
+    item.set("properties", Json(loia::move(props)));
     item.set("required", str_list({"op"}));
     item.set("additionalProperties", false);
 
-    Json ops = schema_array(Json(base::move(item)));
+    Json ops = schema_array(Json(loia::move(item)));
     json_set(ops, "maxItems", 1024);
     return ops;
 }
@@ -594,18 +594,18 @@ Json runtime_configure_schema() {
 }
 
 [[gnu::noinline]] Json build_tool(const ToolDef &def) {
-    base::JsonObject annotations = base::JsonObject::sorted();
+    loia::JsonObject annotations = loia::JsonObject::sorted();
     annotations.set("readOnlyHint", def.read);
     annotations.set("destructiveHint", def.destructive);
     annotations.set("idempotentHint", def.read);
     annotations.set("openWorldHint", false);
 
-    base::JsonObject entry = base::JsonObject::sorted();
+    loia::JsonObject entry = loia::JsonObject::sorted();
     entry.set("name", def.name);
     entry.set("description", def.description);
     entry.set("inputSchema", def.schema());
-    entry.set("annotations", Json(base::move(annotations)));
-    return Json(base::move(entry));
+    entry.set("annotations", Json(loia::move(annotations)));
+    return Json(loia::move(entry));
 }
 
 } // namespace
@@ -634,10 +634,10 @@ Json declared_tools() {
         {"score_write_phrase", "Enter one or more musical lanes together in an atomic edit.", score_write_phrase_schema, false, true},
         {"runtime_configure", "Add a font or replace the ordered SoundFont list.", runtime_configure_schema, false, true},
     };
-    base::JsonArray items;
+    loia::JsonArray items;
     items.reserve(sizeof(defs) / sizeof(defs[0]));
     for (const ToolDef &def : defs) items.push_back(build_tool(def));
-    return Json(base::move(items));
+    return Json(loia::move(items));
 }
 
 } // namespace music::api

@@ -2,13 +2,13 @@
 #include <random>
 #include <system_error>
 
-#include <base/fmt.h>
-#include <base/str_view.h>
-#include <base/string.h>
-#include <base/utility.h>
-#include <base/vec.h>
 #include <engrave/fs.h>
 #include <gtest/gtest.h>
+#include <loia/fmt.h>
+#include <loia/str_view.h>
+#include <loia/string.h>
+#include <loia/utility.h>
+#include <loia/vec.h>
 
 #ifdef _WIN32
 #include <string>
@@ -32,13 +32,13 @@
 namespace {
 
 #ifdef _WIN32
-std::wstring to_wide_or_throw(base::StrView path) {
+std::wstring to_wide_or_throw(loia::StrView path) {
     auto wide = engrave::fs::to_wide(path);
     if (!wide) throw std::system_error(wide.error().code, wide.error().message.c_str());
-    return base::move(*wide);
+    return loia::move(*wide);
 }
 
-music::HashSet<std::wstring> dacl_sids(base::StrView path, bool *protected_dacl = nullptr) {
+music::HashSet<std::wstring> dacl_sids(loia::StrView path, bool *protected_dacl = nullptr) {
     const std::wstring wpath = to_wide_or_throw(path);
     PACL dacl = nullptr;
     PSECURITY_DESCRIPTOR descriptor = nullptr;
@@ -74,12 +74,12 @@ music::HashSet<std::wstring> dacl_sids(base::StrView path, bool *protected_dacl 
         EXPECT_NE(ConvertSidToStringSidW(reinterpret_cast<PSID>(&allowed->SidStart), &raw), FALSE);
         std::wstring sid(raw);
         LocalFree(raw);
-        sids.insert(base::move(sid));
+        sids.insert(loia::move(sid));
     }
     return sids;
 }
 
-std::wstring dacl_sddl(base::StrView path) {
+std::wstring dacl_sddl(loia::StrView path) {
     const std::wstring wpath = to_wide_or_throw(path);
     PACL dacl = nullptr;
     PSECURITY_DESCRIPTOR descriptor = nullptr;
@@ -108,7 +108,7 @@ std::wstring dacl_sddl(base::StrView path) {
     return sddl;
 }
 
-void check_private_acl(base::StrView stage, bool require_protected = true) {
+void check_private_acl(loia::StrView stage, bool require_protected = true) {
     bool protected_dacl = false;
     const auto sids = dacl_sids(stage, &protected_dacl);
     EXPECT_FALSE(sids.empty()) << "staging directory has no access ACE";
@@ -118,7 +118,7 @@ void check_private_acl(base::StrView stage, bool require_protected = true) {
     EXPECT_FALSE(sids.contains(L"S-1-5-32-545")) << "staging grants BUILTIN\\Users";
 }
 
-void grant_users_full(base::StrView path, bool protect = false) {
+void grant_users_full(loia::StrView path, bool protect = false) {
     std::wstring wpath = to_wide_or_throw(path);
     PSID users = nullptr;
     ASSERT_NE(ConvertStringSidToSidW(L"S-1-5-32-545", &users), FALSE);
@@ -132,7 +132,7 @@ void grant_users_full(base::StrView path, bool protect = false) {
     } free_sid{users};
 
     const auto acl_size = static_cast<DWORD>(sizeof(ACL) + sizeof(ACCESS_ALLOWED_ACE) - sizeof(DWORD) + GetLengthSid(users));
-    base::Vec<base::u8> buffer(acl_size);
+    loia::Vec<loia::u8> buffer(acl_size);
     auto *acl = reinterpret_cast<ACL *>(buffer.data());
     ASSERT_NE(InitializeAcl(acl, acl_size, ACL_REVISION), FALSE);
     ASSERT_NE(AddAccessAllowedAce(acl, ACL_REVISION, GENERIC_ALL, users), FALSE);
@@ -142,7 +142,7 @@ void grant_users_full(base::StrView path, bool protect = false) {
     ASSERT_EQ(result, ERROR_SUCCESS);
 }
 
-void check_publication_acl(base::StrView parent) {
+void check_publication_acl(loia::StrView parent) {
     const auto directory = engrave::fs::join(parent, "publication");
     ASSERT_TRUE(engrave::fs::create_directories(directory).is_ok());
     const auto reference = engrave::fs::join(directory, "reference.pdf");
@@ -175,7 +175,7 @@ void check_publication_acl(base::StrView parent) {
     EXPECT_EQ(dacl_sddl(protected_existing), protected_before);
 }
 #else
-void check_private_acl(base::StrView stage, bool = true) {
+void check_private_acl(loia::StrView stage, bool = true) {
     const auto st = engrave::fs::status(stage);
     ASSERT_TRUE(st);
     EXPECT_EQ(st->perms & 0700u, 0700u);
@@ -184,7 +184,7 @@ void check_private_acl(base::StrView stage, bool = true) {
 #endif
 
 TEST(Staging, Utf8PrefixNeverSplitsCodePoint) {
-    base::String text;
+    loia::String text;
     text.append_repeated('a', 1023);
     text += "\xF0\x9F\x98\x80"; // U+1F600, four bytes
     const auto cut = music::utf8_prefix(text, 1024);
@@ -207,13 +207,13 @@ TEST(Staging, PrivateDirectoryAndPublicationAcl) {
     std::random_device random;
     const auto temp = engrave::fs::temp_directory_path();
     ASSERT_TRUE(temp);
-    const auto parent = engrave::fs::join(*temp, base::format("engrave-staging-test-{}-{}", random(), random()));
+    const auto parent = engrave::fs::join(*temp, loia::format("engrave-staging-test-{}-{}", random(), random()));
     ASSERT_TRUE(engrave::fs::create_directories(parent).is_ok());
 
     struct Cleanup {
-        base::String path;
+        loia::String path;
 
-        ~Cleanup() { base::ignore = engrave::fs::remove_all(path); }
+        ~Cleanup() { loia::ignore = engrave::fs::remove_all(path); }
     } cleanup{parent};
 
 #ifndef _WIN32

@@ -7,134 +7,134 @@
 #include <string_view>
 #include <utility>
 
-#include <base/json.h>
-#include <base/optional.h>
-#include <base/str_view.h>
-#include <base/string.h>
-#include <base/traits.h>
-#include <base/utility.h>
+#include <loia/json.h>
+#include <loia/optional.h>
+#include <loia/str_view.h>
+#include <loia/string.h>
+#include <loia/traits.h>
+#include <loia/utility.h>
 
 namespace music {
 // Inline sub-namespace isolates host JSON helpers from engine-internal
-// music::engine_json helpers at the ABI/ODR level (both alias base::Json).
+// music::engine_json helpers at the ABI/ODR level (both alias loia::Json).
 inline namespace host_json {
 
-using Json = base::Json;
-using JsonRef = base::JsonRef;
-using JsonArray = base::JsonArray;
-using JsonObject = base::JsonObject;
+using Json = loia::Json;
+using JsonRef = loia::JsonRef;
+using JsonArray = loia::JsonArray;
+using JsonObject = loia::JsonObject;
 
-[[nodiscard]] inline std::string_view to_std_sv(base::StrView s) noexcept { return std::string_view(s.data(), s.size()); }
+[[nodiscard]] inline std::string_view to_std_sv(loia::StrView s) noexcept { return std::string_view(s.data(), s.size()); }
 
-[[nodiscard]] inline std::string to_std_string(base::StrView s) { return std::string(s.data(), s.size()); }
+[[nodiscard]] inline std::string to_std_string(loia::StrView s) { return std::string(s.data(), s.size()); }
 
 [[nodiscard]] inline Json make_array() noexcept { return Json::array(); }
 
 [[nodiscard]] inline Json make_object() noexcept { return Json::sorted_object(); }
 
-[[nodiscard]] inline Json json_obj(std::initializer_list<std::pair<base::StrView, Json>> entries) {
-    base::JsonObject map = base::JsonObject::sorted();
-    if (entries.size() == 0) return Json(base::move(map));
+[[nodiscard]] inline Json json_obj(std::initializer_list<std::pair<loia::StrView, Json>> entries) {
+    loia::JsonObject map = loia::JsonObject::sorted();
+    if (entries.size() == 0) return Json(loia::move(map));
     map.reserve(entries.size());
-    for (const auto &[key, value] : entries) map.push_back(base::String(key), value);
+    for (const auto &[key, value] : entries) map.push_back(loia::String(key), value);
     map.sort_keys();
-    return Json(base::move(map));
+    return Json(loia::move(map));
 }
 
 template <class... V>
 [[nodiscard]] inline Json json_array(V &&...values) {
-    base::JsonArray elements;
+    loia::JsonArray elements;
     if constexpr (sizeof...(V) > 0) {
         elements.reserve(sizeof...(V));
-        (elements.emplace_back(Json(base::forward<V>(values))), ...);
+        (elements.emplace_back(Json(loia::forward<V>(values))), ...);
     }
-    return Json(base::move(elements));
+    return Json(loia::move(elements));
 }
 
 [[nodiscard]] inline Json json_array(std::initializer_list<Json> values) {
-    base::JsonArray elements;
+    loia::JsonArray elements;
     if (values.size() > 0) {
         elements.reserve(values.size());
         for (const auto &value : values) elements.push_back(value);
     }
-    return Json(base::move(elements));
+    return Json(loia::move(elements));
 }
 
 template <class V>
 inline void json_push(Json &array, V &&value) {
     auto *elements = array.try_array();
     if (!elements) throw std::runtime_error("json_push: expected array");
-    elements->emplace_back(Json(base::forward<V>(value)));
+    elements->emplace_back(Json(loia::forward<V>(value)));
 }
 
 template <class V>
-inline void json_set(Json &object, base::StrView key, V &&value) {
+inline void json_set(Json &object, loia::StrView key, V &&value) {
     auto *map = object.try_object();
     if (!map) throw std::runtime_error("json_set: expected object");
-    map->set(key, Json(base::forward<V>(value)));
+    map->set(key, Json(loia::forward<V>(value)));
 }
 
-inline void json_erase(Json &object, base::StrView key) {
+inline void json_erase(Json &object, loia::StrView key) {
     if (auto *map = object.try_object()) map->erase(key);
 }
 
-[[nodiscard]] inline Json &json_at(Json &object, base::StrView key) {
+[[nodiscard]] inline Json &json_at(Json &object, loia::StrView key) {
     if (Json *found = object.find(key)) return *found;
     throw std::out_of_range("json_at: key not found");
 }
 
-[[nodiscard]] inline const Json &json_at(const Json &object, base::StrView key) {
+[[nodiscard]] inline const Json &json_at(const Json &object, loia::StrView key) {
     if (const Json *found = object.find(key)) return *found;
     throw std::out_of_range("json_at: key not found");
 }
 
-[[nodiscard]] inline const Json &json_at(base::JsonRef object, base::StrView key) {
+[[nodiscard]] inline const Json &json_at(loia::JsonRef object, loia::StrView key) {
     if (const Json *found = object.find(key)) return *found;
     throw std::out_of_range("json_at: key not found");
 }
 
-[[nodiscard]] inline base::StrView json_sv(base::JsonRef value) {
+[[nodiscard]] inline loia::StrView json_sv(loia::JsonRef value) {
     if (const auto s = value.try_str()) return *s;
     throw std::runtime_error("json_sv: expected string");
 }
 
-[[nodiscard]] inline base::StrView json_sv(const Json &value) { return json_sv(base::JsonRef(value)); }
+[[nodiscard]] inline loia::StrView json_sv(const Json &value) { return json_sv(loia::JsonRef(value)); }
 
-[[nodiscard]] inline base::String json_string(base::JsonRef value) {
+[[nodiscard]] inline loia::String json_string(loia::JsonRef value) {
     if (const auto *s = value.try_string()) return *s;
     throw std::runtime_error("json_string: expected string");
 }
 
-[[nodiscard]] inline base::String json_string(const Json &value) { return json_string(base::JsonRef(value)); }
+[[nodiscard]] inline loia::String json_string(const Json &value) { return json_string(loia::JsonRef(value)); }
 
-[[nodiscard]] inline bool json_is_int(base::JsonRef value) noexcept { return value.is_int() || value.is_uint(); }
+[[nodiscard]] inline bool json_is_int(loia::JsonRef value) noexcept { return value.is_int() || value.is_uint(); }
 
 [[nodiscard]] inline bool json_is_int(const Json &value) noexcept { return value.is_int() || value.is_uint(); }
 
 template <class T>
-[[nodiscard]] inline T json_as(base::JsonRef value) {
-    if constexpr (base::SameAs<T, Json>) {
+[[nodiscard]] inline T json_as(loia::JsonRef value) {
+    if constexpr (loia::SameAs<T, Json>) {
         if (!value) throw std::runtime_error("json_as: missing value");
         return *value.ptr();
-    } else if constexpr (base::SameAs<T, bool>) {
+    } else if constexpr (loia::SameAs<T, bool>) {
         if (const auto v = value.try_bool(); v.has_value()) return *v;
         throw std::runtime_error("json_as: expected bool");
-    } else if constexpr (base::SameAs<T, base::String>) {
+    } else if constexpr (loia::SameAs<T, loia::String>) {
         if (const auto *s = value.try_string()) return *s;
         throw std::runtime_error("json_as: expected string");
-    } else if constexpr (base::SameAs<T, base::StrView>) {
+    } else if constexpr (loia::SameAs<T, loia::StrView>) {
         if (const auto s = value.try_str()) return *s;
         throw std::runtime_error("json_as: expected string");
-    } else if constexpr (base::SameAs<T, std::string>) {
+    } else if constexpr (loia::SameAs<T, std::string>) {
         if (const auto s = value.try_str()) return to_std_string(*s);
         throw std::runtime_error("json_as: expected string");
-    } else if constexpr (base::SameAs<T, std::string_view>) {
+    } else if constexpr (loia::SameAs<T, std::string_view>) {
         if (const auto s = value.try_str()) return to_std_sv(*s);
         throw std::runtime_error("json_as: expected string");
-    } else if constexpr (base::FloatingPoint<T>) {
+    } else if constexpr (loia::FloatingPoint<T>) {
         if (const auto v = value.try_f64()) return static_cast<T>(*v);
         throw std::runtime_error("json_as: expected number");
-    } else if constexpr (base::Integral<T>) {
+    } else if constexpr (loia::Integral<T>) {
         if (const auto v = value.try_int<T>()) return *v;
         throw std::runtime_error("json_as: expected integer");
     } else {
@@ -144,15 +144,15 @@ template <class T>
 
 template <class T>
 [[nodiscard]] inline T json_as(const Json &value) {
-    return json_as<T>(base::JsonRef(value));
+    return json_as<T>(loia::JsonRef(value));
 }
 
 // A missing key returns the fallback; wrong-typed present values throw.
 template <class T>
-[[nodiscard]] inline T json_value(const Json &object, base::StrView key, T fallback) {
+[[nodiscard]] inline T json_value(const Json &object, loia::StrView key, T fallback) {
     const Json *found = object.find(key);
     if (!found) return fallback;
-    if constexpr (base::SameAs<T, Json>) {
+    if constexpr (loia::SameAs<T, Json>) {
         return *found;
     } else {
         return json_as<T>(*found);
@@ -167,12 +167,12 @@ inline void json_merge(Json &target, const Json &source) {
 }
 
 // Repair emits one U+FFFD per maximal invalid subsequence.
-[[nodiscard]] inline bool valid_utf8(base::StrView text) noexcept { return base::is_valid_utf8(text); }
+[[nodiscard]] inline bool valid_utf8(loia::StrView text) noexcept { return loia::is_valid_utf8(text); }
 
-[[nodiscard]] inline base::String replace_invalid_utf8(base::StrView text) { return base::repair_utf8(text); }
+[[nodiscard]] inline loia::String replace_invalid_utf8(loia::StrView text) { return loia::repair_utf8(text); }
 
 // Non-throwing parse: the transport classifies errors from the result.
-[[nodiscard]] base::Optional<Json> parse_json(base::StrView text);
+[[nodiscard]] loia::Optional<Json> parse_json(loia::StrView text);
 
 // Serialize with wire UTF-8 repair and sorted object keys; indent < 0 is compact.
 [[nodiscard]] std::string dump_json(const Json &value, int indent = -1);

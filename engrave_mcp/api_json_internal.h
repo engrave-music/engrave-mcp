@@ -2,16 +2,16 @@
 
 #include <variant>
 
-#include <base/algo.h>
-#include <base/array.h>
-#include <base/fmt.h>
-#include <base/json_reflect.h>
-#include <base/optional.h>
-#include <base/span.h>
-#include <base/str_view.h>
-#include <base/string.h>
-#include <base/utility.h>
-#include <base/vec.h>
+#include <loia/algo.h>
+#include <loia/array.h>
+#include <loia/fmt.h>
+#include <loia/json_reflect.h>
+#include <loia/optional.h>
+#include <loia/span.h>
+#include <loia/str_view.h>
+#include <loia/string.h>
+#include <loia/utility.h>
+#include <loia/vec.h>
 
 #include "api_json.h"
 #include "types.h"
@@ -21,10 +21,10 @@ namespace music::api::detail {
 
 inline constexpr i32 k_max_i32 = 2147483647;
 
-inline HostError invalid_error(base::String message) { return HostError{"InvalidArgument", base::move(message)}; }
+inline HostError invalid_error(loia::String message) { return HostError{"InvalidArgument", loia::move(message)}; }
 
-inline base::StrView decode_error_detail(const base::JsonDecodeError &err) noexcept {
-    using base::JsonErrorCode;
+inline loia::StrView decode_error_detail(const loia::JsonDecodeError &err) noexcept {
+    using loia::JsonErrorCode;
     switch (err.code) {
         case JsonErrorCode::ExpectedNull: return "wrong type; expected null";
         case JsonErrorCode::ExpectedBool: return "wrong type; expected true or false";
@@ -38,13 +38,13 @@ inline base::StrView decode_error_detail(const base::JsonDecodeError &err) noexc
         case JsonErrorCode::UnknownKey: return "unknown field; expected a supported parameter";
         case JsonErrorCode::DuplicateKey: return "duplicate field; expected unique keys";
         case JsonErrorCode::InvalidUtf8: return "invalid UTF-8; expected valid UTF-8 text";
-        case JsonErrorCode::ConstraintViolated: return err.detail.empty() ? base::StrView("invalid value") : err.detail.view();
-        default: return err.detail.empty() ? base::json_error_code_name(err.code) : err.detail.view();
+        case JsonErrorCode::ConstraintViolated: return err.detail.empty() ? loia::StrView("invalid value") : err.detail.view();
+        default: return err.detail.empty() ? loia::json_error_code_name(err.code) : err.detail.view();
     }
 }
 
-inline HostError decode_error(const base::JsonDecodeError &err, base::StrView prefix = {}) {
-    base::String full_path;
+inline HostError decode_error(const loia::JsonDecodeError &err, loia::StrView prefix = {}) {
+    loia::String full_path;
     if (prefix.empty() && err.path.empty()) {
         full_path.assign("arguments");
     } else if (prefix.empty()) {
@@ -52,62 +52,62 @@ inline HostError decode_error(const base::JsonDecodeError &err, base::StrView pr
     } else if (err.path.empty()) {
         full_path.assign(prefix);
     } else if (err.path.starts_with("[")) {
-        full_path = base::format("{}{}", prefix, err.path);
+        full_path = loia::format("{}{}", prefix, err.path);
     } else {
-        full_path = base::format("{}.{}", prefix, err.path);
+        full_path = loia::format("{}.{}", prefix, err.path);
     }
-    auto message = base::format("{}: {}", full_path, decode_error_detail(err));
+    auto message = loia::format("{}: {}", full_path, decode_error_detail(err));
     // Unknown field names may contain NUL. Preserve the original diagnostic prefix.
     if (const auto nul = message.find('\0')) message.resize(*nul);
-    return invalid_error(base::move(message));
+    return invalid_error(loia::move(message));
 }
 
 template <class E>
 struct WireEnumCodec {
-    static constexpr auto json_kind_mask = base::JsonKindMask::String;
+    static constexpr auto json_kind_mask = loia::JsonKindMask::String;
 
-    static bool read(base::JsonReader &r, E &out, base::JsonDecodeError &err) {
-        base::StrView s{};
-        base::String scratch;
+    static bool read(loia::JsonReader &r, E &out, loia::JsonDecodeError &err) {
+        loia::StrView s{};
+        loia::String scratch;
         if (!r.read_string_view(s, scratch)) {
             const auto &re = r.error();
-            err.code = re ? re.code : base::JsonErrorCode::ExpectedString;
+            err.code = re ? re.code : loia::JsonErrorCode::ExpectedString;
             err.offset = re ? re.offset : r.offset();
-            err.detail.assign(re ? re.detail : base::StrView("expected string"));
+            err.detail.assign(re ? re.detail : loia::StrView("expected string"));
             return false;
         }
-        for (const auto &[name, value] : base::JsonEnum<E>::table) {
+        for (const auto &[name, value] : loia::JsonEnum<E>::table) {
             if (name == s) {
                 out = value;
                 return true;
             }
         }
-        err.code = base::JsonErrorCode::ConstraintViolated;
+        err.code = loia::JsonErrorCode::ConstraintViolated;
         err.offset = r.offset();
         err.detail.assign("invalid choice; expected a listed token");
         return false;
     }
 
-    static bool read_dom(base::JsonRef ref, E &out, base::JsonDecodeError &err) {
+    static bool read_dom(loia::JsonRef ref, E &out, loia::JsonDecodeError &err) {
         const auto s = ref.try_str();
         if (!s) {
-            err.code = base::JsonErrorCode::ExpectedString;
+            err.code = loia::JsonErrorCode::ExpectedString;
             err.detail.assign("expected string");
             return false;
         }
-        for (const auto &[name, value] : base::JsonEnum<E>::table) {
+        for (const auto &[name, value] : loia::JsonEnum<E>::table) {
             if (name == *s) {
                 out = value;
                 return true;
             }
         }
-        err.code = base::JsonErrorCode::ConstraintViolated;
+        err.code = loia::JsonErrorCode::ConstraintViolated;
         err.detail.assign("invalid choice; expected a listed token");
         return false;
     }
 
-    static void write(base::JsonWriter &w, E val) {
-        for (const auto &[name, value] : base::JsonEnum<E>::table) {
+    static void write(loia::JsonWriter &w, E val) {
+        for (const auto &[name, value] : loia::JsonEnum<E>::table) {
             if (value == val) {
                 w.write_string(name);
                 return;
@@ -117,7 +117,7 @@ struct WireEnumCodec {
     }
 
     static Json write_dom(E val) {
-        for (const auto &[name, value] : base::JsonEnum<E>::table) {
+        for (const auto &[name, value] : loia::JsonEnum<E>::table) {
             if (value == val) return Json(name);
         }
         return Json(nullptr);
@@ -127,25 +127,25 @@ struct WireEnumCodec {
 // Engine indices are 0-based with -1 for "none"; the wire is 1-based with null for "none". Widened so k_max_i32 + 1 cannot overflow.
 inline Json one_based(i64 index) { return index >= 0 ? Json(index + 1) : Json(nullptr); }
 
-inline base::Optional<i64> one_based_opt(i64 index) noexcept { return index >= 0 ? base::Optional<i64>(index + 1) : base::nullopt; }
+inline loia::Optional<i64> one_based_opt(i64 index) noexcept { return index >= 0 ? loia::Optional<i64>(index + 1) : loia::nullopt; }
 
 Result<void> validate_op(const Json &value, usize index);
-Result<engrave::Batch> decode_batch(base::Span<const Json> ops, const ValueCatalogue &catalogue = {});
+Result<engrave::Batch> decode_batch(loia::Span<const Json> ops, const ValueCatalogue &catalogue = {});
 
 // Text persisted to MSCX/MusicXML must satisfy XML 1.0 character rules.
-inline Result<void> validate_xml_text(base::StrView value) {
+inline Result<void> validate_xml_text(loia::StrView value) {
     for (unsigned char c : value) {
         if (c < 0x20 && c != '\t' && c != '\n' && c != '\r') {
-            return base::Unexpected(invalid_error("text contains a character forbidden by XML 1.0"));
+            return loia::Unexpected(invalid_error("text contains a character forbidden by XML 1.0"));
         }
     }
     if (value.contains("\xef\xbf\xbe") || value.contains("\xef\xbf\xbf")) {
-        return base::Unexpected(invalid_error("text contains a character forbidden by XML 1.0"));
+        return loia::Unexpected(invalid_error("text contains a character forbidden by XML 1.0"));
     }
     return {};
 }
 
-Result<i64> signed_decimal(base::StrView value);
+Result<i64> signed_decimal(loia::StrView value);
 Result<engrave::ElementId> eid(const Json &value);
 Result<engrave::Fraction> fraction(const Json &value);
 Result<engrave::Address> address(const Json &value);
@@ -155,24 +155,24 @@ Result<engrave::RelativePosition> relative_position(const Json &value);
 Result<engrave::EditAddress> edit_address(const Json &value);
 Result<engrave::Ref> ref(const Json &value, bool allow_op, usize before);
 Result<engrave::ScoreSel> score(const Json &value);
-base::StrView grace_kind_name(engrave::GraceKind kind);
-base::Optional<engrave::GraceKind> grace_kind(base::StrView name);
-Result<engrave::Value> value(const Json &j, engrave::ValueKind kind, base::StrView path);
-base::String path_text(base::StrView value);
+loia::StrView grace_kind_name(engrave::GraceKind kind);
+loia::Optional<engrave::GraceKind> grace_kind(loia::StrView name);
+Result<engrave::Value> value(const Json &j, engrave::ValueKind kind, loia::StrView path);
+loia::String path_text(loia::StrView value);
 
-inline constexpr auto filename_check = base::json_check([](const base::String &s) -> base::StrView {
+inline constexpr auto filename_check = loia::json_check([](const loia::String &s) -> loia::StrView {
     if (utf8_exceeds_length(s.view(), 4096)) return "text too long; expected at most 4096 Unicode characters";
     if (s.empty() || s.contains('\0')) return "invalid path; expected a nonempty path without NUL";
     return {};
 });
 
-inline constexpr auto xml_text_check = base::json_check([](const base::String &s) -> base::StrView {
-    return validate_xml_text(s.view()) ? base::StrView{} : base::StrView("invalid XML character; expected XML 1.0 text");
+inline constexpr auto xml_text_check = loia::json_check([](const loia::String &s) -> loia::StrView {
+    return validate_xml_text(s.view()) ? loia::StrView{} : loia::StrView("invalid XML character; expected XML 1.0 text");
 });
 
 template <usize Max>
 struct WireText {
-    base::String value{};
+    loia::String value{};
 };
 
 template <i32 Min, i32 Max>
@@ -181,58 +181,58 @@ struct WireInt {
 };
 
 struct WireFilename {
-    base::String value{};
+    loia::String value{};
 };
 
 struct WireRevision {
     u64 value = 0;
 };
 
-using SoundFontSelector = std::variant<i32, base::String>;
+using SoundFontSelector = std::variant<i32, loia::String>;
 
-inline constexpr auto soundfont_check = base::json_check([](const SoundFontSelector &sf) -> base::StrView {
+inline constexpr auto soundfont_check = loia::json_check([](const SoundFontSelector &sf) -> loia::StrView {
     if (const auto *idx = std::get_if<i32>(&sf)) {
         if (*idx < 0) return "out of range; expected 0..2147483647";
         return {};
     }
-    const auto &s = std::get<base::String>(sf);
+    const auto &s = std::get<loia::String>(sf);
     if (utf8_exceeds_length(s.view(), 4096)) return "text too long; expected at most 4096 Unicode characters";
     if (s.contains('\0')) return "invalid SoundFont selector; expected a string without NUL";
     return {};
 });
 
-inline constexpr auto bit_depth_check = base::json_check([](i32 v) -> base::StrView {
-    return (v == 0 || v == 16 || v == 24 || v == 32) ? base::StrView{} : base::StrView("invalid bit depth; expected 0, 16, 24 or 32");
+inline constexpr auto bit_depth_check = loia::json_check([](i32 v) -> loia::StrView {
+    return (v == 0 || v == 16 || v == 24 || v == 32) ? loia::StrView{} : loia::StrView("invalid bit depth; expected 0, 16, 24 or 32");
 });
 
 struct AudioTrackWire {
     i32 track = 0;
-    base::Optional<f64> volume_db{};
-    base::Optional<f64> balance{};
-    base::Optional<bool> mute{};
-    base::Optional<bool> solo{};
-    base::JsonNullable<SoundFontSelector> soundfont{};
-    base::Optional<base::String> preset{};
+    loia::Optional<f64> volume_db{};
+    loia::Optional<f64> balance{};
+    loia::Optional<bool> mute{};
+    loia::Optional<bool> solo{};
+    loia::JsonNullable<SoundFontSelector> soundfont{};
+    loia::Optional<loia::String> preset{};
 };
 
 struct ExportOptionsWire {
-    base::Optional<bool> midi_expand_repeats{};
-    base::Optional<bool> midi_rpns{};
-    base::Optional<base::String> native_version{};
-    base::Optional<i32> first_page{};
-    base::Optional<i32> last_page{};
-    base::Optional<i32> dpi{};
-    base::Optional<bool> background{};
-    base::Optional<bool> transparent{};
-    base::Optional<i32> bitrate_kbps{};
-    base::Optional<i32> bit_depth{};
-    base::Optional<bool> use_repeats{};
-    base::Optional<f64> master_volume_db{};
-    base::Optional<f64> master_balance{};
-    base::Optional<base::Vec<AudioTrackWire>> tracks{};
-    base::Optional<bool> reverb{};
-    base::Optional<f64> reverb_send{};
-    base::Optional<i32> sample_rate{};
+    loia::Optional<bool> midi_expand_repeats{};
+    loia::Optional<bool> midi_rpns{};
+    loia::Optional<loia::String> native_version{};
+    loia::Optional<i32> first_page{};
+    loia::Optional<i32> last_page{};
+    loia::Optional<i32> dpi{};
+    loia::Optional<bool> background{};
+    loia::Optional<bool> transparent{};
+    loia::Optional<i32> bitrate_kbps{};
+    loia::Optional<i32> bit_depth{};
+    loia::Optional<bool> use_repeats{};
+    loia::Optional<f64> master_volume_db{};
+    loia::Optional<f64> master_balance{};
+    loia::Optional<loia::Vec<AudioTrackWire>> tracks{};
+    loia::Optional<bool> reverb{};
+    loia::Optional<f64> reverb_send{};
+    loia::Optional<i32> sample_rate{};
 };
 
 enum class ExportFormatWire : u8 {
@@ -253,29 +253,29 @@ enum class ExportFormatWire : u8 {
 };
 
 struct ScoreExportWire {
-    base::String document{};
-    base::Optional<WireRevision> expected_revision{};
+    loia::String document{};
+    loia::Optional<WireRevision> expected_revision{};
     ExportFormatWire format = ExportFormatWire::MSCZ;
-    base::String path{};
-    base::Optional<engrave::ElementId> excerpt{};
-    base::Optional<ExportOptionsWire> options{};
+    loia::String path{};
+    loia::Optional<engrave::ElementId> excerpt{};
+    loia::Optional<ExportOptionsWire> options{};
 };
 
 struct QueryFilterWire {
-    base::Optional<engrave::ElementId> excerpt{};
-    base::Vec<WireText<4096>> types{};
-    base::Optional<i32> first_measure{};
-    base::Optional<i32> measure_count{};
-    base::Optional<engrave::ElementId> from_measure{};
-    base::Optional<engrave::ElementId> to_measure{};
-    base::Vec<WireInt<1, k_max_i32>> staves{};
-    base::Vec<WireInt<1, 4>> voices{};
-    base::Optional<engrave::Fraction> from_tick{};
-    base::Optional<engrave::Fraction> to_tick{};
-    base::Vec<WireText<4096>> props{};
+    loia::Optional<engrave::ElementId> excerpt{};
+    loia::Vec<WireText<4096>> types{};
+    loia::Optional<i32> first_measure{};
+    loia::Optional<i32> measure_count{};
+    loia::Optional<engrave::ElementId> from_measure{};
+    loia::Optional<engrave::ElementId> to_measure{};
+    loia::Vec<WireInt<1, k_max_i32>> staves{};
+    loia::Vec<WireInt<1, 4>> voices{};
+    loia::Optional<engrave::Fraction> from_tick{};
+    loia::Optional<engrave::Fraction> to_tick{};
+    loia::Vec<WireText<4096>> props{};
     bool layout_boxes = false;
-    base::Optional<usize> limit{};
-    base::Optional<usize> cursor{};
+    loia::Optional<usize> limit{};
+    loia::Optional<usize> cursor{};
 };
 
 struct SegmentAddressWire {
@@ -283,16 +283,16 @@ struct SegmentAddressWire {
     i32 staff = 0;
     i32 voice = 0;
     engrave::Fraction tick{};
-    base::String segment_kind{};
+    loia::String segment_kind{};
 };
 
 struct PageAddressWire {
-    base::Optional<engrave::ElementId> excerpt{};
+    loia::Optional<engrave::ElementId> excerpt{};
     i32 index = 0;
 };
 
 struct SystemAddressWire {
-    base::Optional<engrave::ElementId> excerpt{};
+    loia::Optional<engrave::ElementId> excerpt{};
     i32 page = 0;
     i32 index = 0;
 };
@@ -311,9 +311,9 @@ engrave::Ref query_target_from_wire(QueryTargetWire &&wire);
 
 struct RelativePositionWire {
     i32 measure = 0;
-    base::Optional<engrave::Fraction> offset{};
-    base::Optional<i32> staff{};
-    base::Optional<i32> voice{};
+    loia::Optional<engrave::Fraction> offset{};
+    loia::Optional<i32> staff{};
+    loia::Optional<i32> voice{};
 };
 
 struct OpRefWire {
@@ -323,17 +323,17 @@ struct OpRefWire {
 
 struct MidiNoteWire {
     i32 pitch = 0;
-    base::Optional<i32> tpc{};
+    loia::Optional<i32> tpc{};
 };
 
 struct NamedPropWire {
-    base::String name{};
+    loia::String name{};
     Json value{};
 };
 
 } // namespace music::api::detail
 
-namespace base {
+namespace loia {
 
 template <>
 struct JsonCodec<engrave::ElementId> {
@@ -403,14 +403,14 @@ struct JsonCodec<engrave::Fraction> {
             w.write_string("0");
             return;
         }
-        const auto d = base::gcd(f.num, f.den);
-        w.write_string(base::format("{}/{}", f.num / d, f.den / d).view());
+        const auto d = loia::gcd(f.num, f.den);
+        w.write_string(loia::format("{}/{}", f.num / d, f.den / d).view());
     }
 
     static Json write_dom(engrave::Fraction f) {
         if (!f.num) return Json("0");
-        const auto d = base::gcd(f.num, f.den);
-        return Json(base::format("{}/{}", f.num / d, f.den / d));
+        const auto d = loia::gcd(f.num, f.den);
+        return Json(loia::format("{}/{}", f.num / d, f.den / d));
     }
 };
 
@@ -427,7 +427,7 @@ struct JsonCodec<music::api::detail::WireText<Max>> {
         }
         if (music::utf8_exceeds_length(*s, Max)) {
             err.code = JsonErrorCode::ConstraintViolated;
-            err.detail = base::format("text too long; expected at most {} Unicode characters", Max);
+            err.detail = loia::format("text too long; expected at most {} Unicode characters", Max);
             return false;
         }
         out.value.assign(*s);
@@ -443,7 +443,7 @@ struct JsonCodec<music::api::detail::WireInt<Min, Max>> {
         const auto v = ref.try_int<i32>();
         if (!v || *v < Min || *v > Max) {
             err.code = JsonErrorCode::ConstraintViolated;
-            err.detail = base::format("invalid integer; expected {}..{}", Min, Max);
+            err.detail = loia::format("invalid integer; expected {}..{}", Min, Max);
             return false;
         }
         out.value = *v;
@@ -821,4 +821,4 @@ struct JsonMeta<music::api::detail::NamedPropWire> {
     static constexpr auto fields = json_fields(json_field(&T::name, json_max_chars(4096)));
 };
 
-} // namespace base
+} // namespace loia

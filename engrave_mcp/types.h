@@ -1,14 +1,14 @@
 #pragma once
 
-#include <base/fn.h>
-#include <base/types.h>
+#include <loia/fn.h>
+#include <loia/types.h>
 
 namespace music {
 
-using namespace base::types;
+using namespace loia::types;
 
-using base::FnRef;
-using base::nontype;
-using base::NontypeT;
+using loia::FnRef;
+using loia::nontype;
+using loia::NontypeT;
 
 } // namespace music

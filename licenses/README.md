@@ -11,13 +11,13 @@
 - `deps/` contains the notices from statically built Bazel dependencies.
   - `amc/` for amc 2.8.1
   - `asio/` for the host's `@asio` 1.36.0 dependency (BSL-1.0)
-  - `base/` for `engrave-music/base` 0.7.0 (MIT; attribution for its bundled `vitaut/zmij` MIT-licensed floating-point serializer is recorded in `engine-THIRD_PARTY_NOTICES.md`)
   - `cairo/` for Cairo 1.18.6 (`1.18.6.engrave.1`; elected under LGPL-2.1; dual-licensed LGPL-2.1 / MPL-1.1)
   - `dyn/` for `engrave-music/dyn` 0.1.1
   - `fluidsynth/` for FluidSynth 2.3.3 (`2.3.3.engrave.2`, LGPL-2.1-or-later)
   - `gtl/` for gtl 1.3.1 (Apache-2.0, including its upstream `NOTICE` file attributing `btree.hpp` to The Abseil Authors)
   - `harfbuzz/` for HarfBuzz 12.3.0, including `hb-ucd.cc` (ISC, generated from Unicode 17.0.0 character data under `Unicode-3.0`) and its Microsoft Universal Shaping Engine tables
   - `libpng/` for libpng 1.6.59
+  - `loia/` for `engrave-music/loia` 0.7.1 (MIT; attribution for its bundled `vitaut/zmij` MIT-licensed floating-point serializer is recorded in `engine-THIRD_PARTY_NOTICES.md`)
   - `pixman/` for pixman 0.46.4 (`0.46.4.engrave.1`, MIT)
   - `pugixml/` for pugixml 1.15
   - `stb_vorbis/` for `stb_vorbis` 1.22 (MIT / Unlicense)

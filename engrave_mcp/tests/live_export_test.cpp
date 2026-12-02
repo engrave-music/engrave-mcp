@@ -1,12 +1,12 @@
 #include <cstdio>
 #include <stdexcept>
 
-#include <base/fmt.h>
-#include <base/str_view.h>
-#include <base/string.h>
-#include <base/utility.h>
-#include <base/vec.h>
 #include <engrave/fs.h>
+#include <loia/fmt.h>
+#include <loia/str_view.h>
+#include <loia/string.h>
+#include <loia/utility.h>
+#include <loia/vec.h>
 
 #include "api_output.h"
 #include "export_timing.h"
@@ -16,24 +16,24 @@ using namespace music::api;
 template <class T>
 T value(engrave::Result<T> r) {
     if (!r.is_ok()) throw std::runtime_error(r.error().message.c_str());
-    return base::move(*r);
+    return loia::move(*r);
 }
 
 template <class T>
 T value_fs(engrave::fs::Result<T> r) {
     if (!r.is_ok()) throw std::runtime_error(r.error().message.c_str());
-    return base::move(*r);
+    return loia::move(*r);
 }
 
 void value_fs(engrave::fs::Result<void> r) {
     if (!r) throw std::runtime_error(r.error().message.c_str());
 }
 
-base::Vec<base::u8> read(base::StrView p) { return value_fs(engrave::fs::read_file_bytes(p)); }
+loia::Vec<loia::u8> read(loia::StrView p) { return value_fs(engrave::fs::read_file_bytes(p)); }
 
 int main(int argc, char **argv) {
     try {
-        if (argc != 6 || base::StrView(argv[1]) != "--partial-write") {
+        if (argc != 6 || loia::StrView(argv[1]) != "--partial-write") {
             throw std::runtime_error(
                 "partial: no content comparison; use tests/integration/test_live_export.py --direct-binary BINARY (file-writing "
                 "mode: live_export_test --partial-write RESOURCES OUTPUT DATA_ROOT CREATED_MUSICXML)");
@@ -46,9 +46,9 @@ int main(int argc, char **argv) {
         value_fs(engrave::fs::create_directories(root));
         const auto data_root = value_fs(engrave::fs::absolute(argv[4]));
         const auto created_fixture = value_fs(engrave::fs::absolute(argv[5]));
-        base::Vec<base::String> fixtures;
+        loia::Vec<loia::String> fixtures;
         for (auto &entry : value_fs(engrave::fs::list_directory(engrave::fs::join(data_root, "inputs/golden")))) {
-            fixtures.push_back(base::move(entry.path));
+            fixtures.push_back(loia::move(entry.path));
         }
         fixtures.push_back(engrave::fs::join(data_root, "inputs/evening.musicxml"));
         fixtures.push_back(created_fixture);
@@ -60,11 +60,11 @@ int main(int argc, char **argv) {
             const auto ext = engrave::fs::extension(fixture);
             if (ext != ".mscx" && ext != ".mscz" && ext != ".musicxml" && ext != ".mid" && ext != ".gp" && ext != ".mnx") continue;
             auto doc = value(engine->open(value_fs(engrave::fs::absolute(fixture))));
-            const auto out = engrave::fs::join(root, engrave::fs::path_equal(fixture, created_fixture) ? base::StrView("created.json") :
+            const auto out = engrave::fs::join(root, engrave::fs::path_equal(fixture, created_fixture) ? loia::StrView("created.json") :
                                                                                                          engrave::fs::filename(fixture));
             value_fs(engrave::fs::create_directories(out));
             for (const char *fmt : {"svg", "pdf", "png", "mscx", "mscz", "midi"}) {
-                const base::StrView fmt_sv(fmt);
+                const loia::StrView fmt_sv(fmt);
                 const bool svg = fmt_sv == "svg" || fmt_sv == "png", pdf = fmt_sv == "pdf";
                 auto target = engrave::fs::join(out, fmt);
                 if (svg) value_fs(engrave::fs::create_directories(target));
@@ -74,10 +74,10 @@ int main(int argc, char **argv) {
                      {"options", svg || pdf ? music::json_obj({{"first_page", 0}, {"last_page", pdf ? -1 : 0}}) : music::make_object()},
                      {"path", engrave::fs::to_generic(target)}}));
                 if (!request) throw std::runtime_error(request.error().message.c_str());
-                base::Vec<base::u8> expected;
+                loia::Vec<loia::u8> expected;
                 if (svg || pdf) {
                     auto rendered = value(doc->render(request->render_options));
-                    expected = pdf ? base::move(rendered.document) : base::move(rendered.pages[0]);
+                    expected = pdf ? loia::move(rendered.document) : loia::move(rendered.pages[0]);
                 } else {
                     expected = value(doc->export_score(request->score_options));
                 }
@@ -103,7 +103,7 @@ int main(int argc, char **argv) {
                     // The Python harness compares complete golden.describe_pdf descriptors.
                     value_fs(engrave::fs::write_file_bytes(engrave::fs::join(out, pdf ? "direct.pdf" : "direct.mscz"), expected));
                 } else if (read(path) != expected) {
-                    throw std::runtime_error(base::format("direct byte mismatch: {}/{}", fixture, fmt).c_str());
+                    throw std::runtime_error(loia::format("direct byte mismatch: {}/{}", fixture, fmt).c_str());
                 }
             }
         }

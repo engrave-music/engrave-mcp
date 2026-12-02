@@ -6,17 +6,17 @@
 #include <string_view>
 #include <variant>
 
-#include <base/array.h>
-#include <base/box.h>
-#include <base/fmt.h>
-#include <base/json_reflect.h>
-#include <base/optional.h>
-#include <base/str_view.h>
-#include <base/string.h>
-#include <base/traits.h>
-#include <base/utility.h>
 #include <engrave/fn.h>
 #include <gtest/gtest.h>
+#include <loia/array.h>
+#include <loia/box.h>
+#include <loia/fmt.h>
+#include <loia/json_reflect.h>
+#include <loia/optional.h>
+#include <loia/str_view.h>
+#include <loia/string.h>
+#include <loia/traits.h>
+#include <loia/utility.h>
 
 #include "arguments.h"
 #include "containers.h"
@@ -28,29 +28,29 @@
 namespace {
 using namespace music::api;
 
-template <base::usize I>
+template <loia::usize I>
 Json mock_handler(void *, const Json &) {
     return I;
 }
 
-template <base::usize... I>
-constexpr HandlerTable handlers(base::IndexSeq<I...>) {
+template <loia::usize... I>
+constexpr HandlerTable handlers(loia::IndexSeq<I...>) {
     return {&mock_handler<I>...};
 }
 
 TEST(Registry, SyntheticPublicationBoundary) {
     // Synthetic artifact lists cross the real 16 MiB budget without
     // rendering thousands of pages or relying on host path-length limits.
-    constexpr base::usize limit = 16u * 1024u * 1024u;
+    constexpr loia::usize limit = 16u * 1024u * 1024u;
     Json payload = music::json_obj(
         {{"ok", true}, {"source_revision", "1"}, {"artifacts", music::make_array()}, {"export_warnings", music::make_array()}});
-    const base::String path = "/" + base::String::repeated('"', 3000) + "/page.svg";
+    const loia::String path = "/" + loia::String::repeated('"', 3000) + "/page.svg";
     const Json artifact = music::json_obj({{"mime", "image/svg+xml"}, {"path", path}, {"size", "1"}});
     auto report = [&](int count) {
         music::JsonArray artifacts;
-        artifacts.reserve(static_cast<base::usize>(count));
+        artifacts.reserve(static_cast<loia::usize>(count));
         for (int page = 0; page < count; ++page) artifacts.push_back(artifact);
-        music::json_set(payload, "artifacts", Json(base::move(artifacts)));
+        music::json_set(payload, "artifacts", Json(loia::move(artifacts)));
         return music::export_report_bound(payload);
     };
     int low = 0, high = 4096;
@@ -66,7 +66,7 @@ TEST(Registry, SyntheticPublicationBoundary) {
     const auto over = report(high), under = report(low);
     EXPECT_LE(under, limit);
     EXPECT_GT(over, limit);
-    const base::String id = base::String::repeated('x', transport_request_limit - 256);
+    const loia::String id = loia::String::repeated('x', transport_request_limit - 256);
     Json legacy_response = music::json_obj({{"jsonrpc", "2.0"}, {"id", id}, {"result", music::make_tool_result(payload)}});
     EXPECT_LE(music::dump_json(legacy_response).size() + 1, limit);
     Json modern_response = legacy_response;
@@ -79,16 +79,16 @@ TEST(Registry, SyntheticPublicationBoundary) {
         music::make_tool_result(music::json_obj({{"ok", false},
                                                  {"error", music::json_obj({{"code", "EngineFailure"},
                                                                             {"message", "Completed export wrapper failed"},
-                                                                            {"published_artifacts", base::move(paths)}})}}));
+                                                                            {"published_artifacts", loia::move(paths)}})}}));
     music::add_modern_result_fields(fallback_result);
-    Json fallback_response = music::json_obj({{"jsonrpc", "2.0"}, {"id", id}, {"result", base::move(fallback_result)}});
+    Json fallback_response = music::json_obj({{"jsonrpc", "2.0"}, {"id", id}, {"result", loia::move(fallback_result)}});
     EXPECT_LE(music::dump_json(fallback_response).size() + 1, limit);
 
     const Json small = music::json_obj(
         {{"ok", true}, {"source_revision", "1"}, {"artifacts", music::json_array({artifact})}, {"export_warnings", music::make_array()}});
     Json small_result = music::make_tool_result(small);
     music::add_modern_result_fields(small_result);
-    Json small_response = music::json_obj({{"jsonrpc", "2.0"}, {"id", id}, {"result", base::move(small_result)}});
+    Json small_response = music::json_obj({{"jsonrpc", "2.0"}, {"id", id}, {"result", loia::move(small_result)}});
     EXPECT_LE(music::dump_json(small_response).size() + 1, music::export_report_bound(small));
 }
 
@@ -100,7 +100,7 @@ TEST(Registry, MusicSummaryAndTypedEvents) {
     EXPECT_EQ(music::json_sv(result["content"][0]["text"]), "Bar 1  s1v1 Eb4:3/4");
     EXPECT_EQ(music::json_as<Json>(result["structuredContent"]["measures"][0]), bar);
     EXPECT_FALSE(result["structuredContent"].contains("summary"));
-    const Json large = music::json_obj({{"ok", true}, {"types", music::json_array(base::String::repeated('x', 300u * 1024u))}});
+    const Json large = music::json_obj({{"ok", true}, {"types", music::json_array(loia::String::repeated('x', 300u * 1024u))}});
     const auto large_structured = music::make_tool_result(large);
     EXPECT_LT(music::json_sv(large_structured["content"][0]["text"]).size(), 1024u);
     EXPECT_EQ(music::json_at(large_structured, "structuredContent"), large);
@@ -128,9 +128,9 @@ TEST(Registry, DslSchemaDescribesItsEntryGrammar) {
 }
 
 TEST(Registry, InvalidUtf8Replacement) {
-    const base::String invalid = base::String("bad") + "\xFF" + "\xFE" + "tail";
-    const base::String replaced = music::replace_invalid_utf8(invalid);
-    EXPECT_EQ(replaced, base::String("bad") + "\xEF\xBF\xBD\xEF\xBF\xBD" + "tail");
+    const loia::String invalid = loia::String("bad") + "\xFF" + "\xFE" + "tail";
+    const loia::String replaced = music::replace_invalid_utf8(invalid);
+    EXPECT_EQ(replaced, loia::String("bad") + "\xEF\xBF\xBD\xEF\xBF\xBD" + "tail");
     EXPECT_EQ(music::replace_invalid_utf8("x\xE2\x82"), "x\xEF\xBF\xBD");
     EXPECT_EQ(music::replace_invalid_utf8("caf\xC3\xA9"), "caf\xC3\xA9");
     EXPECT_FALSE(music::valid_utf8(invalid));
@@ -145,13 +145,13 @@ TEST(Registry, InvalidUtf8Replacement) {
     const auto wrapped = music::dump_json(music::make_tool_result(payload));
     EXPECT_TRUE(music::valid_utf8(wrapped));
 
-    const base::String bad_key = base::String("k") + "\x80" + "y";
-    const base::String fixed_key = music::replace_invalid_utf8(bad_key);
-    EXPECT_EQ(fixed_key, base::String("k") + "\xEF\xBF\xBD" + "y");
-    const base::String truncated_val = "x\xE2\x82";
-    const base::String fixed_val = music::replace_invalid_utf8(truncated_val);
-    const base::String inner_bad = base::String("inner_") + "\xF0\x90\x80";
-    const base::String inner_fixed = base::String("inner_") + "\xEF\xBF\xBD";
+    const loia::String bad_key = loia::String("k") + "\x80" + "y";
+    const loia::String fixed_key = music::replace_invalid_utf8(bad_key);
+    EXPECT_EQ(fixed_key, loia::String("k") + "\xEF\xBF\xBD" + "y");
+    const loia::String truncated_val = "x\xE2\x82";
+    const loia::String fixed_val = music::replace_invalid_utf8(truncated_val);
+    const loia::String inner_bad = loia::String("inner_") + "\xF0\x90\x80";
+    const loia::String inner_fixed = loia::String("inner_") + "\xEF\xBF\xBD";
 
     const music::Json nested_invalid =
         music::json_obj({{bad_key, invalid},
@@ -192,9 +192,9 @@ TEST(Registry, InvalidUtf8Replacement) {
 
 TEST(Registry, Handlers) {
     EXPECT_NO_THROW(validate_registry());
-    auto bound = handlers(base::MakeIndexSeq<static_cast<base::usize>(HandlerId::COUNT)>{});
+    auto bound = handlers(loia::MakeIndexSeq<static_cast<loia::usize>(HandlerId::COUNT)>{});
     EXPECT_NO_THROW(validate_handlers(bound));
-    for (base::usize i = 0; i < bound.size(); ++i) {
+    for (loia::usize i = 0; i < bound.size(); ++i) {
         auto missing = bound;
         missing[i] = nullptr;
         EXPECT_THROW(validate_handlers(missing), std::logic_error);
@@ -214,29 +214,29 @@ int add_two(int x) noexcept { return x + 2; }
 
 TEST(Vocabulary, FnRefAndUniqueFn) {
     static_assert(sizeof(music::FnRef<int(int)>) == 2 * sizeof(void *));
-    static_assert(sizeof(base::Optional<music::FnRef<int(int)>>) == 2 * sizeof(void *));
-    static_assert(base::is_trivially_copyable_v<music::FnRef<int(int)>>);
-    static_assert(base::is_trivially_copyable_v<base::Optional<music::FnRef<int(int)>>>);
-    static_assert(!base::is_default_constructible_v<music::FnRef<int(int)>>);
-    static_assert(!base::is_constructible_v<music::FnRef<int(int)>, base::nullptr_t>);
-    static_assert(!base::is_assignable_v<music::FnRef<int(int)> &, decltype(&add_two)>);
-    static_assert(!base::is_constructible_v<music::FnRef<const int &(int)>, decltype(&add_two)>);
-    static_assert(base::is_constructible_v<music::FnRef<int(int)>, music::FnRef<int(int) const noexcept>>);
-    static_assert(!base::is_constructible_v<music::FnRef<int(int) const>, music::FnRef<int(int)>>);
-    static_assert(!base::is_constructible_v<music::UniqueFn<int(int)>, music::FnRef<int(int)>>);
-    static_assert(!base::is_constructible_v<music::UniqueFn<int(int) const>, music::FnRef<int(int)>>);
-    static_assert(!base::is_assignable_v<music::UniqueFn<int(int)> &, music::FnRef<int(int)>>);
+    static_assert(sizeof(loia::Optional<music::FnRef<int(int)>>) == 2 * sizeof(void *));
+    static_assert(loia::is_trivially_copyable_v<music::FnRef<int(int)>>);
+    static_assert(loia::is_trivially_copyable_v<loia::Optional<music::FnRef<int(int)>>>);
+    static_assert(!loia::is_default_constructible_v<music::FnRef<int(int)>>);
+    static_assert(!loia::is_constructible_v<music::FnRef<int(int)>, loia::nullptr_t>);
+    static_assert(!loia::is_assignable_v<music::FnRef<int(int)> &, decltype(&add_two)>);
+    static_assert(!loia::is_constructible_v<music::FnRef<const int &(int)>, decltype(&add_two)>);
+    static_assert(loia::is_constructible_v<music::FnRef<int(int)>, music::FnRef<int(int) const noexcept>>);
+    static_assert(!loia::is_constructible_v<music::FnRef<int(int) const>, music::FnRef<int(int)>>);
+    static_assert(!loia::is_constructible_v<music::UniqueFn<int(int)>, music::FnRef<int(int)>>);
+    static_assert(!loia::is_constructible_v<music::UniqueFn<int(int) const>, music::FnRef<int(int)>>);
+    static_assert(!loia::is_assignable_v<music::UniqueFn<int(int)> &, music::FnRef<int(int)>>);
 
-    base::Optional<music::FnRef<int(int)>> empty_ref;
+    loia::Optional<music::FnRef<int(int)>> empty_ref;
     EXPECT_FALSE(empty_ref.has_value());
 
     music::FnRef<int(int) const noexcept> strict_ref(add_two);
     music::FnRef<int(int)> widened_ref(strict_ref);
     EXPECT_EQ(widened_ref(5), 7);
-    base::Optional<music::FnRef<int(int)>> opt_ref = strict_ref;
+    loia::Optional<music::FnRef<int(int)>> opt_ref = strict_ref;
     ASSERT_TRUE(opt_ref.has_value());
     EXPECT_EQ((*opt_ref)(5), 7);
-    opt_ref = base::nullopt;
+    opt_ref = loia::nullopt;
     EXPECT_FALSE(opt_ref.has_value());
 
     int (*null_fn)(int) = nullptr;
@@ -257,7 +257,7 @@ TEST(Vocabulary, FnRefAndUniqueFn) {
     const music::UniqueFn<int(NonMovableArg) const noexcept> read_arg = [](NonMovableArg &&arg) noexcept { return arg.value; };
     EXPECT_EQ(read_arg(NonMovableArg{29}), 29);
 
-    music::UniqueFn<int(int)> owned = [bias = base::make_box<int>(10)](int x) mutable {
+    music::UniqueFn<int(int)> owned = [bias = loia::make_box<int>(10)](int x) mutable {
         *bias += x;
         return *bias;
     };
@@ -311,7 +311,7 @@ TEST(Vocabulary, FnRefAndUniqueFn) {
 
     // Non-empty wrapper conversion and const/noexcept qualification dispatch and rejection.
     music::UniqueFn<int(int) const> strict_unique = [](int x) { return x * 5; };
-    music::UniqueFn<int(int)> widened_unique = base::move(strict_unique);
+    music::UniqueFn<int(int)> widened_unique = loia::move(strict_unique);
     EXPECT_FALSE(static_cast<bool>(strict_unique));
     ASSERT_TRUE(static_cast<bool>(widened_unique));
     EXPECT_EQ(widened_unique(4), 20);
@@ -329,8 +329,8 @@ TEST(Vocabulary, FnRefAndUniqueFn) {
 
     auto mutable_only = [n = 0]() mutable { return ++n; };
     auto throwing_fn = []() { return 1; };
-    static_assert(!base::is_constructible_v<music::UniqueFn<int() const>, decltype(mutable_only)>);
-    static_assert(!base::is_constructible_v<music::UniqueFn<int() noexcept>, decltype(throwing_fn)>);
+    static_assert(!loia::is_constructible_v<music::UniqueFn<int() const>, decltype(mutable_only)>);
+    static_assert(!loia::is_constructible_v<music::UniqueFn<int() noexcept>, decltype(throwing_fn)>);
 
     int acc = 5;
     auto bump = [&acc](int delta) {
@@ -342,10 +342,10 @@ TEST(Vocabulary, FnRefAndUniqueFn) {
     EXPECT_EQ(acc, 9);
 
     static_assert(sizeof(engrave::FnRef<bool()>) == 2 * sizeof(void *));
-    static_assert(sizeof(base::Optional<engrave::FnRef<bool()>>) == 2 * sizeof(void *));
-    static_assert(base::is_trivially_copyable_v<engrave::FnRef<bool()>>);
-    static_assert(!base::is_default_constructible_v<engrave::FnRef<bool()>>);
-    static_assert(!base::is_assignable_v<engrave::FnRef<bool()> &, decltype(bump)>);
+    static_assert(sizeof(loia::Optional<engrave::FnRef<bool()>>) == 2 * sizeof(void *));
+    static_assert(loia::is_trivially_copyable_v<engrave::FnRef<bool()>>);
+    static_assert(!loia::is_default_constructible_v<engrave::FnRef<bool()>>);
+    static_assert(!loia::is_assignable_v<engrave::FnRef<bool()> &, decltype(bump)>);
     engrave::FnRef<int(int)> public_ref(bump);
     EXPECT_EQ(public_ref(2), 11);
 
@@ -364,9 +364,9 @@ TEST(Vocabulary, FnRefAndUniqueFn) {
         int bump(int x) const { return value + x; }
     };
 
-    static_assert(!base::is_constructible_v<music::FnRef<int(const MemberProbe &, int)>, decltype(&MemberProbe::bump)>);
-    static_assert(!base::is_constructible_v<engrave::FnRef<int(const MemberProbe &)>, decltype(&MemberProbe::value)>);
-    static_assert(base::is_constructible_v<music::FnRef<int(const MemberProbe &, int)>, music::NontypeT<&MemberProbe::bump>>);
+    static_assert(!loia::is_constructible_v<music::FnRef<int(const MemberProbe &, int)>, decltype(&MemberProbe::bump)>);
+    static_assert(!loia::is_constructible_v<engrave::FnRef<int(const MemberProbe &)>, decltype(&MemberProbe::value)>);
+    static_assert(loia::is_constructible_v<music::FnRef<int(const MemberProbe &, int)>, music::NontypeT<&MemberProbe::bump>>);
 
     const music::Json empty_json = "";
     const char *null_cstr = nullptr;
@@ -377,23 +377,23 @@ TEST(Vocabulary, FnRefAndUniqueFn) {
 }
 
 TEST(Vocabulary, UniqueFnStorage) {
-    using AddressFn = music::UniqueFn<base::uptr() const noexcept>;
+    using AddressFn = music::UniqueFn<loia::uptr() const noexcept>;
     static_assert(sizeof(AddressFn) == 4 * sizeof(void *));
     static_assert(alignof(AddressFn) == alignof(void *));
-    static_assert(base::is_nothrow_move_constructible_v<AddressFn>);
-    static_assert(base::is_nothrow_move_assignable_v<AddressFn>);
+    static_assert(loia::is_nothrow_move_constructible_v<AddressFn>);
+    static_assert(loia::is_nothrow_move_assignable_v<AddressFn>);
 
-    AddressFn small = [value = 17]() noexcept { return reinterpret_cast<base::uptr>(&value); };
+    AddressFn small = [value = 17]() noexcept { return reinterpret_cast<loia::uptr>(&value); };
     const auto small_address = small();
-    AddressFn moved_small = base::move(small);
+    AddressFn moved_small = loia::move(small);
     EXPECT_FALSE(small);
     EXPECT_NE(moved_small(), small_address);
 
-    music::UniqueFn<int()> move_only = [value = base::make_box<int>(19)] { return *value; };
-    auto moved_only = base::move(move_only);
+    music::UniqueFn<int()> move_only = [value = loia::make_box<int>(19)] { return *value; };
+    auto moved_only = loia::move(move_only);
     EXPECT_FALSE(move_only);
     auto &same = moved_only;
-    moved_only = base::move(same);
+    moved_only = loia::move(same);
     ASSERT_TRUE(moved_only);
     EXPECT_EQ(moved_only(), 19);
 
@@ -404,11 +404,11 @@ TEST(Vocabulary, UniqueFnStorage) {
     };
 
     struct LargeTarget {
-        base::Array<int, 32> values;
-        base::Box<Lifetime> lifetime;
+        loia::Array<int, 32> values;
+        loia::Box<Lifetime> lifetime;
 
-        int operator()(base::uptr &address) const {
-            address = reinterpret_cast<base::uptr>(this);
+        int operator()(loia::uptr &address) const {
+            address = reinterpret_cast<loia::uptr>(this);
             return values.front();
         }
     };
@@ -417,12 +417,12 @@ TEST(Vocabulary, UniqueFnStorage) {
 
     int destructions = 0;
     {
-        music::UniqueFn<int(base::uptr &) const> large = LargeTarget{{23}, base::make_box<Lifetime>(destructions)};
-        base::uptr address = 0;
+        music::UniqueFn<int(loia::uptr &) const> large = LargeTarget{{23}, loia::make_box<Lifetime>(destructions)};
+        loia::uptr address = 0;
         EXPECT_EQ(large(address), 23);
-        auto moved_large = base::move(large);
+        auto moved_large = loia::move(large);
         EXPECT_FALSE(large);
-        base::uptr moved_address = 0;
+        loia::uptr moved_address = 0;
         EXPECT_EQ(moved_large(moved_address), 23);
         EXPECT_EQ(moved_address, address);
         EXPECT_EQ(destructions, 0);
@@ -431,36 +431,36 @@ TEST(Vocabulary, UniqueFnStorage) {
 
     // Over-aligned target with sizeof <= SBO size still falls back to aligned global heap allocation.
     struct alignas(16) SmallAlignedTarget {
-        base::u64 a = 1;
-        base::u64 b = 2;
+        loia::u64 a = 1;
+        loia::u64 b = 2;
 
-        base::uptr operator()() const noexcept { return reinterpret_cast<base::uptr>(this); }
+        loia::uptr operator()() const noexcept { return reinterpret_cast<loia::uptr>(this); }
     };
 
     static_assert(sizeof(SmallAlignedTarget) <= 3 * sizeof(void *));
     AddressFn small_aligned = SmallAlignedTarget{};
     const auto small_aligned_addr = small_aligned();
     EXPECT_EQ(small_aligned_addr % 16, 0u);
-    AddressFn moved_small_aligned = base::move(small_aligned);
+    AddressFn moved_small_aligned = loia::move(small_aligned);
     EXPECT_FALSE(small_aligned);
     EXPECT_EQ(moved_small_aligned(), small_aligned_addr);
 
     struct alignas(64) AlignedTarget {
-        base::uptr operator()() const noexcept { return reinterpret_cast<base::uptr>(this); }
+        loia::uptr operator()() const noexcept { return reinterpret_cast<loia::uptr>(this); }
     };
 
     AddressFn aligned = AlignedTarget{};
     const auto aligned_address = aligned();
     EXPECT_EQ(aligned_address % 64, 0u);
-    AddressFn moved_aligned = base::move(aligned);
+    AddressFn moved_aligned = loia::move(aligned);
     EXPECT_FALSE(aligned);
     EXPECT_EQ(moved_aligned(), aligned_address);
 
     // Heap allocation uses ::new / ::delete and ignores class-specific operator new overrides.
     struct NullClassNewTarget {
-        base::Array<int, 16> pad{};
+        loia::Array<int, 16> pad{};
 
-        static void *operator new(base::usize) noexcept { return nullptr; }
+        static void *operator new(loia::usize) noexcept { return nullptr; }
 
         static void operator delete(void *) noexcept {}
 
@@ -468,9 +468,9 @@ TEST(Vocabulary, UniqueFnStorage) {
     };
 
     struct DeletedClassNewTarget {
-        base::Array<int, 16> pad{};
+        loia::Array<int, 16> pad{};
 
-        static void *operator new(base::usize) = delete;
+        static void *operator new(loia::usize) = delete;
         static void operator delete(void *) = delete;
 
         int operator()() const { return 79; }
@@ -502,14 +502,14 @@ TEST(Vocabulary, UniqueFnFailedReplacement) {
     };
 
     using Fn = music::UniqueFn<int() noexcept>;
-    static_assert(base::is_nothrow_move_constructible_v<Fn>);
-    static_assert(base::is_nothrow_move_assignable_v<Fn>);
+    static_assert(loia::is_nothrow_move_constructible_v<Fn>);
+    static_assert(loia::is_nothrow_move_assignable_v<Fn>);
 
     ThrowingTarget source;
     Fn original = source;
-    Fn moved = base::move(original);
+    Fn moved = loia::move(original);
     EXPECT_FALSE(original);
-    original = base::move(moved);
+    original = loia::move(moved);
     EXPECT_FALSE(moved);
     ASSERT_TRUE(original);
     EXPECT_EQ(original(), 31);
@@ -531,7 +531,7 @@ TEST(Vocabulary, UniqueFnReentrantReplacement) {
         OnDestroy(Fn &fn, int &count, void (*action)(Fn &)) : owner(&fn), destructions(&count), callback(action) {}
 
         OnDestroy(OnDestroy &&other) noexcept
-            : owner(base::exchange(other.owner, nullptr)), destructions(base::exchange(other.destructions, nullptr)),
+            : owner(loia::exchange(other.owner, nullptr)), destructions(loia::exchange(other.destructions, nullptr)),
               callback(other.callback) {}
 
         ~OnDestroy() {
@@ -566,7 +566,7 @@ TEST(Vocabulary, UniqueFnReentrantReplacement) {
         owner = [] { return 43; };
     });
     Fn incoming = [] { return 41; };
-    fn = base::move(incoming);
+    fn = loia::move(incoming);
     EXPECT_FALSE(incoming);
     EXPECT_EQ(assign_destructions, 1);
     ASSERT_TRUE(fn);
@@ -574,11 +574,11 @@ TEST(Vocabulary, UniqueFnReentrantReplacement) {
 
     // A non-trivially-destructible target with defaulted move ctor must neither double-destroy nor corrupt storage on move-assign.
     struct ReentrantDefaultedMove {
-        base::Optional<base::Box<int>> live;
+        loia::Optional<loia::Box<int>> live;
         Fn *owner;
         int *destructions;
 
-        ReentrantDefaultedMove(base::Box<int> v, Fn *o, int *d) noexcept : live(base::move(v)), owner(o), destructions(d) {}
+        ReentrantDefaultedMove(loia::Box<int> v, Fn *o, int *d) noexcept : live(loia::move(v)), owner(o), destructions(d) {}
 
         ReentrantDefaultedMove(ReentrantDefaultedMove &&) noexcept = default;
 
@@ -590,7 +590,7 @@ TEST(Vocabulary, UniqueFnReentrantReplacement) {
                 if (owner) {
                     EXPECT_TRUE(*owner);
                     EXPECT_EQ((*owner)(), 61);
-                    *owner = [p = base::make_box<int>(67)] { return *p; };
+                    *owner = [p = loia::make_box<int>(67)] { return *p; };
                 }
             }
         }
@@ -599,9 +599,9 @@ TEST(Vocabulary, UniqueFnReentrantReplacement) {
     };
 
     int defaulted_destructions = 0;
-    fn = ReentrantDefaultedMove(base::make_box<int>(59), &fn, &defaulted_destructions);
+    fn = ReentrantDefaultedMove(loia::make_box<int>(59), &fn, &defaulted_destructions);
     Fn rhs = [] { return 61; };
-    fn = base::move(rhs);
+    fn = loia::move(rhs);
     EXPECT_FALSE(rhs);
     EXPECT_EQ(defaulted_destructions, 1);
     ASSERT_TRUE(fn);
@@ -621,7 +621,7 @@ TEST(Vocabulary, UniqueFnReentrantReplacement) {
             ScopeInstall(Fn *o, int *outer, int *inner) noexcept : owner(o), outer_count(outer), inner_count(inner) {}
 
             ScopeInstall(ScopeInstall &&other) noexcept
-                : owner(base::exchange(other.owner, nullptr)), outer_count(base::exchange(other.outer_count, nullptr)),
+                : owner(loia::exchange(other.owner, nullptr)), outer_count(loia::exchange(other.outer_count, nullptr)),
                   inner_count(other.inner_count) {}
 
             ~ScopeInstall() {
@@ -630,7 +630,7 @@ TEST(Vocabulary, UniqueFnReentrantReplacement) {
                 }
                 if (owner) {
                     int *count = inner_count;
-                    *owner = [guard = base::make_defer([count] { ++(*count); })] { return guard.active() ? 1 : 0; };
+                    *owner = [guard = loia::make_defer([count] { ++(*count); })] { return guard.active() ? 1 : 0; };
                 }
             }
 
@@ -668,29 +668,29 @@ TEST(Vocabulary, HashContainersTransparentStringLookup) {
     EXPECT_EQ(it->second, 2);
     EXPECT_EQ(map.find(std::string_view("gamma")), map.end());
 
-    music::HashMap<base::String, int> bmap;
+    music::HashMap<loia::String, int> bmap;
     bmap.emplace("alpha", 1);
     bmap.emplace("beta", 2);
-    const base::StrView bkey = "beta";
+    const loia::StrView bkey = "beta";
     auto bit = bmap.find(bkey);
     ASSERT_NE(bit, bmap.end());
     EXPECT_EQ(bit->second, 2);
-    EXPECT_EQ(bmap.find(base::StrView("gamma")), bmap.end());
+    EXPECT_EQ(bmap.find(loia::StrView("gamma")), bmap.end());
 
     music::HashSet<std::string> set;
     set.insert("token-1");
     EXPECT_TRUE(set.contains(std::string_view("token-1")));
     EXPECT_FALSE(set.contains(std::string_view("token-2")));
 
-    music::HashSet<base::String> bset;
+    music::HashSet<loia::String> bset;
     bset.insert("token-1");
-    EXPECT_TRUE(bset.contains(base::StrView("token-1")));
-    EXPECT_FALSE(bset.contains(base::StrView("token-2")));
+    EXPECT_TRUE(bset.contains(loia::StrView("token-1")));
+    EXPECT_FALSE(bset.contains(loia::StrView("token-2")));
 
     music::SegmentedHashMap<std::string, int> smap;
     smap.emplace("one", 11);
     auto &ref = smap.at("one");
-    for (int i = 0; i < 64; ++i) smap.emplace(music::to_std_string(base::format("k{}", i)), i);
+    for (int i = 0; i < 64; ++i) smap.emplace(music::to_std_string(loia::format("k{}", i)), i);
     EXPECT_EQ(&smap.find(std::string_view("one"))->second, &ref);
 
     music::SegmentedHashSet<std::string> sset;
@@ -725,7 +725,7 @@ TEST(Vocabulary, SortedJsonObject) {
     const std::string_view sv = "mu";
     EXPECT_TRUE(obj.contains(sv));
     EXPECT_EQ(music::json_value<int>(obj, sv, -1), 2);
-    EXPECT_EQ(obj[sv].try_int<int>(), base::Optional<int>(2));
+    EXPECT_EQ(obj[sv].try_int<int>(), loia::Optional<int>(2));
     EXPECT_FALSE(obj["missing"][0]["deep"].exists());
     EXPECT_EQ(obj["missing"][0]["deep"].i64_or(99), 99);
     music::json_erase(obj, sv);
@@ -740,14 +740,14 @@ TEST(Vocabulary, SortedJsonObject) {
     const auto parsed = music::parse_json(R"({"b":2,"a":1,"nested":{"y":true,"x":null}})");
     ASSERT_TRUE(parsed.has_value());
     EXPECT_TRUE(parsed->is_sorted_object());
-    EXPECT_EQ((*parsed)["nested"]["y"].try_bool(), base::Optional<bool>(true));
+    EXPECT_EQ((*parsed)["nested"]["y"].try_bool(), loia::Optional<bool>(true));
     EXPECT_TRUE((*parsed)["nested"]["x"].is_null());
     EXPECT_EQ(music::dump_json(*parsed), R"({"a":1,"b":2,"nested":{"x":null,"y":true}})");
 
     // Nested sub-object self-assignment must survive destroying the outer map.
     music::Json moved_nested = *parsed;
     ASSERT_NE(moved_nested.find("nested"), nullptr);
-    moved_nested = base::move(*moved_nested.find("nested"));
+    moved_nested = loia::move(*moved_nested.find("nested"));
     EXPECT_EQ(music::dump_json(moved_nested), R"({"x":null,"y":true})");
 
     music::Json copied_nested = *parsed;
@@ -761,19 +761,19 @@ TEST(Vocabulary, SortedJsonObject) {
     EXPECT_EQ(music::dump_json(empty_child_owner), "{}");
 }
 
-TEST(Vocabulary, BaseStringHashAndNullEmptyStrView) {
-    const base::StrView null_empty{};
+TEST(Vocabulary, LoiaStringHashAndNullEmptyStrView) {
+    const loia::StrView null_empty{};
     ASSERT_EQ(null_empty.data(), nullptr);
     ASSERT_EQ(null_empty.size(), 0u);
 
-    const base::StrView lit_empty{""};
-    const base::String owned_empty;
-    const base::StrView key_sv{"tempo"};
-    const base::String key_owned{"tempo"};
+    const loia::StrView lit_empty{""};
+    const loia::String owned_empty;
+    const loia::StrView key_sv{"tempo"};
+    const loia::String key_owned{"tempo"};
 
     music::TransparentStringHash transparent_hash;
-    ankerl::unordered_dense::hash<base::StrView> sv_hash;
-    ankerl::unordered_dense::hash<base::String> str_hash;
+    ankerl::unordered_dense::hash<loia::StrView> sv_hash;
+    ankerl::unordered_dense::hash<loia::String> str_hash;
 
     EXPECT_EQ(transparent_hash(null_empty), transparent_hash(lit_empty));
     EXPECT_EQ(transparent_hash(null_empty), transparent_hash(owned_empty));
@@ -781,19 +781,19 @@ TEST(Vocabulary, BaseStringHashAndNullEmptyStrView) {
     EXPECT_EQ(sv_hash(null_empty), str_hash(owned_empty));
     EXPECT_EQ(sv_hash(key_sv), str_hash(key_owned));
 
-    ankerl::unordered_dense::map<base::String, int> dense_owned;
+    ankerl::unordered_dense::map<loia::String, int> dense_owned;
     dense_owned.emplace(owned_empty, 7);
     dense_owned.emplace(key_owned, 120);
     EXPECT_EQ(dense_owned.at(owned_empty), 7);
     EXPECT_EQ(dense_owned.at(key_owned), 120);
 
-    ankerl::unordered_dense::map<base::StrView, int> dense_view;
+    ankerl::unordered_dense::map<loia::StrView, int> dense_view;
     dense_view.emplace(lit_empty, 9);
     dense_view.emplace(key_sv, 140);
     EXPECT_EQ(dense_view.at(null_empty), 9);
     EXPECT_EQ(dense_view.at(key_sv), 140);
 
-    music::HashMap<base::String, int> transparent_map;
+    music::HashMap<loia::String, int> transparent_map;
     transparent_map.emplace(owned_empty, 11);
     transparent_map.emplace(key_owned, 88);
     const auto it_empty = transparent_map.find(null_empty);
@@ -809,7 +809,7 @@ TEST(Vocabulary, HostWireStructsAndEnumCodec) {
     using namespace music::api::detail::args_wire;
 
     // ScoreOpenArgs: single-sourced strict_ids default, enum decode, cross-field validation.
-    const auto open_ok = base::from_json_dom<ScoreOpenArgs>(
+    const auto open_ok = loia::from_json_dom<ScoreOpenArgs>(
         music::json_obj({{"path", "scores/nocturne.mnx"}, {"format", "mnx"}, {"filename_hint", "nocturne.mnx"}}));
     ASSERT_TRUE(open_ok) << open_ok.error().detail.c_str();
     ASSERT_TRUE(open_ok->path.has_value());
@@ -819,38 +819,38 @@ TEST(Vocabulary, HostWireStructsAndEnumCodec) {
     EXPECT_EQ(open_ok->format.value(), engrave::Format::MNX);
     EXPECT_FALSE(open_ok->strict_ids);
 
-    const auto open_null_path = base::from_json_dom<ScoreOpenArgs>(music::json_obj({{"path", nullptr}}));
+    const auto open_null_path = loia::from_json_dom<ScoreOpenArgs>(music::json_obj({{"path", nullptr}}));
     ASSERT_FALSE(open_null_path);
-    EXPECT_EQ(open_null_path.error().code, base::JsonErrorCode::ExpectedString);
+    EXPECT_EQ(open_null_path.error().code, loia::JsonErrorCode::ExpectedString);
     EXPECT_EQ(decode_error(open_null_path.error()).message, "path: wrong type; expected a string");
 
-    const auto open_both = base::from_json_dom<ScoreOpenArgs>(music::json_obj({{"path", "a.mscz"}, {"data", "AAAA"}}));
+    const auto open_both = loia::from_json_dom<ScoreOpenArgs>(music::json_obj({{"path", "a.mscz"}, {"data", "AAAA"}}));
     ASSERT_FALSE(open_both);
-    EXPECT_EQ(open_both.error().code, base::JsonErrorCode::ConstraintViolated);
+    EXPECT_EQ(open_both.error().code, loia::JsonErrorCode::ConstraintViolated);
     EXPECT_EQ(decode_error(open_both.error()).message, "path: ambiguous source; expected exactly one of path or data");
 
-    const auto open_bad_fmt = base::from_json_dom<ScoreOpenArgs>(music::json_obj({{"path", "a.mscz"}, {"format", "aac"}}));
+    const auto open_bad_fmt = loia::from_json_dom<ScoreOpenArgs>(music::json_obj({{"path", "a.mscz"}, {"format", "aac"}}));
     ASSERT_FALSE(open_bad_fmt);
-    EXPECT_EQ(open_bad_fmt.error().code, base::JsonErrorCode::ConstraintViolated);
+    EXPECT_EQ(open_bad_fmt.error().code, loia::JsonErrorCode::ConstraintViolated);
     EXPECT_EQ(decode_error(open_bad_fmt.error()).message, "format: invalid choice; expected a listed token");
 
     // RuntimeInfoArgs: single-sourced scope default + selector invariants.
-    const auto info_default = base::from_json_dom<RuntimeInfoArgs>(music::make_object());
+    const auto info_default = loia::from_json_dom<RuntimeInfoArgs>(music::make_object());
     ASSERT_TRUE(info_default) << info_default.error().detail.c_str();
     EXPECT_EQ(info_default->scope, RuntimeScope::OVERVIEW);
     EXPECT_FALSE(info_default->query.has_value());
 
-    const auto info_null_scope = base::from_json_dom<RuntimeInfoArgs>(music::json_obj({{"scope", nullptr}}));
+    const auto info_null_scope = loia::from_json_dom<RuntimeInfoArgs>(music::json_obj({{"scope", nullptr}}));
     ASSERT_FALSE(info_null_scope);
-    EXPECT_EQ(info_null_scope.error().code, base::JsonErrorCode::ExpectedString);
+    EXPECT_EQ(info_null_scope.error().code, loia::JsonErrorCode::ExpectedString);
     EXPECT_EQ(decode_error(info_null_scope.error()).message, "scope: wrong type; expected a string");
 
-    const auto info_bad_selector = base::from_json_dom<RuntimeInfoArgs>(music::json_obj({{"scope", "templates"}, {"query", "piano"}}));
+    const auto info_bad_selector = loia::from_json_dom<RuntimeInfoArgs>(music::json_obj({{"scope", "templates"}, {"query", "piano"}}));
     ASSERT_FALSE(info_bad_selector);
     EXPECT_EQ(decode_error(info_bad_selector.error()).message, "query: invalid selector; expected scope instruments");
 
     // ExportOptionsWire + AudioTrackWire: variant SoundFontSelector, bit_depth check, range checks.
-    const auto opts_ok = base::from_json_dom<ExportOptionsWire>(
+    const auto opts_ok = loia::from_json_dom<ExportOptionsWire>(
         music::json_obj({{"bit_depth", 24},
                          {"master_volume_db", -3.5},
                          {"tracks", music::json_array({music::json_obj({{"track", 0}, {"soundfont", "piano.sf3"}, {"mute", true}}),
@@ -862,40 +862,40 @@ TEST(Vocabulary, HostWireStructsAndEnumCodec) {
     ASSERT_TRUE(opts_ok->tracks.has_value());
     ASSERT_EQ(opts_ok->tracks.value().size(), 3u);
     ASSERT_TRUE(opts_ok->tracks.value()[0].soundfont.has_value());
-    EXPECT_EQ(std::get<base::String>(opts_ok->tracks.value()[0].soundfont.value()), "piano.sf3");
+    EXPECT_EQ(std::get<loia::String>(opts_ok->tracks.value()[0].soundfont.value()), "piano.sf3");
     ASSERT_TRUE(opts_ok->tracks.value()[1].soundfont.has_value());
     EXPECT_EQ(std::get<music::i32>(opts_ok->tracks.value()[1].soundfont.value()), 0);
     EXPECT_TRUE(opts_ok->tracks.value()[2].soundfont.is_null());
 
-    const auto opts_bad_depth = base::from_json_dom<ExportOptionsWire>(music::json_obj({{"bit_depth", 12}}));
+    const auto opts_bad_depth = loia::from_json_dom<ExportOptionsWire>(music::json_obj({{"bit_depth", 12}}));
     ASSERT_FALSE(opts_bad_depth);
     EXPECT_EQ(decode_error(opts_bad_depth.error(), "options").message, "options.bit_depth: invalid bit depth; expected 0, 16, 24 or 32");
 
-    const auto opts_null_depth = base::from_json_dom<ExportOptionsWire>(music::json_obj({{"bit_depth", nullptr}}));
+    const auto opts_null_depth = loia::from_json_dom<ExportOptionsWire>(music::json_obj({{"bit_depth", nullptr}}));
     ASSERT_FALSE(opts_null_depth);
-    EXPECT_EQ(opts_null_depth.error().code, base::JsonErrorCode::ExpectedInt);
+    EXPECT_EQ(opts_null_depth.error().code, loia::JsonErrorCode::ExpectedInt);
     EXPECT_EQ(decode_error(opts_null_depth.error(), "options").message, "options.bit_depth: wrong type; expected an integer");
 
-    const auto opts_null_mute = base::from_json_dom<ExportOptionsWire>(
+    const auto opts_null_mute = loia::from_json_dom<ExportOptionsWire>(
         music::json_obj({{"tracks", music::json_array({music::json_obj({{"track", 0}, {"mute", nullptr}})})}}));
     ASSERT_FALSE(opts_null_mute);
-    EXPECT_EQ(opts_null_mute.error().code, base::JsonErrorCode::ExpectedBool);
+    EXPECT_EQ(opts_null_mute.error().code, loia::JsonErrorCode::ExpectedBool);
     EXPECT_EQ(decode_error(opts_null_mute.error(), "options").message, "options.tracks[0].mute: wrong type; expected true or false");
 
     // ExportFormatWire: text and DOM enum decode match wire error wording required by audio facade tests.
-    const auto fmt_text = base::from_json<ExportFormatWire>(R"("opus")");
+    const auto fmt_text = loia::from_json<ExportFormatWire>(R"("opus")");
     ASSERT_TRUE(fmt_text) << fmt_text.error().detail.c_str();
     EXPECT_EQ(*fmt_text, ExportFormatWire::OPUS);
-    const auto fmt_bad = base::from_json_dom<ExportFormatWire>(music::Json("aac"));
+    const auto fmt_bad = loia::from_json_dom<ExportFormatWire>(music::Json("aac"));
     ASSERT_FALSE(fmt_bad);
     EXPECT_EQ(decode_error(fmt_bad.error(), "format").message, "format: invalid choice; expected a listed token");
 
     // Consolidated engrave:: reflection metadata produces sorted-key JSON.
     const engrave::PositionElement pos{7, 1.5, 2.5, 3.0, 4.0, 0};
-    EXPECT_EQ(base::to_json(pos), R"({"id":7,"page":0,"sx":3,"sy":4,"x":1.5,"y":2.5})");
-    const engrave::ExportWarning warning(base::String("W1"), base::String("dropped"),
-                                         engrave::ExportWarningObject{base::String("part"), base::String("A_A")});
-    EXPECT_EQ(music::dump_json(base::to_json_dom(warning)), R"({"code":"W1","message":"dropped","object":{"id":"A_A","kind":"part"}})");
+    EXPECT_EQ(loia::to_json(pos), R"({"id":7,"page":0,"sx":3,"sy":4,"x":1.5,"y":2.5})");
+    const engrave::ExportWarning warning(loia::String("W1"), loia::String("dropped"),
+                                         engrave::ExportWarningObject{loia::String("part"), loia::String("A_A")});
+    EXPECT_EQ(music::dump_json(loia::to_json_dom(warning)), R"({"code":"W1","message":"dropped","object":{"id":"A_A","kind":"part"}})");
 }
 
 TEST(Vocabulary, DecodeErrorMappingAndJsonGuards) {
@@ -905,39 +905,39 @@ TEST(Vocabulary, DecodeErrorMappingAndJsonGuards) {
     using music::api::detail::args_wire::ScoreOpenArgs;
 
     // Drive real header-only wire decoders so fault wording stays harmonized without pulling @engrave.
-    const auto not_obj = base::from_json_dom<ScoreCloseArgs>(music::Json(123));
+    const auto not_obj = loia::from_json_dom<ScoreCloseArgs>(music::Json(123));
     ASSERT_FALSE(not_obj);
     EXPECT_EQ(decode_error(not_obj.error()).message, "arguments: wrong type; expected an object");
 
-    const auto missing_doc = base::from_json_dom<ScoreCloseArgs>(music::make_object());
+    const auto missing_doc = loia::from_json_dom<ScoreCloseArgs>(music::make_object());
     ASSERT_FALSE(missing_doc);
     EXPECT_EQ(decode_error(missing_doc.error()).message, "document: missing field; expected a value");
 
-    const auto bad_type_doc = base::from_json_dom<ScoreCloseArgs>(music::json_obj({{"document", 42}}));
+    const auto bad_type_doc = loia::from_json_dom<ScoreCloseArgs>(music::json_obj({{"document", 42}}));
     ASSERT_FALSE(bad_type_doc);
     EXPECT_EQ(decode_error(bad_type_doc.error()).message, "document: wrong type; expected a string");
 
-    const auto unknown_key = base::from_json_dom<ScoreCloseArgs>(music::json_obj({{"document", "d1"}, {"extra", true}}));
+    const auto unknown_key = loia::from_json_dom<ScoreCloseArgs>(music::json_obj({{"document", "d1"}, {"extra", true}}));
     ASSERT_FALSE(unknown_key);
     EXPECT_EQ(decode_error(unknown_key.error()).message, "extra: unknown field; expected a supported parameter");
 
-    const auto bad_bool = base::from_json_dom<ScoreOpenArgs>(music::json_obj({{"path", "a.mscz"}, {"strict_ids", "yes"}}));
+    const auto bad_bool = loia::from_json_dom<ScoreOpenArgs>(music::json_obj({{"path", "a.mscz"}, {"strict_ids", "yes"}}));
     ASSERT_FALSE(bad_bool);
     EXPECT_EQ(decode_error(bad_bool.error()).message, "strict_ids: wrong type; expected true or false");
 
-    const auto bad_tracks = base::from_json_dom<ExportOptionsWire>(music::json_obj({{"tracks", 7}}));
+    const auto bad_tracks = loia::from_json_dom<ExportOptionsWire>(music::json_obj({{"tracks", 7}}));
     ASSERT_FALSE(bad_tracks);
     EXPECT_EQ(decode_error(bad_tracks.error(), "options").message, "options.tracks: wrong type; expected an array");
 
-    const auto dup_key = base::from_json<ScoreCloseArgs>(R"({"document":"d1","document":"d2"})");
+    const auto dup_key = loia::from_json<ScoreCloseArgs>(R"({"document":"d1","document":"d2"})");
     ASSERT_FALSE(dup_key);
     EXPECT_EQ(decode_error(dup_key.error()).message, "document: duplicate field; expected unique keys");
 
     // Unknown field names containing NUL are truncated before emitting the wire diagnostic.
-    base::JsonObject nul_obj = base::JsonObject::sorted();
+    loia::JsonObject nul_obj = loia::JsonObject::sorted();
     nul_obj.set("document", music::Json("d1"));
-    nul_obj.set(base::StrView("bad\0tail", 8), music::Json(1));
-    const auto nul_unknown = base::from_json_dom<ScoreCloseArgs>(music::Json(base::move(nul_obj)));
+    nul_obj.set(loia::StrView("bad\0tail", 8), music::Json(1));
+    const auto nul_unknown = loia::from_json_dom<ScoreCloseArgs>(music::Json(loia::move(nul_obj)));
     ASSERT_FALSE(nul_unknown);
     EXPECT_EQ(decode_error(nul_unknown.error()).message, "bad");
 

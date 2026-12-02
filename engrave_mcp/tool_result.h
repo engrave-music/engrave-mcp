@@ -3,9 +3,9 @@
 #include <cstdlib>
 #include <stdexcept>
 
-#include <base/fmt.h>
-#include <base/string.h>
-#include <base/utility.h>
+#include <loia/fmt.h>
+#include <loia/string.h>
+#include <loia/utility.h>
 
 #include "json.h"
 #include "runtime_limits.h"
@@ -33,7 +33,7 @@ inline Json make_tool_result(Json payload, bool publication = false) {
     if (test_hooks_enabled() && publication && std::getenv("ENGRAVE_MCP_TEST_THROW_WRAPPER")) {
         throw std::runtime_error("Injected failure inside completed export wrapper");
     }
-    base::String text;
+    loia::String text;
     if (const Json *summary = payload.find("summary")) {
         text = json_string(*summary);
         json_erase(payload, "summary");
@@ -43,31 +43,31 @@ inline Json make_tool_result(Json payload, bool publication = false) {
         text.assign(dumped.data(), dumped.size());
     }
     if (text.size() > (256u * 1024u)) {
-        if (const base::JsonRef e = payload["error"]) {
-            text = base::format("{}: {}", json_sv(e["code"]), json_sv(e["message"]));
+        if (const loia::JsonRef e = payload["error"]) {
+            text = loia::format("{}: {}", json_sv(e["code"]), json_sv(e["message"]));
         } else {
             text = "Result exceeds the text budget. Read structuredContent or request a smaller range.";
             for (const auto &[key, field] : payload.members()) {
-                if (field.is_array()) base::format_to(text, " {}={} items.", key.view(), field.size());
+                if (field.is_array()) loia::format_to(text, " {}={} items.", key.view(), field.size());
             }
             if (const Json *cursor = payload.find("next_cursor")) {
-                base::format_to(text, " next_cursor={}", base::StrView(music::dump_json(*cursor)));
+                loia::format_to(text, " next_cursor={}", loia::StrView(music::dump_json(*cursor)));
             }
             for (auto key : {"document", "revision", "source_revision"}) {
-                if (const Json *val = payload.find(key)) base::format_to(text, " {}={}", key, base::StrView(music::dump_json(*val)));
+                if (const Json *val = payload.find(key)) loia::format_to(text, " {}={}", key, loia::StrView(music::dump_json(*val)));
             }
         }
     }
-    base::JsonObject content_item = base::JsonObject::sorted();
+    loia::JsonObject content_item = loia::JsonObject::sorted();
     content_item.set("type", "text");
-    content_item.set("text", base::move(text));
+    content_item.set("text", loia::move(text));
 
     const auto ok = payload["ok"].try_bool();
-    base::JsonObject result = base::JsonObject::sorted();
-    result.set("content", json_array(Json(base::move(content_item))));
+    loia::JsonObject result = loia::JsonObject::sorted();
+    result.set("content", json_array(Json(loia::move(content_item))));
     result.set("isError", ok.has_value() && !*ok);
-    result.set("structuredContent", base::move(payload));
-    return Json(base::move(result));
+    result.set("structuredContent", loia::move(payload));
+    return Json(loia::move(result));
 }
 
 inline usize export_report_bound(const Json &payload) {

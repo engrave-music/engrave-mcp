@@ -1,9 +1,9 @@
 #pragma once
 
-#include <base/str_view.h>
+#include <loia/str_view.h>
 
 namespace music {
 
-inline constexpr base::StrView host_version = "0.1.0";
+inline constexpr loia::StrView host_version = "0.1.0";
 
 } // namespace music

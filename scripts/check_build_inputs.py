@@ -20,7 +20,7 @@ SHARED_BAZEL_DEPS = (
     "rules_cc",
     "xclang",
     "amc",
-    "base",
+    "loia",
     "cairo",
     "dyn",
     "fluidsynth",

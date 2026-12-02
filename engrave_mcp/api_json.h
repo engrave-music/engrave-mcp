@@ -2,15 +2,15 @@
 
 #include <variant>
 
-#include <base/array.h>
-#include <base/expected.h>
-#include <base/optional.h>
-#include <base/string.h>
-#include <base/utility.h>
-#include <base/vec.h>
 #include <engrave/document.h>
 #include <engrave/edit.h>
 #include <engrave/engine.h>
+#include <loia/array.h>
+#include <loia/expected.h>
+#include <loia/optional.h>
+#include <loia/string.h>
+#include <loia/utility.h>
+#include <loia/vec.h>
 
 #include "containers.h"
 #include "op_defs.h"
@@ -20,26 +20,26 @@
 namespace music::api {
 
 struct HostError {
-    base::String code, message;
-    base::Optional<usize> op_index;
-    base::Optional<base::String> document;
-    base::Optional<u64> current_revision;
-    base::Vec<base::String> published_artifacts;
-    base::Vec<engrave::ExportWarning> export_warnings;
-    base::Optional<bool> poisoned;
-    base::Optional<usize> applied;
-    base::Optional<u64> revision;
-    base::Optional<base::Vec<engrave::ElementId>> created;
-    base::Optional<base::Vec<engrave::ElementId>> removed;
-    base::Optional<base::Vec<engrave::ElementId>> replaced;
-    base::Vec<engrave::Diagnostic> diagnostics;
+    loia::String code, message;
+    loia::Optional<usize> op_index;
+    loia::Optional<loia::String> document;
+    loia::Optional<u64> current_revision;
+    loia::Vec<loia::String> published_artifacts;
+    loia::Vec<engrave::ExportWarning> export_warnings;
+    loia::Optional<bool> poisoned;
+    loia::Optional<usize> applied;
+    loia::Optional<u64> revision;
+    loia::Optional<loia::Vec<engrave::ElementId>> created;
+    loia::Optional<loia::Vec<engrave::ElementId>> removed;
+    loia::Optional<loia::Vec<engrave::ElementId>> replaced;
+    loia::Vec<engrave::Diagnostic> diagnostics;
 };
 
 template <class T>
-using Result = base::Expected<T, HostError>;
+using Result = loia::Expected<T, HostError>;
 
 struct ValueCatalogue {
-    HashMap<base::String, engrave::ValueKind> properties, styles;
+    HashMap<loia::String, engrave::ValueKind> properties, styles;
 };
 
 // Leaves Batch::scope unset; score_edit applies its top-level excerpt.
@@ -63,14 +63,14 @@ Json encode(const engrave::TemplateInfo &);
 Json encode(const engrave::Diagnostic &);
 
 Json error_envelope(const HostError &);
-Json encode(const base::Vec<engrave::ExportWarning> &);
+Json encode(const loia::Vec<engrave::ExportWarning> &);
 HostError api_error(const engrave::Error &);
 
 template <usize... I>
-constexpr auto op_names(base::IndexSeq<I...>) {
-    return base::Array{OpTraits<std::variant_alternative_t<I, engrave::Op>>::name...};
+constexpr auto op_names(loia::IndexSeq<I...>) {
+    return loia::Array{OpTraits<std::variant_alternative_t<I, engrave::Op>>::name...};
 }
 
-inline constexpr auto operation_names = op_names(base::MakeIndexSeq<std::variant_size_v<engrave::Op>>{});
+inline constexpr auto operation_names = op_names(loia::MakeIndexSeq<std::variant_size_v<engrave::Op>>{});
 
 } // namespace music::api

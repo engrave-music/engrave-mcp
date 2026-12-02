@@ -3,8 +3,8 @@
 #include <memory>
 
 #include <asio/awaitable.hpp>
-#include <base/string.h>
 #include <engrave/engine.h>
+#include <loia/string.h>
 
 #include "json.h"
 #include "publication_gate.h"
@@ -17,7 +17,7 @@ struct AsyncSession {
     ~AsyncSession();
     AsyncSession(const AsyncSession &) = delete;
     AsyncSession &operator=(const AsyncSession &) = delete;
-    asio::awaitable<Json> call(base::String name, Json arguments, std::shared_ptr<RequestExecution> execution = {});
+    asio::awaitable<Json> call(loia::String name, Json arguments, std::shared_ptr<RequestExecution> execution = {});
     void shutdown() noexcept;
 
 private:

@@ -4,9 +4,9 @@
 #include <cerrno>
 #include <stdexcept>
 
-#include <base/string.h>
 #include <engrave/fs.h>
 #include <gtest/gtest.h>
+#include <loia/string.h>
 
 #ifndef _WIN32
 #include <sys/stat.h>
@@ -16,7 +16,7 @@ namespace {
 
 int g_calls = 0;
 int g_fail_at = 0;
-base::String g_root;
+loia::String g_root;
 
 } // namespace
 

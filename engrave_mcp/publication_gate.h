@@ -2,7 +2,7 @@
 
 #include <atomic>
 
-#include <base/sync.h>
+#include <loia/sync.h>
 
 #include "json.h"
 #include "types.h"
@@ -28,9 +28,9 @@ struct PublicationGateState {
 struct PublicationGate {
     using State = PublicationGateState;
 
-    base::Mutex<void> stdout_mutex;
-    base::Mutex<State> state;
-    base::CondVar state_cv;
+    loia::Mutex<void> stdout_mutex;
+    loia::Mutex<State> state;
+    loia::CondVar state_cv;
     std::atomic<bool> closing{false};
     std::atomic<usize> cleanup_failures{0};
 
@@ -98,7 +98,7 @@ struct RequestExecution {
     std::atomic<ExecutionState> state{ExecutionState::QUEUED};
     UniqueFn<const char *(Json)> report;
     UniqueFn<void(const char *)> abort_transport;
-    mutable base::Mutex<ResponseState> response;
+    mutable loia::Mutex<ResponseState> response;
 
     void mark_report_sent() {
         auto guard = response.lock();

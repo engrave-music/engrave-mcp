@@ -2,7 +2,7 @@
 
 #include <stdexcept>
 
-#include <base/algo.h>
+#include <loia/algo.h>
 
 #include "api_json.h"
 #include "containers.h"
@@ -11,7 +11,7 @@
 namespace music::api {
 
 namespace {
-constexpr base::Array specs = {ToolSpec{"score_open", HandlerId::OPEN},
+constexpr loia::Array specs = {ToolSpec{"score_open", HandlerId::OPEN},
                                ToolSpec{"score_create", HandlerId::CREATE},
                                ToolSpec{"score_close", HandlerId::CLOSE},
                                ToolSpec{"score_outline", HandlerId::OUTLINE},
@@ -27,8 +27,8 @@ constexpr base::Array specs = {ToolSpec{"score_open", HandlerId::OPEN},
                                ToolSpec{"runtime_configure", HandlerId::CONFIGURE}};
 
 consteval bool complete() {
-    base::Array<int, static_cast<base::usize>(HandlerId::COUNT)> counts{};
-    for (auto &s : specs) ++counts[static_cast<base::usize>(s.handler)];
+    loia::Array<int, static_cast<loia::usize>(HandlerId::COUNT)> counts{};
+    for (auto &s : specs) ++counts[static_cast<loia::usize>(s.handler)];
     for (auto count : counts) {
         if (count != 1) return false;
     }
@@ -42,7 +42,7 @@ const Json &schemas() {
     return tools;
 }
 
-const Json &definition(base::StrView name) {
+const Json &definition(loia::StrView name) {
     for (const auto &tool : schemas().elements()) {
         if (tool["name"].str_or() == name) return tool;
     }
@@ -50,13 +50,13 @@ const Json &definition(base::StrView name) {
 }
 } // namespace
 
-base::String ToolSpec::description() const { return json_string(json_at(definition(name), "description")); }
+loia::String ToolSpec::description() const { return json_string(json_at(definition(name), "description")); }
 
 const Json &ToolSpec::input_schema() const { return json_at(definition(name), "inputSchema"); }
 
-base::Span<const ToolSpec> registry() noexcept { return specs; }
+loia::Span<const ToolSpec> registry() noexcept { return specs; }
 
-const ToolSpec *find_tool(base::StrView name) noexcept {
+const ToolSpec *find_tool(loia::StrView name) noexcept {
     for (auto &s : specs) {
         if (s.name == name) return &s;
     }
@@ -78,12 +78,12 @@ void validate_handlers(const HandlerTable &handlers) {
 void validate_registry() {
     auto tools = tools_json();
     if (schemas().size() != specs.size()) throw std::logic_error("tool count mismatch");
-    HashSet<base::String> names;
+    HashSet<loia::String> names;
     for (const auto &tool : schemas().elements()) {
         const auto name = json_string(tool["name"]);
         if (!names.insert(name).second || !find_tool(name)) throw std::logic_error("duplicate or unknown schema definition");
     }
-    const base::JsonRef published = definition("score_edit")["inputSchema"]["properties"]["ops"]["items"]["properties"]["op"]["enum"];
+    const loia::JsonRef published = definition("score_edit")["inputSchema"]["properties"]["ops"]["items"]["properties"]["op"]["enum"];
     if (published.size() != operation_names.size() || op_specs().size() != operation_names.size()) {
         throw std::logic_error("edit operation count mismatch");
     }
@@ -94,7 +94,7 @@ void validate_registry() {
     }
     const auto published_elems = published.elements();
     for (auto name : operation_names) {
-        if (base::none_of(published_elems.begin(), published_elems.end(),
+        if (loia::none_of(published_elems.begin(), published_elems.end(),
                           [&](const Json &entry) { return entry.is_string() && entry.str_or() == name; })) {
             throw std::logic_error("missing edit operation");
         }
@@ -102,7 +102,7 @@ void validate_registry() {
     names.clear();
     for (usize i = 0; i < specs.size(); ++i) {
         const auto tool_name = tools[i]["name"].try_str();
-        if (!tool_name || *tool_name != specs[i].name || !names.insert(base::String(specs[i].name)).second) {
+        if (!tool_name || *tool_name != specs[i].name || !names.insert(loia::String(specs[i].name)).second) {
             throw std::logic_error("tool table mismatch");
         }
     }

@@ -26,7 +26,7 @@ REQUIRED_HOST_NOTICES = (
     "deps/amc/LICENSE",
     "deps/asio/COPYING",
     "deps/asio/LICENSE_1_0.txt",
-    "deps/base/LICENSE",
+    "deps/loia/LICENSE",
     "deps/cairo/COPYING",
     "deps/cairo/COPYING-LGPL-2.1",
     "deps/cairo/COPYING-MPL-1.1",

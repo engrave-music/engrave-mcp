@@ -3,10 +3,10 @@
 #include <cstdio>
 #include <cstdlib>
 
-#include <base/string.h>
-#include <base/time.h>
-#include <base/utility.h>
 #include <engrave/fs.h>
+#include <loia/string.h>
+#include <loia/time.h>
+#include <loia/utility.h>
 
 #include "json.h"
 
@@ -16,15 +16,15 @@ namespace music::api {
 // response runs through the synchronous report callback (including transport
 // serialization/write) and session resume.
 struct ExportTiming {
-    using Clock = base::SteadyClock;
-    base::JsonObject phases = base::JsonObject::sorted();
-    base::String mode;
-    base::String destination;
-    base::TimePoint last = Clock::now();
+    using Clock = loia::SteadyClock;
+    loia::JsonObject phases = loia::JsonObject::sorted();
+    loia::String mode;
+    loia::String destination;
+    loia::TimePoint last = Clock::now();
 
-    ExportTiming(base::String m, base::String p) : mode(base::move(m)), destination(base::move(p)) {}
+    ExportTiming(loia::String m, loia::String p) : mode(loia::move(m)), destination(loia::move(p)) {}
 
-    void add(const char *name, base::TimePoint start) {
+    void add(const char *name, loia::TimePoint start) {
         const auto now = Clock::now();
         const Json *existing = phases.find_value(name);
         const f64 prev = existing ? existing->f64_or(0.0) : 0.0;

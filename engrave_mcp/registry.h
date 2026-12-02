@@ -1,9 +1,9 @@
 #pragma once
 
-#include <base/array.h>
-#include <base/span.h>
-#include <base/str_view.h>
-#include <base/string.h>
+#include <loia/array.h>
+#include <loia/span.h>
+#include <loia/str_view.h>
+#include <loia/string.h>
 
 #include "schema_defs.h"
 
@@ -28,14 +28,14 @@ enum class HandlerId {
 };
 
 struct ToolSpec {
-    base::StrView name;
+    loia::StrView name;
     HandlerId handler;
-    base::String description() const;
+    loia::String description() const;
     const Json &input_schema() const;
 };
 
-base::Span<const ToolSpec> registry() noexcept;
-const ToolSpec *find_tool(base::StrView name) noexcept;
+loia::Span<const ToolSpec> registry() noexcept;
+const ToolSpec *find_tool(loia::StrView name) noexcept;
 Json tools_json();
 
 // Throws on duplicate/missing handlers, mismatched schema table, or Op coverage.
@@ -45,7 +45,7 @@ void validate_registry();
 // unknown tools remain JSON-RPC invalid parameters. structuredContent is the
 // authoritative envelope; the text representation remains bounded by transport.
 using Handler = Json (*)(void *context, const Json &arguments);
-using HandlerTable = base::Array<Handler, static_cast<base::usize>(HandlerId::COUNT)>;
+using HandlerTable = loia::Array<Handler, static_cast<loia::usize>(HandlerId::COUNT)>;
 
 void validate_handlers(const HandlerTable &);
 
