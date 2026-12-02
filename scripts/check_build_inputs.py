@@ -19,17 +19,14 @@ SHARED_BAZEL_DEPS = (
     "platforms",
     "rules_cc",
     "xclang",
-    "amc",
     "loia",
     "cairo",
     "dyn",
     "fluidsynth",
     "freetype",
     "gtest",
-    "gtl",
     "harfbuzz",
     "stb_vorbis",
-    "unordered_dense",
     "zlib",
 )
 _BAZEL_DEP_RE = re.compile(r'bazel_dep\(\s*name\s*=\s*"([^"]+)"\s*,\s*version\s*=\s*"([^"]+)"\s*\)')

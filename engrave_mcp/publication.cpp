@@ -3,12 +3,13 @@
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
-#include <random>
 #include <stdexcept>
 #include <system_error>
 
 #include <loia/charconv.h>
 #include <loia/fmt.h>
+#include <loia/rng.h>
+#include <loia/span.h>
 #include <loia/string.h>
 #include <loia/thread.h>
 #include <loia/time.h>
@@ -135,12 +136,16 @@ loia::String current_executable_path() {
 }
 
 loia::String unique_child_name(loia::StrView parent, loia::StrView prefix) {
-    std::random_device random;
+    u8 bytes[16]{};
+    if (!loia::os_random_bytes(loia::Span<u8>(bytes))) {
+        throw std::runtime_error("OS random source failed");
+    }
     static constexpr char hex[] = "0123456789abcdef";
     loia::String name(prefix);
-    for (int word = 0; word < 4; ++word) {
-        const auto bits = static_cast<u32>(random());
-        for (int digit = 0; digit < 8; ++digit) name.push_back(hex[(bits >> (digit * 4)) & 15]);
+    name.reserve(prefix.size() + 32);
+    for (const u8 b : bytes) {
+        name.push_back(hex[b >> 4]);
+        name.push_back(hex[b & 15]);
     }
     return engrave::fs::join(parent, name);
 }

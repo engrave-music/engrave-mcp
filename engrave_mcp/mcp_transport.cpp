@@ -1,14 +1,11 @@
 #include "mcp_transport.h"
 
-#include <atomic>
 #include <cctype>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <deque>
 #include <exception>
-#include <memory>
 #include <system_error>
 
 #include <asio.hpp>
@@ -18,9 +15,13 @@
 #include <dyn/dyn.h>
 #include <engrave/fs.h>
 #include <loia/algo.h>
+#include <loia/arc.h>
+#include <loia/atomic.h>
 #include <loia/charconv.h>
 #include <loia/fmt.h>
 #include <loia/json.h>
+#include <loia/optional.h>
+#include <loia/ring.h>
 #include <loia/str_view.h>
 #include <loia/string.h>
 #include <loia/sync.h>
@@ -160,18 +161,21 @@ struct ReaderEvent {
 };
 
 struct CallState {
+    CallState(loia::Arc<asio::cancellation_signal> cancel_sig, loia::Arc<RequestExecution> exec) noexcept
+        : cancel(loia::move(cancel_sig)), execution(loia::move(exec)) {}
+
     Json id;
-    std::shared_ptr<asio::cancellation_signal> cancel;
+    loia::Arc<asio::cancellation_signal> cancel;
     bool modern = false;
     bool cancel_requested = false;
     bool response_started = false;
     bool live_export = false;
-    std::shared_ptr<RequestExecution> execution = std::make_shared<RequestExecution>();
+    loia::Arc<RequestExecution> execution;
     bool tool_finished = false;
-    std::shared_ptr<asio::steady_timer> watchdog;
+    loia::Optional<loia::Arc<asio::steady_timer>> watchdog;
 };
 
-using CallStatePtr = std::shared_ptr<CallState>;
+using CallStatePtr = loia::Arc<CallState>;
 
 struct OutputMessage {
     loia::String wire;
@@ -217,24 +221,24 @@ bool is_operation_aborted(const std::exception_ptr &error) noexcept {
 }
 
 struct QueueState {
-    std::deque<ReaderEvent> queue;
+    loia::Ring<ReaderEvent> queue;
     usize queued_bytes = 0;
     bool drain_scheduled = false;
 };
 
 struct OutputState {
-    std::deque<OutputMessage> messages;
+    loia::Ring<OutputMessage> messages;
     usize budget_used = 0;
     usize message_slots = 0;
     bool abort = false;
     bool graceful_stop = false;
 };
 
-struct Session : std::enable_shared_from_this<Session> {
-    Session(asio::io_context &ioc, UniqueFn<Json()> list_tools, UniqueFn<bool(loia::StrView)> tool_exists, AsyncToolCall call_tool,
-            UniqueFn<void()> shutdown)
-        : ioc_(ioc), list_tools_(loia::move(list_tools)), tool_exists_(loia::move(tool_exists)), call_tool_(loia::move(call_tool)),
-          shutdown_(loia::move(shutdown)), work_(asio::make_work_guard(ioc)) {
+struct Session {
+    Session(loia::Weak<Session> self, asio::io_context &ioc, UniqueFn<Json()> list_tools, UniqueFn<bool(loia::StrView)> tool_exists,
+            AsyncToolCall call_tool, UniqueFn<void()> shutdown)
+        : self_(loia::move(self)), ioc_(ioc), list_tools_(loia::move(list_tools)), tool_exists_(loia::move(tool_exists)),
+          call_tool_(loia::move(call_tool)), shutdown_(loia::move(shutdown)), work_(asio::make_work_guard(ioc)) {
         inflight_.reserve(max_inflight_calls);
 #if !defined(_WIN32)
         if (::pipe2(reader_wake_, O_CLOEXEC | O_NONBLOCK) != 0) {
@@ -254,8 +258,10 @@ struct Session : std::enable_shared_from_this<Session> {
 #endif
     }
 
+    loia::Arc<Session> arc_from_this() const noexcept { return self_.upgrade().value(); }
+
     void start_threads() {
-        auto self = shared_from_this();
+        auto self = arc_from_this();
         writer_thread_ = loia::Thread([self] { self->writer_main(); });
         reader_thread_ = loia::Thread([self](loia::StopToken stop) { self->reader_main(stop); });
     }
@@ -289,7 +295,7 @@ struct Session : std::enable_shared_from_this<Session> {
         work_.reset();
     }
 
-    int exit_code() const noexcept { return failed_.load(std::memory_order_relaxed) ? 1 : 0; }
+    int exit_code() const noexcept { return failed_.load(loia::MemoryOrder::Relaxed) ? 1 : 0; }
 
     // Called on the session/io thread after io_context::run() itself threw.
     void fatal_from_owner(const char *reason) noexcept {
@@ -307,7 +313,7 @@ private:
         try {
             reader_loop(stop);
         } catch (...) {
-            stop_reader_.store(true, std::memory_order_seq_cst);
+            stop_reader_.store(true, loia::MemoryOrder::SeqCst);
             queue_cv_.notify_all();
             post_reader_failure("stdin reader exception");
         }
@@ -318,7 +324,7 @@ private:
             // Pair the state change with the mutex so a reader already inside
             // CondVar::wait cannot miss the wake-up.
             auto state = queue_state_.lock();
-            stop_reader_.store(true, std::memory_order_seq_cst);
+            stop_reader_.store(true, loia::MemoryOrder::SeqCst);
         }
         queue_cv_.notify_all();
 #if defined(_WIN32)
@@ -343,7 +349,7 @@ private:
         char buffer[65536];
 
         for (;;) {
-            if (stop.stop_requested() || stop_reader_.load(std::memory_order_seq_cst)) {
+            if (stop.stop_requested() || stop_reader_.load(loia::MemoryOrder::SeqCst)) {
                 return;
             }
 
@@ -466,7 +472,7 @@ private:
             error = "invalid stdin handle";
             return read_failed;
         }
-        if (stop.stop_requested() || stop_reader_.load(std::memory_order_seq_cst)) {
+        if (stop.stop_requested() || stop_reader_.load(loia::MemoryOrder::SeqCst)) {
             return read_stopped;
         }
         DWORD count = 0;
@@ -474,7 +480,7 @@ private:
             return static_cast<int>(count);
         }
         const DWORD code = ::GetLastError();
-        if (stop.stop_requested() || stop_reader_.load(std::memory_order_seq_cst)) {
+        if (stop.stop_requested() || stop_reader_.load(loia::MemoryOrder::SeqCst)) {
             return read_stopped;
         }
         if (code == ERROR_BROKEN_PIPE || code == ERROR_PIPE_NOT_CONNECTED || code == ERROR_HANDLE_EOF) {
@@ -484,7 +490,7 @@ private:
         return read_failed;
 #else
         for (;;) {
-            if (stop.stop_requested() || stop_reader_.load(std::memory_order_seq_cst)) {
+            if (stop.stop_requested() || stop_reader_.load(loia::MemoryOrder::SeqCst)) {
                 return read_stopped;
             }
 
@@ -535,7 +541,7 @@ private:
             {
                 auto state = queue_state_.lock();
                 queue_cv_.wait(state, [&](const QueueState &s) {
-                    if (stop_reader_.load(std::memory_order_acquire) || fatal_.load(std::memory_order_acquire)) {
+                    if (stop_reader_.load(loia::MemoryOrder::Acquire) || fatal_.load(loia::MemoryOrder::Acquire)) {
                         return true;
                     }
                     if (s.queue.size() >= max_pending_lines) {
@@ -547,7 +553,7 @@ private:
                     return true;
                 });
 
-                if (stop_reader_.load(std::memory_order_acquire) || fatal_.load(std::memory_order_acquire)) {
+                if (stop_reader_.load(loia::MemoryOrder::Acquire) || fatal_.load(loia::MemoryOrder::Acquire)) {
                     return false;
                 }
 
@@ -560,12 +566,12 @@ private:
             }
 
             if (schedule) {
-                auto self = shared_from_this();
+                auto self = arc_from_this();
                 asio::post(ioc_.get_executor(), [self]() { self->start_drain(); });
             }
             return true;
         } catch (...) {
-            stop_reader_.store(true, std::memory_order_release);
+            stop_reader_.store(true, loia::MemoryOrder::Release);
             queue_cv_.notify_all();
             post_reader_failure("stdin reader queue failure");
             return false;
@@ -574,7 +580,7 @@ private:
 
     void post_reader_failure(const char *reason) noexcept {
         try {
-            auto self = shared_from_this();
+            auto self = arc_from_this();
             const loia::String text = reason != nullptr ? loia::String(reason) : loia::String("stdin reader failure");
             asio::post(ioc_.get_executor(), [self, text]() { self->fatal_shutdown(text); });
         } catch (...) {}
@@ -597,12 +603,12 @@ private:
             loia::ignore = ::fcntl(STDOUT_FILENO, F_SETFL, original_stdout_flags_);
         }
 #endif
-        writer_exited_.store(true, std::memory_order_seq_cst);
+        writer_exited_.store(true, loia::MemoryOrder::SeqCst);
         post_writer_exited();
     }
 
     void request_writer_abort() noexcept {
-        writer_abort_.store(true, std::memory_order_seq_cst);
+        writer_abort_.store(true, loia::MemoryOrder::SeqCst);
         {
             auto out = out_state_.lock();
             out->abort = true;
@@ -615,7 +621,7 @@ private:
             // writer_loop() so post_writer_exited() cannot stall forever.
             if (HANDLE thread = thread_handle(writer_thread_); thread != nullptr) {
                 ::CancelSynchronousIo(thread);
-                while (!writer_exited_.load(std::memory_order_seq_cst) && ::WaitForSingleObject(thread, 1) == WAIT_TIMEOUT) {
+                while (!writer_exited_.load(loia::MemoryOrder::SeqCst) && ::WaitForSingleObject(thread, 1) == WAIT_TIMEOUT) {
                     ::CancelSynchronousIo(thread);
                 }
             }
@@ -631,7 +637,7 @@ private:
 
         bool enter() noexcept {
             auto gate = publication_gate.state.lock();
-            if (publication_gate.closing.load(std::memory_order_acquire)) return false;
+            if (publication_gate.closing.load(loia::MemoryOrder::Acquire)) return false;
             ++gate->active_stdout_writes;
             active = true;
             return true;
@@ -642,7 +648,7 @@ private:
             {
                 auto gate = publication_gate.state.lock();
                 --gate->active_stdout_writes;
-                if (failed) publication_gate.closing.store(true, std::memory_order_release);
+                if (failed) publication_gate.closing.store(true, loia::MemoryOrder::Release);
             }
             publication_gate.state_cv.notify_all();
         }
@@ -654,10 +660,10 @@ private:
             {
                 auto out = out_state_.lock();
                 out_cv_.wait(out, [&](const OutputState &s) {
-                    return writer_abort_.load(std::memory_order_acquire) || s.abort || !s.messages.empty() || s.graceful_stop;
+                    return writer_abort_.load(loia::MemoryOrder::Acquire) || s.abort || !s.messages.empty() || s.graceful_stop;
                 });
 
-                if (writer_abort_.load(std::memory_order_acquire) || out->abort) {
+                if (writer_abort_.load(loia::MemoryOrder::Acquire) || out->abort) {
                     return;
                 }
                 if (out->messages.empty()) {
@@ -678,7 +684,7 @@ private:
                 StdoutWriteScope write_scope;
                 if (!write_scope.enter()) return;
                 written = write_report_bytes(message);
-                if (!written && !writer_abort_.load(std::memory_order_acquire)) {
+                if (!written && !writer_abort_.load(loia::MemoryOrder::Acquire)) {
                     write_scope.failed = true;
                 }
             }
@@ -696,7 +702,7 @@ private:
             }
 
             if (!written) {
-                if (!writer_abort_.load(std::memory_order_acquire)) {
+                if (!writer_abort_.load(loia::MemoryOrder::Acquire)) {
                     post_writer_failure("stdout write failed");
                 }
                 return;
@@ -786,7 +792,7 @@ private:
         }
         HANDLE handle = reinterpret_cast<HANDLE>(raw);
         while (offset < size) {
-            if (writer_abort_.load(std::memory_order_seq_cst)) {
+            if (writer_abort_.load(loia::MemoryOrder::SeqCst)) {
                 return false;
             }
             const usize remaining = size - offset;
@@ -805,7 +811,7 @@ private:
         return true;
 #else
         while (offset < size) {
-            if (writer_abort_.load(std::memory_order_seq_cst)) {
+            if (writer_abort_.load(loia::MemoryOrder::SeqCst)) {
                 return false;
             }
             const usize remaining = size - offset;
@@ -841,18 +847,18 @@ private:
     }
 
     void schedule_output_progress() noexcept {
-        if (output_progress_pending_.exchange(true, std::memory_order_acq_rel)) {
+        if (output_progress_pending_.exchange(true, loia::MemoryOrder::AcqRel)) {
             return;
         }
         try {
-            auto self = shared_from_this();
+            auto self = arc_from_this();
             asio::post(ioc_.get_executor(), [self]() {
-                self->output_progress_pending_.store(false, std::memory_order_release);
+                self->output_progress_pending_.store(false, loia::MemoryOrder::Release);
                 self->resume_output_waiters();
                 self->maybe_finish_graceful();
             });
         } catch (...) {
-            output_progress_pending_.store(false, std::memory_order_release);
+            output_progress_pending_.store(false, loia::MemoryOrder::Release);
         }
     }
 
@@ -860,7 +866,7 @@ private:
         bool primary = false;
         {
             auto gate = publication_gate.state.lock();
-            publication_gate.closing.store(true, std::memory_order_release); // fences both admission and queued owner starts
+            publication_gate.closing.store(true, loia::MemoryOrder::Release); // fences both admission and queued owner starts
             primary = !gate->exit74_claimed;
             if (primary) gate->exit74_claimed = true;
         }
@@ -898,7 +904,7 @@ private:
         try {
             terminal_diagnostic(
                 loia::format("mcp transport terminal: {}; exit 74 after publication cleanup; cleanup failures={}{}", reason,
-                             publication_gate.cleanup_failures.load(std::memory_order_acquire),
+                             publication_gate.cleanup_failures.load(loia::MemoryOrder::Acquire),
                              cleaned ? "; owners cleaned; directories may remain\n" : "; cleanup timed out; staging may remain\n"));
         } catch (...) {}
         std::_Exit(74);
@@ -906,7 +912,7 @@ private:
 
     void post_writer_exited() noexcept {
         try {
-            auto self = shared_from_this();
+            auto self = arc_from_this();
             asio::post(ioc_.get_executor(), [self]() {
                 self->resume_output_waiters();
                 // No response producer can legitimately still be waiting:
@@ -920,12 +926,12 @@ private:
 
     bool output_closed() noexcept {
         auto out = out_state_.lock();
-        return out->abort || out->graceful_stop || writer_abort_.load(std::memory_order_acquire);
+        return out->abort || out->graceful_stop || writer_abort_.load(loia::MemoryOrder::Acquire);
     }
 
     bool try_reserve_output(usize bytes) noexcept {
         auto out = out_state_.lock();
-        if (out->abort || out->graceful_stop || writer_abort_.load(std::memory_order_acquire)) {
+        if (out->abort || out->graceful_stop || writer_abort_.load(loia::MemoryOrder::Acquire)) {
             return false;
         }
         if (out->message_slots >= max_output_messages) {
@@ -958,7 +964,7 @@ private:
         const usize actual = message.size();
         try {
             auto out = out_state_.lock();
-            if (out->abort || writer_abort_.load(std::memory_order_acquire)) {
+            if (out->abort || writer_abort_.load(loia::MemoryOrder::Acquire)) {
                 if (out->budget_used >= reserved) {
                     out->budget_used -= reserved;
                 } else {
@@ -996,7 +1002,7 @@ private:
     }
 
     asio::awaitable<void> wait_for_output_room() {
-        if (fatal_.load(std::memory_order_acquire)) {
+        if (fatal_.load(loia::MemoryOrder::Acquire)) {
             co_return;
         }
         auto token = asio::use_awaitable;
@@ -1025,12 +1031,12 @@ private:
     }
 
     asio::awaitable<WireStatus> send_wire(const Json &value) {
-        if (fatal_.load(std::memory_order_acquire)) {
+        if (fatal_.load(loia::MemoryOrder::Acquire)) {
             co_return WireStatus::FAILED;
         }
 
         for (;;) {
-            if (fatal_.load(std::memory_order_acquire)) {
+            if (fatal_.load(loia::MemoryOrder::Acquire)) {
                 co_return WireStatus::FAILED;
             }
             if (try_reserve_output(max_response_bytes)) {
@@ -1107,20 +1113,20 @@ private:
         if (status == WireStatus::OK) {
             co_return true;
         }
-        if (status == WireStatus::TOO_LARGE && !fatal_.load(std::memory_order_acquire)) {
+        if (status == WireStatus::TOO_LARGE && !fatal_.load(loia::MemoryOrder::Acquire)) {
             co_return co_await send_error(id, -32603, "Internal error: response exceeds the 16 MiB transport limit");
         }
         co_return false;
     }
 
     void start_drain() noexcept {
-        if (fatal_.load(std::memory_order_acquire)) {
+        if (fatal_.load(loia::MemoryOrder::Acquire)) {
             auto state = queue_state_.lock();
             state->drain_scheduled = false;
             return;
         }
         try {
-            auto self = shared_from_this();
+            auto self = arc_from_this();
             asio::co_spawn(ioc_.get_executor(), [self]() -> asio::awaitable<void> { co_await self->drain_loop(); }, asio::detached);
         } catch (...) {
             {
@@ -1138,7 +1144,7 @@ private:
                 ReaderEvent event;
                 {
                     auto state = queue_state_.lock();
-                    if (fatal_.load(std::memory_order_acquire) || state->queue.empty()) {
+                    if (fatal_.load(loia::MemoryOrder::Acquire) || state->queue.empty()) {
                         state->drain_scheduled = false;
                         break;
                     }
@@ -1450,7 +1456,7 @@ private:
             // cancellation can neither discard the payload nor replace it
             // with an error.
             const Json &request_id = *request_id_ref.ptr();
-            CallStatePtr target;
+            loia::Optional<CallStatePtr> target;
             for (const auto &call : inflight_) {
                 if (call->id == request_id) {
                     target = call;
@@ -1458,29 +1464,30 @@ private:
                 }
             }
 
-            if (target && target->cancel) {
-                const bool first = !target->cancel_requested;
-                target->cancel_requested = true;
+            if (target) {
+                auto &call = *target;
+                const bool first = !call->cancel_requested;
+                call->cancel_requested = true;
                 {
-                    auto response = target->execution->response.lock();
+                    auto response = call->execution->response.lock();
                     response->cancel_before_publication = true;
                 }
                 publication_gate.notify_state_change();
-                target->cancel->emit(asio::cancellation_type::terminal);
-                if (first && target->live_export && !target->tool_finished &&
-                    target->execution->state.load(std::memory_order_acquire) == ExecutionState::EXECUTING) {
+                call->cancel->emit(asio::cancellation_type::terminal);
+                if (first && call->live_export && !call->tool_finished &&
+                    call->execution->state.load(loia::MemoryOrder::Acquire) == ExecutionState::EXECUTING) {
                     const auto watchdog_timeout = test_hook_ms("ENGRAVE_MCP_TEST_WATCHDOG_MS", 1, loia::Duration::s(5));
-                    auto timer = std::make_shared<asio::steady_timer>(ioc_, asio::chrono::milliseconds(watchdog_timeout.as_ms()));
-                    target->watchdog = timer;
-                    auto self = shared_from_this();
-                    timer->async_wait([self, target, timer](const asio::error_code &error) {
+                    auto timer = loia::make_arc<asio::steady_timer>(ioc_, asio::chrono::milliseconds(watchdog_timeout.as_ms()));
+                    call->watchdog = timer;
+                    auto self = arc_from_this();
+                    timer->async_wait([self, target = call, timer](const asio::error_code &error) {
                         if (error || target->tool_finished || target->response_started ||
-                            target->execution->state.load(std::memory_order_acquire) != ExecutionState::EXECUTING) {
+                            target->execution->state.load(loia::MemoryOrder::Acquire) != ExecutionState::EXECUTING) {
                             return;
                         }
                         auto running = ExecutionState::EXECUTING;
                         if (!target->execution->state.compare_exchange_strong(running, ExecutionState::WATCHDOG_TERMINATING,
-                                                                              std::memory_order_acq_rel)) {
+                                                                              loia::MemoryOrder::AcqRel)) {
                             return;
                         }
                         publication_gate.notify_state_change();
@@ -1505,19 +1512,19 @@ private:
                                 }
                             }
                             auto gate = publication_gate.state.lock();
-                            if (!publication_gate.closing.load(std::memory_order_acquire) &&
+                            if (!publication_gate.closing.load(loia::MemoryOrder::Acquire) &&
                                 (gate->active_publications > 0 || gate->active_stdout_writes > 0)) {
                                 if (test_hooks_enabled()) {
                                     std::fprintf(stderr, "WATCHDOG_LOCK_WAITING\n");
                                     std::fflush(stderr);
                                 }
                                 publication_gate.state_cv.wait(gate, [](const PublicationGate::State &s) {
-                                    return publication_gate.closing.load(std::memory_order_acquire) ||
+                                    return publication_gate.closing.load(loia::MemoryOrder::Acquire) ||
                                            (s.active_publications == 0 && s.active_stdout_writes == 0);
                                 });
                             }
-                            if (!publication_gate.closing.load(std::memory_order_acquire) &&
-                                execution->state.load(std::memory_order_acquire) == ExecutionState::WATCHDOG_TERMINATING) {
+                            if (!publication_gate.closing.load(loia::MemoryOrder::Acquire) &&
+                                execution->state.load(loia::MemoryOrder::Acquire) == ExecutionState::WATCHDOG_TERMINATING) {
                                 std::_Exit(70);
                             }
                         });
@@ -1533,8 +1540,8 @@ private:
                                         if (ec) co_return;
                                     } else {
                                         while (!engrave::fs::exists(barrier_path)) {
-                                            if (publication_gate.closing.load(std::memory_order_acquire) ||
-                                                execution->state.load(std::memory_order_acquire) != ExecutionState::WATCHDOG_TERMINATING) {
+                                            if (publication_gate.closing.load(loia::MemoryOrder::Acquire) ||
+                                                execution->state.load(loia::MemoryOrder::Acquire) != ExecutionState::WATCHDOG_TERMINATING) {
                                                 co_return;
                                             }
                                             fallback.expires_after(asio::chrono::milliseconds(1));
@@ -1544,15 +1551,15 @@ private:
                                     }
                                     bool logged_wait = false;
                                     for (;;) {
-                                        if (publication_gate.closing.load(std::memory_order_acquire) ||
-                                            execution->state.load(std::memory_order_acquire) != ExecutionState::WATCHDOG_TERMINATING) {
+                                        if (publication_gate.closing.load(loia::MemoryOrder::Acquire) ||
+                                            execution->state.load(loia::MemoryOrder::Acquire) != ExecutionState::WATCHDOG_TERMINATING) {
                                             co_return;
                                         }
                                         {
                                             auto gate = publication_gate.state.lock();
-                                            if (!publication_gate.closing.load(std::memory_order_acquire) &&
+                                            if (!publication_gate.closing.load(loia::MemoryOrder::Acquire) &&
                                                 gate->active_publications == 0 && gate->active_stdout_writes == 0) {
-                                                if (execution->state.load(std::memory_order_acquire) ==
+                                                if (execution->state.load(loia::MemoryOrder::Acquire) ==
                                                     ExecutionState::WATCHDOG_TERMINATING) {
                                                     std::_Exit(70);
                                                 }
@@ -1593,21 +1600,33 @@ private:
     }
 
     asio::awaitable<bool> start_tool_call(const Json &id, loia::String name, Json arguments, bool modern) {
-        CallStatePtr call;
+        loia::Optional<CallStatePtr> call_slot;
         bool allocation_failed = false;
         try {
-            call = std::make_shared<CallState>();
-            call->id = id;
-            call->modern = modern;
-            call->live_export = name == "score_export";
-            call->cancel = std::make_shared<asio::cancellation_signal>();
-            if (call->live_export) {
-                call->execution->report = [self = shared_from_this(), id, modern](Json payload) -> const char * {
-                    return self->publish_report(id, loia::move(payload), modern);
-                };
-                call->execution->abort_transport = [self = shared_from_this()](const char *reason) { self->post_writer_failure(reason); };
+            auto cancel_sig = loia::try_make_arc<asio::cancellation_signal>();
+            auto exec = loia::try_make_arc<RequestExecution>();
+            if (!cancel_sig || !exec) {
+                allocation_failed = true;
+            } else {
+                call_slot = loia::try_make_arc<CallState>(loia::move(*cancel_sig), loia::move(*exec));
+                if (!call_slot) {
+                    allocation_failed = true;
+                } else {
+                    auto &call = *call_slot;
+                    call->id = id;
+                    call->modern = modern;
+                    call->live_export = name == "score_export";
+                    if (call->live_export) {
+                        call->execution->report = [self = arc_from_this(), id, modern](Json payload) -> const char * {
+                            return self->publish_report(id, loia::move(payload), modern);
+                        };
+                        call->execution->abort_transport = [self = arc_from_this()](const char *reason) {
+                            self->post_writer_failure(reason);
+                        };
+                    }
+                    inflight_.push_back(call);
+                }
             }
-            inflight_.push_back(call);
         } catch (...) {
             allocation_failed = true;
         }
@@ -1615,9 +1634,10 @@ private:
             co_return co_await send_error(id, -32603, "Internal error: unable to start tool call");
         }
 
+        auto call = *call_slot;
         bool spawn_failed = false;
         try {
-            auto self = shared_from_this();
+            auto self = arc_from_this();
             asio::co_spawn(
                 ioc_.get_executor(),
                 [self, call, name = loia::move(name), arguments = loia::move(arguments)]() mutable -> asio::awaitable<void> {
@@ -1640,7 +1660,7 @@ private:
 
     void on_call_completion(CallStatePtr call, std::exception_ptr error) noexcept {
         try {
-            auto self = shared_from_this();
+            auto self = arc_from_this();
             asio::co_spawn(
                 ioc_.get_executor(), [self, call, error]() -> asio::awaitable<void> { co_await self->finish_call(call, error); },
                 asio::detached);
@@ -1659,14 +1679,14 @@ private:
         try {
             Json payload = co_await call_tool_(loia::move(name), loia::move(arguments), call->execution);
             call->tool_finished = true;
-            if (call->watchdog) call->watchdog->cancel();
+            if (call->watchdog) (*call->watchdog)->cancel();
 
             // The callback returned success. From here on cancellation must
             // not turn a committed operation into an error; late
             // notifications/cancelled are ignored by this coroutine.
             co_await asio::this_coro::reset_cancellation_state(asio::disable_cancellation());
 
-            if (fatal_.load(std::memory_order_acquire)) {
+            if (fatal_.load(loia::MemoryOrder::Acquire)) {
                 call->response_started = true;
                 erase_inflight(call);
                 maybe_finish_graceful();
@@ -1707,7 +1727,7 @@ private:
         }
 
         call->tool_finished = true;
-        if (call->watchdog) call->watchdog->cancel();
+        if (call->watchdog) (*call->watchdog)->cancel();
         co_await asio::this_coro::reset_cancellation_state(asio::disable_cancellation());
 
         switch (delivery) {
@@ -1738,7 +1758,7 @@ private:
 
     asio::awaitable<void> deliver_tool_result(CallStatePtr call, Json result) {
         if (call->response_started || call->execution->was_reported() || (call->modern && call->cancel_requested) ||
-            fatal_.load(std::memory_order_acquire)) {
+            fatal_.load(loia::MemoryOrder::Acquire)) {
             call->response_started = true;
             erase_inflight(call);
             maybe_finish_graceful();
@@ -1747,7 +1767,7 @@ private:
         call->response_started = true;
 
         const WireStatus status = co_await send_result_status(call->id, loia::move(result), call->modern);
-        if (status == WireStatus::TOO_LARGE && !fatal_.load(std::memory_order_acquire)) {
+        if (status == WireStatus::TOO_LARGE && !fatal_.load(loia::MemoryOrder::Acquire)) {
             Json fallback =
                 make_tool_error_result(api::HostErrorCode::RESOURCE_LIMIT, "Tool response exceeds the 16 MiB transport limit; "
                                                                            "the requested operation may already have completed.");
@@ -1766,7 +1786,7 @@ private:
 
     asio::awaitable<void> deliver_tool_error(const CallStatePtr &call, api::HostErrorCode code, loia::String message) {
         if (call->response_started || call->execution->was_reported() || (call->modern && call->cancel_requested) ||
-            fatal_.load(std::memory_order_acquire)) {
+            fatal_.load(loia::MemoryOrder::Acquire)) {
             call->response_started = true;
             erase_inflight(call);
             maybe_finish_graceful();
@@ -1776,7 +1796,7 @@ private:
 
         Json result = make_tool_error_result(code, message);
         const WireStatus status = co_await send_result_status(call->id, loia::move(result), call->modern);
-        if (status == WireStatus::TOO_LARGE && !fatal_.load(std::memory_order_acquire)) {
+        if (status == WireStatus::TOO_LARGE && !fatal_.load(loia::MemoryOrder::Acquire)) {
             // Fall back to a tiny bounded resource error.
             Json fallback = make_tool_error_result(api::HostErrorCode::RESOURCE_LIMIT, "Tool error exceeds the 16 MiB transport limit.");
             if (co_await send_result_status(call->id, loia::move(fallback), call->modern) == WireStatus::TOO_LARGE) {
@@ -1791,7 +1811,7 @@ private:
 
     asio::awaitable<void> deliver_generic_error(const CallStatePtr &call, loia::String message) {
         if (call->response_started || call->execution->was_reported() || (call->modern && call->cancel_requested) ||
-            fatal_.load(std::memory_order_acquire)) {
+            fatal_.load(loia::MemoryOrder::Acquire)) {
             call->response_started = true;
             erase_inflight(call);
             maybe_finish_graceful();
@@ -1821,7 +1841,7 @@ private:
         }
         call->response_started = true;
 
-        if (fatal_.load(std::memory_order_acquire)) {
+        if (fatal_.load(loia::MemoryOrder::Acquire)) {
             erase_inflight(call);
             maybe_finish_graceful();
             co_return;
@@ -1844,7 +1864,7 @@ private:
     }
 
     void maybe_finish_graceful() noexcept {
-        if (fatal_.load(std::memory_order_acquire) || !eof_ || !inflight_.empty() || writer_stop_requested_) {
+        if (fatal_.load(loia::MemoryOrder::Acquire) || !eof_ || !inflight_.empty() || writer_stop_requested_) {
             return;
         }
         {
@@ -1875,10 +1895,10 @@ private:
     }
 
     void fatal_shutdown(loia::String reason) noexcept {
-        if (fatal_.exchange(true, std::memory_order_acq_rel)) {
+        if (fatal_.exchange(true, loia::MemoryOrder::AcqRel)) {
             return;
         }
-        failed_.store(true, std::memory_order_relaxed);
+        failed_.store(true, loia::MemoryOrder::Relaxed);
         if (!reason.empty()) {
             try {
                 terminal_diagnostic(loia::format("mcp transport failure: {}\n", reason));
@@ -1896,6 +1916,7 @@ private:
         resume_output_waiters();
     }
 
+    loia::Weak<Session> self_;
     asio::io_context &ioc_;
     UniqueFn<Json()> list_tools_;
     UniqueFn<bool(loia::StrView)> tool_exists_;
@@ -1910,20 +1931,20 @@ private:
     // io/session thread merely locks briefly to pop or enqueue.
     loia::Mutex<QueueState> queue_state_;
     loia::CondVar queue_cv_;
-    std::atomic<bool> stop_reader_{false};
+    loia::Atomic<bool> stop_reader_{false};
 
     // Output admission and writer exchange. The byte budget covers reserved,
     // queued and currently-writing messages.
     loia::Mutex<OutputState> out_state_;
     loia::CondVar out_cv_;
     bool writer_stop_requested_ = false;
-    std::atomic<bool> writer_abort_{false};
-    std::atomic<bool> writer_exited_{false};
-    std::atomic<bool> output_progress_pending_{false};
-    std::deque<OutputWaiter> output_waiters_; // session thread only
+    loia::Atomic<bool> writer_abort_{false};
+    loia::Atomic<bool> writer_exited_{false};
+    loia::Atomic<bool> output_progress_pending_{false};
+    loia::Ring<OutputWaiter> output_waiters_; // session thread only
 
-    std::atomic<bool> fatal_{false};
-    std::atomic<bool> failed_{false};
+    loia::Atomic<bool> fatal_{false};
+    loia::Atomic<bool> failed_{false};
     bool eof_ = false;
     bool shutdown_called_ = false;
 
@@ -1945,19 +1966,21 @@ int serve_stdio_async(UniqueFn<Json()> list_tools, UniqueFn<bool(loia::StrView)>
 
     try {
         asio::io_context ioc;
-        std::shared_ptr<Session> session;
+        loia::Optional<loia::Arc<Session>> session;
         try {
-            session = std::make_shared<Session>(ioc, loia::move(list_tools), loia::move(tool_exists), loia::move(call_tool),
-                                                loia::move(shutdown));
-            session->start_threads();
+            session = loia::make_arc_cyclic<Session>([&](loia::Weak<Session> self) {
+                return Session(loia::move(self), ioc, loia::move(list_tools), loia::move(tool_exists), loia::move(call_tool),
+                               loia::move(shutdown));
+            });
+            (*session)->start_threads();
         } catch (...) {
             if (session) {
-                session->fatal_from_owner("cannot start MCP transport threads");
+                (*session)->fatal_from_owner("cannot start MCP transport threads");
                 // Join any thread that did start and release the work guard
                 // before the io_context (and the handler storage it owns)
                 // goes out of scope.
-                session->stop_threads();
-                session->finalize();
+                (*session)->stop_threads();
+                (*session)->finalize();
             }
             return 1;
         }
@@ -1970,15 +1993,15 @@ int serve_stdio_async(UniqueFn<Json()> list_tools, UniqueFn<bool(loia::StrView)>
                 // A handler exception must not abandon completion handlers
                 // posted later by the Engine-owner thread. Fail the
                 // connection and keep running the context until it drains.
-                session->fatal_from_owner(error.what());
+                (*session)->fatal_from_owner(error.what());
             } catch (...) {
-                session->fatal_from_owner("unknown io_context handler failure");
+                (*session)->fatal_from_owner("unknown io_context handler failure");
             }
         }
 
-        session->stop_threads();
-        session->finalize();
-        return session->exit_code();
+        (*session)->stop_threads();
+        (*session)->finalize();
+        return (*session)->exit_code();
     } catch (...) {
         return 1;
     }

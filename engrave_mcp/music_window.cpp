@@ -9,6 +9,7 @@
 #include <loia/str_view.h>
 #include <loia/string.h>
 #include <loia/utility.h>
+#include <loia/variant.h>
 #include <loia/vec.h>
 
 #include "api_json_internal.h"
@@ -115,13 +116,13 @@ Json notes(const loia::Vec<NoteMusic> &notes, bool ids, loia::String &label) {
     for (const auto &note : notes) {
         loia::JsonObject j = loia::JsonObject::sorted();
         loia::String token;
-        if (auto *pitch = std::get_if<PitchedNote>(&note.pitch)) {
+        if (auto *pitch = loia::get_if<PitchedNote>(&note.pitch)) {
             token = spelling(pitch->concert);
             j.set("concert", token);
             j.set("written", spelling(pitch->written));
             j.set("midi", pitch->midi);
         } else {
-            const auto &drum = std::get<DrumNote>(note.pitch);
+            const auto &drum = loia::get<DrumNote>(note.pitch);
             token = loia::format("d{}", drum.key);
             j.set("drum", drum.key);
             if (drum.kit_name) j.set("kit_name", *drum.kit_name);
@@ -304,7 +305,7 @@ Json marking(const MarkMusic &mark, const Bars &bars, loia::String &label) {
         if (!attachment.empty()) j.set("attachment", Json(loia::move(attachment)));
     }
     loia::String body;
-    std::visit([&](const auto &value) { payload(value, j, body, bars); }, mark.payload);
+    loia::visit([&](const auto &value) { payload(value, j, body, bars); }, mark.payload);
     label = loia::format("{}@{} {}{}{}", prefix, format_fraction(mark.offset), grace, body, id_tag(mark.id, ids));
     return Json(loia::move(j));
 }
@@ -456,7 +457,7 @@ Json music_result(const engrave::MusicWindow &w, bool ids) {
                 loia::String token;
                 loia::String before, after;
                 if (ids) j.set("id", to_string(e.id));
-                if (auto *rest = std::get_if<RestMusic>(&e.body)) {
+                if (auto *rest = loia::get_if<RestMusic>(&e.body)) {
                     token = "r";
                     j.set("rest", true);
                     j.set("measure_rest", rest->measure_rest);
@@ -465,7 +466,7 @@ Json music_result(const engrave::MusicWindow &w, bool ids) {
                         token = loia::format("repeat({})", *rest->measure_repeat_count);
                     }
                 } else {
-                    const auto &chord = std::get<ChordMusic>(e.body);
+                    const auto &chord = loia::get<ChordMusic>(e.body);
                     j.set("notes", notes(chord.notes, ids, token));
                     if (!chord.before.empty()) j.set("grace_before", graces(chord.before, ids, before));
                     if (!chord.after.empty()) j.set("grace_after", graces(chord.after, ids, after));

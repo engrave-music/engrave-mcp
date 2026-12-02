@@ -10,6 +10,7 @@
 #include <engrave/fs.h>
 #include <engrave/testing/write470.h>
 #include <loia/algo.h>
+#include <loia/atomic.h>
 #include <loia/box.h>
 #include <loia/charconv.h>
 #include <loia/expected.h>
@@ -25,6 +26,7 @@
 #include <loia/time.h>
 #include <loia/traits.h>
 #include <loia/utility.h>
+#include <loia/variant.h>
 #include <loia/vec.h>
 
 #include "api_json_internal.h"
@@ -220,14 +222,14 @@ Result<void> check_export_options_for_format(const ExportOptionsWire &opts, Expo
 }
 
 Result<engrave::SoundFontSelection> resolve_soundfont(const engrave::SoundFontSelection &selection, const RuntimeOptions &runtime) {
-    if (std::holds_alternative<std::monostate>(selection)) return selection;
-    if (const auto *index = std::get_if<i32>(&selection)) {
+    if (loia::holds_alternative<loia::Monostate>(selection)) return selection;
+    if (const auto *index = loia::get_if<i32>(&selection)) {
         if (*index < 0 || static_cast<usize>(*index) >= runtime.soundfonts.size()) {
             return loia::Unexpected(invalid_error("SoundFont index is out of range"));
         }
         return engrave::SoundFontSelection{*index};
     }
-    const auto &name = std::get<loia::String>(selection);
+    const auto &name = loia::get<loia::String>(selection);
     const auto normalized = engrave::fs::lexically_normal(name);
     const auto abs = engrave::fs::absolute(name);
     for (usize i = 0; i < runtime.soundfonts.size(); ++i) {
@@ -375,10 +377,10 @@ Result<ExportRequest> decode_export(const Json &j) {
                     if (t.solo.has_value()) track.solo = t.solo.value();
                     if (t.preset.has_value()) track.preset = t.preset.value();
                     if (t.soundfont.has_value()) {
-                        if (const auto *idx = std::get_if<i32>(&t.soundfont.value())) {
+                        if (const auto *idx = loia::get_if<i32>(&t.soundfont.value())) {
                             track.soundfont = engrave::SoundFontSelection{*idx};
                         } else {
-                            track.soundfont = engrave::SoundFontSelection{std::get<loia::String>(t.soundfont.value())};
+                            track.soundfont = engrave::SoundFontSelection{loia::get<loia::String>(t.soundfont.value())};
                         }
                     }
                     o.tracks.push_back(loia::move(track));
@@ -439,7 +441,7 @@ struct StagingCleanup {
             }
         }
         if (ec) {
-            publication_gate.cleanup_failures.fetch_add(1, std::memory_order_acq_rel);
+            publication_gate.cleanup_failures.fetch_add(1, loia::MemoryOrder::AcqRel);
             try {
                 terminal_diagnostic(loia::format("staging cleanup failed: {}: {}\n", stage, err_msg));
             } catch (...) {}
@@ -609,7 +611,7 @@ struct ExportContext {
                 std::fflush(stderr);
                 if (std::getenv("ENGRAVE_MCP_TEST_OWNER_UNTIL_WRITE_FAILURE")) {
                     auto gate = publication_gate.state.lock();
-                    publication_gate.state_cv.wait(gate, [] { return publication_gate.closing.load(std::memory_order_acquire); });
+                    publication_gate.state_cv.wait(gate, [] { return publication_gate.closing.load(loia::MemoryOrder::Acquire); });
                     std::fprintf(stderr, "OWNER_OBSERVED_WRITE_FAILURE\n");
                     std::fflush(stderr);
                 } else if (const auto *barrier = std::getenv("ENGRAVE_MCP_TEST_NONCOOPERATIVE_BARRIER"); barrier && *barrier) {

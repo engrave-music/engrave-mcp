@@ -1,8 +1,7 @@
 #pragma once
 
-#include <memory>
-
 #include <asio/awaitable.hpp>
+#include <loia/arc.h>
 #include <loia/str_view.h>
 #include <loia/string.h>
 
@@ -13,7 +12,7 @@
 
 namespace music {
 
-using AsyncToolCall = UniqueFn<asio::awaitable<Json>(loia::String, Json, std::shared_ptr<RequestExecution>)>;
+using AsyncToolCall = UniqueFn<asio::awaitable<Json>(loia::String, Json, loia::Arc<RequestExecution>)>;
 
 // Asynchronous MCP stdio server. The local io_context is run on the caller's
 // SESSION thread; list_tools, tool_exists, call_tool and shutdown are invoked

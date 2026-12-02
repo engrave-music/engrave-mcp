@@ -1,18 +1,18 @@
 #pragma once
 
-#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 
+#include <loia/atomic.h>
 #include <loia/str_view.h>
 
 namespace music {
 
-inline std::atomic<bool> g_test_hooks_enabled{false};
+inline loia::Atomic<bool> g_test_hooks_enabled{false};
 
-inline bool test_hooks_enabled() noexcept { return g_test_hooks_enabled.load(std::memory_order_relaxed); }
+inline bool test_hooks_enabled() noexcept { return g_test_hooks_enabled.load(loia::MemoryOrder::Relaxed); }
 
-inline void enable_test_hooks() noexcept { g_test_hooks_enabled.store(true, std::memory_order_relaxed); }
+inline void enable_test_hooks() noexcept { g_test_hooks_enabled.store(true, loia::MemoryOrder::Relaxed); }
 
 // One stderr line that integration tests wait for; silent unless test hooks are enabled.
 inline void test_marker(loia::StrView marker) noexcept {

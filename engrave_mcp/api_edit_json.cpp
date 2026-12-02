@@ -1,13 +1,12 @@
-#include <tuple>
-#include <variant>
-
 #include <loia/fmt.h>
 #include <loia/optional.h>
 #include <loia/span.h>
 #include <loia/str_view.h>
 #include <loia/string.h>
 #include <loia/traits.h>
+#include <loia/tuple.h>
 #include <loia/utility.h>
+#include <loia/variant.h>
 #include <loia/vec.h>
 
 #include "api_json_internal.h"
@@ -259,7 +258,7 @@ Result<engrave::Op> decode_typed_op(JsonRef j, const DecodeContext &ctx) {
         const auto path = child(ctx.path, name);
         bool known = false;
         Result<void> status{};
-        std::apply(
+        loia::apply(
             [&](const auto &...binding) {
                 loia::ignore = ((binding.spec.name == name &&
                                  (known = true, status = decode_bound_field(j, JsonRef(value), binding, op, path.view(), ctx), true)) ||
@@ -274,8 +273,8 @@ Result<engrave::Op> decode_typed_op(JsonRef j, const DecodeContext &ctx) {
 
 template <usize... I>
 void decode_by_name(StrView name, JsonRef j, const DecodeContext &ctx, Result<engrave::Op> &out, loia::IndexSeq<I...>) {
-    loia::ignore = ((name == OpTraits<std::variant_alternative_t<I, engrave::Op>>::name &&
-                     (out = decode_typed_op<std::variant_alternative_t<I, engrave::Op>>(j, ctx), true)) ||
+    loia::ignore = ((name == OpTraits<loia::variant_alternative_t<I, engrave::Op>>::name &&
+                     (out = decode_typed_op<loia::variant_alternative_t<I, engrave::Op>>(j, ctx), true)) ||
                     ...);
 }
 
@@ -285,7 +284,7 @@ Result<engrave::Op> decode_op(JsonRef j, usize index, const ValueCatalogue &cata
     if (!j.is_object() || !j.contains("op")) return loia::Unexpected(field_error(op_path, "missing operation", "an operation name"));
     Result<engrave::Op> out = loia::Unexpected(field_error(op_path, "unknown operation", "a runtime_info ops entry"));
     if (const auto name = j["op"].try_str()) {
-        decode_by_name(*name, j, DecodeContext{index, path, catalogue}, out, loia::MakeIndexSeq<std::variant_size_v<engrave::Op>>{});
+        decode_by_name(*name, j, DecodeContext{index, path, catalogue}, out, loia::MakeIndexSeq<loia::variant_size_v<engrave::Op>>{});
     }
     return out;
 }

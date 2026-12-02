@@ -1,7 +1,5 @@
 #include "api_json.h"
 
-#include <variant>
-
 #include <engrave/fs.h>
 #include <loia/algo.h>
 #include <loia/array.h>
@@ -9,6 +7,7 @@
 #include <loia/json_reflect.h>
 #include <loia/traits.h>
 #include <loia/utility.h>
+#include <loia/variant.h>
 
 #include "api_json_internal.h"
 
@@ -236,7 +235,7 @@ engrave::RelativePosition relative_from_wire(const RelativePositionWire &w) {
 }
 
 engrave::Address address_from_wire(AddressWire &&wire) {
-    return std::visit(
+    return loia::visit(
         [](auto &&w) -> engrave::Address {
             using T = loia::decay_t<decltype(w)>;
             if constexpr (loia::SameAs<T, SegmentAddressWire>) {
@@ -253,7 +252,7 @@ engrave::Address address_from_wire(AddressWire &&wire) {
 }
 
 engrave::Ref query_target_from_wire(QueryTargetWire &&wire) {
-    return std::visit(
+    return loia::visit(
         [](auto &&w) -> engrave::Ref {
             using T = loia::decay_t<decltype(w)>;
             if constexpr (loia::SameAs<T, engrave::ElementId>) {
@@ -290,7 +289,7 @@ engrave::Query query_from_wire(QueryFilterWire &&w) {
 
 Result<engrave::Value> value(loia::JsonRef j, engrave::ValueKind type, loia::StrView path) {
     using namespace engrave;
-    if (j.is_null()) return Value{std::monostate{}};
+    if (j.is_null()) return Value{loia::Monostate{}};
     switch (type) {
         case ValueKind::BOOL:
             if (const auto b = j.try_bool(); b.has_value()) return Value{*b};
@@ -363,10 +362,10 @@ Result<engrave::Ref> decode_ref(const Json &j) {
 }
 
 Json encode(const engrave::Value &v) {
-    return std::visit(
+    return loia::visit(
         [](const auto &x) -> Json {
             using T = loia::decay_t<decltype(x)>;
-            if constexpr (loia::SameAs<T, std::monostate>) {
+            if constexpr (loia::SameAs<T, loia::Monostate>) {
                 return nullptr;
             } else if constexpr (loia::SameAs<T, engrave::Enum>) {
                 return Json(x.token);

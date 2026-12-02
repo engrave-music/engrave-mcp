@@ -3,16 +3,12 @@
 // Project headers are intentionally excluded so host header edits never invalidate the PCH.
 #pragma once
 
-#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
-#include <memory>
 #include <stdexcept>
-#include <variant>
 
-#include <ankerl/unordered_dense.h>
 #include <loia/loia.h>

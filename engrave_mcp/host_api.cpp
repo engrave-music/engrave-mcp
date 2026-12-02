@@ -1,13 +1,15 @@
 #include "host_api.h"
 
 #include <exception>
-#include <random>
 #include <stdexcept>
 
 #include <engrave/fs.h>
 #include <loia/algo.h>
 #include <loia/array.h>
+#include <loia/atomic.h>
 #include <loia/fmt.h>
+#include <loia/rng.h>
+#include <loia/span.h>
 #include <loia/thread.h>
 #include <loia/utility.h>
 
@@ -48,9 +50,9 @@ loia::Unexpected<HostError> document_error(const engrave::Error &error, const lo
 
 // The engine calls this on the owner thread while it captures a snapshot, so it may only read the flag.
 struct CancelPoll {
-    const std::atomic<bool> *flag = nullptr;
+    const loia::Atomic<bool> *flag = nullptr;
 
-    bool operator()() const noexcept { return flag->load(std::memory_order_acquire); }
+    bool operator()() const noexcept { return flag->load(loia::MemoryOrder::Acquire); }
 
     loia::Optional<engrave::FnRef<bool()>> fn() const noexcept {
         return flag ? loia::Optional<engrave::FnRef<bool()>>(*this) : loia::nullopt;
@@ -58,13 +60,16 @@ struct CancelPoll {
 };
 
 loia::String nonce() {
-    std::random_device rd;
+    u8 bytes[16]{};
+    if (!loia::os_random_bytes(loia::Span<u8>(bytes))) {
+        throw std::runtime_error("OS random source failed");
+    }
     static constexpr char hex[] = "0123456789abcdef";
     loia::String result;
     result.reserve(32);
-    for (i32 i = 0; i < 4; ++i) {
-        const auto n = static_cast<u32>(rd());
-        for (i32 j = 0; j < 8; ++j) result.push_back(hex[(n >> (j * 4)) & 15]);
+    for (const u8 b : bytes) {
+        result.push_back(hex[b >> 4]);
+        result.push_back(hex[b & 15]);
     }
     return result;
 }
@@ -480,7 +485,7 @@ Result<loia::Box<HostApi>> HostApi::create(const engrave::EngineOptions &options
     }
 }
 
-Json HostApi::call(HandlerId handler, const Json &arguments, const std::atomic<bool> *cancelled) {
+Json HostApi::call(HandlerId handler, const Json &arguments, const loia::Atomic<bool> *cancelled) {
     switch (handler) {
         case HandlerId::OPEN: return open(arguments);
         case HandlerId::CREATE: return create_document(arguments);
@@ -631,10 +636,10 @@ Json HostApi::read_music(const Json &j) {
         });
 }
 
-Json HostApi::write_phrase(const Json &j, const std::atomic<bool> *cancelled) {
+Json HostApi::write_phrase(const Json &j, const loia::Atomic<bool> *cancelled) {
     return impl_->with_doc(
         j, detail::decode_score_write_phrase, [&](args_wire::ScoreWritePhraseArgs &args, engrave::Document &doc) -> Result<Json> {
-            if (cancelled && cancelled->load(std::memory_order_acquire)) {
+            if (cancelled && cancelled->load(loia::MemoryOrder::Acquire)) {
                 return document_error(HostErrorCode::CANCELLED, "phrase write cancelled before execution", args.document);
             }
             const auto score = opt_score(args.excerpt);
@@ -655,9 +660,9 @@ Json HostApi::write_phrase(const Json &j, const std::atomic<bool> *cancelled) {
         });
 }
 
-Json HostApi::edit(const Json &j, const std::atomic<bool> *cancelled) {
+Json HostApi::edit(const Json &j, const loia::Atomic<bool> *cancelled) {
     return impl_->with_doc(j, detail::decode_score_edit, [&](args_wire::ScoreEditArgs &args, engrave::Document &doc) -> Result<Json> {
-        if (cancelled && cancelled->load(std::memory_order_acquire)) {
+        if (cancelled && cancelled->load(loia::MemoryOrder::Acquire)) {
             return document_error(HostErrorCode::CANCELLED, "batch cancelled before edit", args.document);
         }
         auto batch = decode_batch(args.ops, impl_->value_catalogue());
@@ -706,7 +711,7 @@ Json HostApi::edit(const Json &j, const std::atomic<bool> *cancelled) {
     });
 }
 
-Json HostApi::checkpoint(const Json &j, const std::atomic<bool> *cancelled) {
+Json HostApi::checkpoint(const Json &j, const loia::Atomic<bool> *cancelled) {
     return impl_->with_doc(j, detail::decode_checkpoint, [&](args_wire::CheckpointArgs &args, engrave::Document &doc) -> Result<Json> {
         const CancelPoll cancel{cancelled};
         return run_checkpoint_op(args.name, doc, args.document,

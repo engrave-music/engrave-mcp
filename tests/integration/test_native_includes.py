@@ -19,9 +19,9 @@ class IncludeBoundaryTest(unittest.TestCase):
             (native / "local.h").touch()
             source = native / "test.cpp"
             source.write_text(
-                '#include "local.h"\n#include <engrave/engine.h>\n#include <variant>\n'
+                '#include "local.h"\n#include <engrave/engine.h>\n'
                 "#include <asio/awaitable.hpp>\n#include <loia/fn.h>\n#include <loia/vec.h>\n"
-                "#include <dyn/dyn.h>\n#include <gtl/btree.hpp>\n#include <ankerl/unordered_dense.h>\n"
+                "#include <loia/hash_map.h>\n#include <loia/variant.h>\n#include <dyn/dyn.h>\n"
             )
             self.assertEqual(audit(native, public), [])
             for include in (
@@ -31,10 +31,17 @@ class IncludeBoundaryTest(unittest.TestCase):
                 '"../internal.h"',
                 "<engrave/../internal.h>",
                 "<global/types.h>",
+                "<atomic>",
+                "<deque>",
+                "<limits>",
                 "<map>",
+                "<memory>",
+                "<random>",
                 "<set>",
+                "<tuple>",
                 "<unordered_map>",
                 "<unordered_set>",
+                "<variant>",
                 "<functional>",
                 "<filesystem>",
                 "<vector>",
@@ -48,6 +55,9 @@ class IncludeBoundaryTest(unittest.TestCase):
                 "<chrono>",
                 "<sstream>",
                 "<iostream>",
+                "<gtl/btree.hpp>",
+                "<ankerl/unordered_dense.h>",
+                "<amc/flatset.hpp>",
                 "HEADER_MACRO",
             ):
                 source.write_text(f"#include {include}\n")

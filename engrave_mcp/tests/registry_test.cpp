@@ -1,7 +1,6 @@
 #include "registry.h"
 
 #include <stdexcept>
-#include <variant>
 
 #include <gtest/gtest.h>
 #include <loia/fmt.h>
@@ -10,6 +9,7 @@
 #include <loia/str_view.h>
 #include <loia/string.h>
 #include <loia/utility.h>
+#include <loia/variant.h>
 
 #include "arguments.h"
 #include "containers.h"
@@ -314,9 +314,9 @@ TEST(Vocabulary, HostWireStructsAndEnumCodec) {
     ASSERT_TRUE(opts_ok->tracks.has_value());
     ASSERT_EQ(opts_ok->tracks.value().size(), 3u);
     ASSERT_TRUE(opts_ok->tracks.value()[0].soundfont.has_value());
-    EXPECT_EQ(std::get<loia::String>(opts_ok->tracks.value()[0].soundfont.value()), "piano.sf3");
+    EXPECT_EQ(loia::get<loia::String>(opts_ok->tracks.value()[0].soundfont.value()), "piano.sf3");
     ASSERT_TRUE(opts_ok->tracks.value()[1].soundfont.has_value());
-    EXPECT_EQ(std::get<music::i32>(opts_ok->tracks.value()[1].soundfont.value()), 0);
+    EXPECT_EQ(loia::get<music::i32>(opts_ok->tracks.value()[1].soundfont.value()), 0);
     EXPECT_TRUE(opts_ok->tracks.value()[2].soundfont.is_null());
 
     const auto opts_bad_depth = loia::from_json_dom<ExportOptionsWire>(music::json_obj({{"bit_depth", 12}}));

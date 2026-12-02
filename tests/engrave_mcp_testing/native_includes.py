@@ -11,25 +11,32 @@ DIRECTIVE = re.compile(r"^\s*#\s*include\b(.*)$")
 LITERAL = re.compile(r'^\s*([<"])([^">]+)([">])')
 
 
-# STL headers banned in host code in favor of @loia, @unordered_dense, and <engrave/fs.h>.
+# STL headers banned in host code in favor of @loia and <engrave/fs.h>.
 FORBIDDEN_STL_HEADERS = frozenset(
     {
+        "atomic",
         "chrono",
         "condition_variable",
+        "deque",
         "expected",
         "filesystem",
         "format",
         "functional",
         "iostream",
+        "limits",
         "map",
+        "memory",
         "mutex",
         "optional",
+        "random",
         "set",
         "sstream",
         "string_view",
         "thread",
+        "tuple",
         "unordered_map",
         "unordered_set",
+        "variant",
         "vector",
     }
 )
@@ -42,7 +49,6 @@ SYSTEM_HEADERS = frozenset(
         "algorithm",
         "any",
         "array",
-        "atomic",
         "barrier",
         "bit",
         "bitset",
@@ -75,7 +81,6 @@ SYSTEM_HEADERS = frozenset(
         "cuchar",
         "cwchar",
         "cwctype",
-        "deque",
         "exception",
         "execution",
         "forward_list",
@@ -89,11 +94,9 @@ SYSTEM_HEADERS = frozenset(
         "istream",
         "iterator",
         "latch",
-        "limits",
         "list",
         "locale",
         "mdspan",
-        "memory",
         "memory_resource",
         "new",
         "numbers",
@@ -101,7 +104,6 @@ SYSTEM_HEADERS = frozenset(
         "ostream",
         "print",
         "queue",
-        "random",
         "ranges",
         "ratio",
         "regex",
@@ -121,13 +123,11 @@ SYSTEM_HEADERS = frozenset(
         "strstream",
         "syncstream",
         "system_error",
-        "tuple",
         "typeindex",
         "typeinfo",
         "type_traits",
         "utility",
         "valarray",
-        "variant",
         "version",
         "Windows.h",
         "windows.h",
@@ -201,10 +201,7 @@ def audit(native: Path, public: Path) -> list[str]:
                     or name.startswith("asio/")
                     or name.startswith("loia/")
                     or name.startswith("gtest/")
-                    or name.startswith("gtl/")
                     or name.startswith("dyn/")
-                    or name.startswith("ankerl/")
-                    or name.startswith("amc/")
                 )
             if not allowed:
                 errors.append(f"{source}:{number}: forbidden or unknown include {name!r}")

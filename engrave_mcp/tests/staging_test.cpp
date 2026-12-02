@@ -33,7 +33,7 @@ std::wstring to_wide_or_throw(loia::StrView path) {
     return loia::move(*wide);
 }
 
-music::HashSet<std::wstring> dacl_sids(loia::StrView path, bool *protected_dacl = nullptr) {
+music::HashSet<loia::String> dacl_sids(loia::StrView path, bool *protected_dacl = nullptr) {
     const std::wstring wpath = to_wide_or_throw(path);
     PACL dacl = nullptr;
     PSECURITY_DESCRIPTOR descriptor = nullptr;
@@ -58,7 +58,7 @@ music::HashSet<std::wstring> dacl_sids(loia::StrView path, bool *protected_dacl 
 
     ACL_SIZE_INFORMATION size{};
     EXPECT_NE(GetAclInformation(dacl, &size, sizeof(size), AclSizeInformation), FALSE);
-    music::HashSet<std::wstring> sids;
+    music::HashSet<loia::String> sids;
     for (DWORD i = 0; i < size.AceCount; ++i) {
         LPVOID ace = nullptr;
         EXPECT_NE(GetAce(dacl, i, &ace), FALSE);
@@ -67,9 +67,12 @@ music::HashSet<std::wstring> dacl_sids(loia::StrView path, bool *protected_dacl 
         auto *allowed = static_cast<ACCESS_ALLOWED_ACE *>(ace);
         LPWSTR raw = nullptr;
         EXPECT_NE(ConvertSidToStringSidW(reinterpret_cast<PSID>(&allowed->SidStart), &raw), FALSE);
-        std::wstring sid(raw);
-        LocalFree(raw);
-        sids.insert(loia::move(sid));
+        if (raw) {
+            auto sid = engrave::fs::from_wide(std::wstring_view(raw));
+            LocalFree(raw);
+            EXPECT_TRUE(sid.has_value());
+            if (sid) sids.insert(loia::move(*sid));
+        }
     }
     return sids;
 }
@@ -108,9 +111,9 @@ void check_private_acl(loia::StrView stage, bool require_protected = true) {
     const auto sids = dacl_sids(stage, &protected_dacl);
     EXPECT_FALSE(sids.empty()) << "staging directory has no access ACE";
     EXPECT_TRUE(protected_dacl || !require_protected) << "staging DACL still inherits parent ACEs";
-    EXPECT_FALSE(sids.contains(L"S-1-1-0")) << "staging grants Everyone";
-    EXPECT_FALSE(sids.contains(L"S-1-5-11")) << "staging grants Authenticated Users";
-    EXPECT_FALSE(sids.contains(L"S-1-5-32-545")) << "staging grants BUILTIN\\Users";
+    EXPECT_FALSE(sids.contains("S-1-1-0")) << "staging grants Everyone";
+    EXPECT_FALSE(sids.contains("S-1-5-11")) << "staging grants Authenticated Users";
+    EXPECT_FALSE(sids.contains("S-1-5-32-545")) << "staging grants BUILTIN\\Users";
 }
 
 void grant_users_full(loia::StrView path, bool protect = false) {
@@ -145,7 +148,7 @@ void check_publication_acl(loia::StrView parent) {
     const auto existing = engrave::fs::join(directory, "existing.pdf");
     ASSERT_TRUE(engrave::fs::write_file_string(existing, "old"));
     grant_users_full(existing);
-    ASSERT_TRUE(dacl_sids(existing).contains(L"S-1-5-32-545"));
+    ASSERT_TRUE(dacl_sids(existing).contains("S-1-5-32-545"));
     const auto ordinary_before = dacl_sddl(existing);
 
     const auto stage = music::create_private_directory(directory);

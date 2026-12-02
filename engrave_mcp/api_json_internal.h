@@ -1,7 +1,5 @@
 #pragma once
 
-#include <variant>
-
 #include <loia/algo.h>
 #include <loia/array.h>
 #include <loia/charconv.h>
@@ -12,6 +10,7 @@
 #include <loia/str_view.h>
 #include <loia/string.h>
 #include <loia/utility.h>
+#include <loia/variant.h>
 #include <loia/vec.h>
 
 #include "api_json.h"
@@ -222,14 +221,14 @@ struct WireRevision {
     u64 value = 0;
 };
 
-using SoundFontSelector = std::variant<i32, loia::String>;
+using SoundFontSelector = loia::Variant<i32, loia::String>;
 
 inline constexpr auto soundfont_check = loia::json_check([](const SoundFontSelector &sf) -> loia::StrView {
-    if (const auto *idx = std::get_if<i32>(&sf)) {
+    if (const auto *idx = loia::get_if<i32>(&sf)) {
         if (*idx < 0) return "out of range; expected 0..2147483647";
         return {};
     }
-    const auto &s = std::get<loia::String>(sf);
+    const auto &s = loia::get<loia::String>(sf);
     if (utf8_exceeds_length(s.view(), text_max_chars)) return "text too long; expected at most 4096 Unicode characters";
     if (s.contains('\0')) return "invalid SoundFont selector; expected a string without NUL";
     return {};
@@ -336,8 +335,8 @@ struct SpannerSegmentAddressWire {
     i32 index = 0;
 };
 
-using AddressWire = std::variant<SegmentAddressWire, PageAddressWire, SystemAddressWire, SpannerSegmentAddressWire>;
-using QueryTargetWire = std::variant<engrave::ElementId, AddressWire>;
+using AddressWire = loia::Variant<SegmentAddressWire, PageAddressWire, SystemAddressWire, SpannerSegmentAddressWire>;
+using QueryTargetWire = loia::Variant<engrave::ElementId, AddressWire>;
 
 struct RelativePositionWire {
     i32 measure = 0;

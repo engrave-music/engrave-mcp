@@ -1,7 +1,6 @@
 #pragma once
 
-#include <atomic>
-
+#include <loia/atomic.h>
 #include <loia/box.h>
 #include <loia/optional.h>
 #include <loia/str_view.h>
@@ -33,7 +32,7 @@ public:
 
     // Routes a registered tool to its handler. score_export runs through live_export
     // on the session's owner queue instead, so HandlerId::EXPORT throws std::logic_error.
-    Json call(HandlerId, const Json &arguments, const std::atomic<bool> *cancelled = nullptr);
+    Json call(HandlerId, const Json &arguments, const loia::Atomic<bool> *cancelled = nullptr);
 
     Json open(const Json &); // Engine::open rejects native scores with mscVersion < 460
     Json create_document(const Json &);
@@ -42,10 +41,10 @@ public:
     Json outline(const Json &);
     Json query(const Json &);
     Json read_music(const Json &);
-    Json write_phrase(const Json &, const std::atomic<bool> *cancelled = nullptr);
+    Json write_phrase(const Json &, const loia::Atomic<bool> *cancelled = nullptr);
     Json configure(const Json &);
-    Json edit(const Json &, const std::atomic<bool> *cancelled = nullptr);
-    Json checkpoint(const Json &, const std::atomic<bool> *cancelled = nullptr);
+    Json edit(const Json &, const loia::Atomic<bool> *cancelled = nullptr);
+    Json checkpoint(const Json &, const loia::Atomic<bool> *cancelled = nullptr);
     Json restore_checkpoint(const Json &);
     Json drop_checkpoint(const Json &);
     Json runtime_info(const Json &);

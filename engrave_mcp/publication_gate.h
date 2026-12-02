@@ -1,7 +1,6 @@
 #pragma once
 
-#include <atomic>
-
+#include <loia/atomic.h>
 #include <loia/sync.h>
 
 #include "json.h"
@@ -31,13 +30,13 @@ struct PublicationGate {
     loia::Mutex<void> stdout_mutex;
     loia::Mutex<State> state;
     loia::CondVar state_cv;
-    std::atomic<bool> closing{false};
-    std::atomic<usize> cleanup_failures{0};
+    loia::Atomic<bool> closing{false};
+    loia::Atomic<usize> cleanup_failures{0};
 
     void mark_closing() noexcept {
         {
             auto guard = state.lock();
-            closing.store(true, std::memory_order_release);
+            closing.store(true, loia::MemoryOrder::Release);
         }
         state_cv.notify_all();
     }
@@ -95,7 +94,7 @@ struct RequestResponseState {
 struct RequestExecution {
     using ResponseState = RequestResponseState;
 
-    std::atomic<ExecutionState> state{ExecutionState::QUEUED};
+    loia::Atomic<ExecutionState> state{ExecutionState::QUEUED};
     UniqueFn<const char *(Json)> report;
     UniqueFn<void(const char *)> abort_transport;
     mutable loia::Mutex<ResponseState> response;

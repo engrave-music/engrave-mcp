@@ -2,11 +2,11 @@
 
 #include <cstdio>
 #include <exception>
-#include <memory>
 #include <stdexcept>
 #include <system_error>
 
 #include <engrave/fs.h>
+#include <loia/arc.h>
 #include <loia/optional.h>
 #include <loia/str_view.h>
 #include <loia/string.h>
@@ -147,7 +147,7 @@ int run_server(int argc, char **argv) {
                 if (api::find_tool(name)) return true;
                 return hooks && (name == "test_owner_state" || name == "test_owner_sleep");
             },
-            [&session](loia::String name, Json args, std::shared_ptr<RequestExecution> execution) {
+            [&session](loia::String name, Json args, loia::Arc<RequestExecution> execution) {
                 return session.call(loia::move(name), loia::move(args), loia::move(execution));
             },
             [&session] { session.shutdown(); });
