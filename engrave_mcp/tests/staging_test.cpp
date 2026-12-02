@@ -1,19 +1,17 @@
 // Direct regression for the private staging and publication ACL contract.
-#include <system_error>
+#include <stdexcept>
 
 #include <engrave/fs.h>
 #include <gtest/gtest.h>
+#include <loia/fmt.h>
 #include <loia/str_view.h>
 #include <loia/string.h>
 #include <loia/utility.h>
 #include <loia/vec.h>
 
 #ifdef _WIN32
-#include <string>
-
 #include <windows.h>
 #include <aclapi.h>
-#include <engrave/fs_win32.h>
 #include <sddl.h>
 #pragma comment(lib, "advapi32.lib")
 #else
@@ -27,19 +25,21 @@
 namespace {
 
 #ifdef _WIN32
-std::wstring to_wide_or_throw(loia::StrView path) {
+engrave::fs::WideString to_wide_or_throw(loia::StrView path) {
     auto wide = engrave::fs::to_wide(path);
-    if (!wide) throw std::system_error(wide.error().code, wide.error().message.c_str());
+    if (!wide) throw std::runtime_error(wide.error().message.c_str());
     return loia::move(*wide);
 }
 
 music::HashSet<loia::String> dacl_sids(loia::StrView path, bool *protected_dacl = nullptr) {
-    const std::wstring wpath = to_wide_or_throw(path);
+    const auto wpath = to_wide_or_throw(path);
     PACL dacl = nullptr;
     PSECURITY_DESCRIPTOR descriptor = nullptr;
     const auto result =
         GetNamedSecurityInfoW(wpath.c_str(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, &dacl, nullptr, &descriptor);
-    if (result != ERROR_SUCCESS) throw std::system_error(static_cast<int>(result), std::system_category(), "GetNamedSecurityInfoW failed");
+    if (result != ERROR_SUCCESS) {
+        throw std::runtime_error(loia::format("GetNamedSecurityInfoW failed ({})", static_cast<loia::u32>(result)).c_str());
+    }
 
     struct FreeDescriptor {
         PSECURITY_DESCRIPTOR value;
@@ -68,7 +68,7 @@ music::HashSet<loia::String> dacl_sids(loia::StrView path, bool *protected_dacl 
         LPWSTR raw = nullptr;
         EXPECT_NE(ConvertSidToStringSidW(reinterpret_cast<PSID>(&allowed->SidStart), &raw), FALSE);
         if (raw) {
-            auto sid = engrave::fs::from_wide(std::wstring_view(raw));
+            auto sid = engrave::fs::from_wide_z(raw);
             LocalFree(raw);
             EXPECT_TRUE(sid.has_value());
             if (sid) sids.insert(loia::move(*sid));
@@ -77,13 +77,15 @@ music::HashSet<loia::String> dacl_sids(loia::StrView path, bool *protected_dacl 
     return sids;
 }
 
-std::wstring dacl_sddl(loia::StrView path) {
-    const std::wstring wpath = to_wide_or_throw(path);
+loia::String dacl_sddl(loia::StrView path) {
+    const auto wpath = to_wide_or_throw(path);
     PACL dacl = nullptr;
     PSECURITY_DESCRIPTOR descriptor = nullptr;
     const auto result =
         GetNamedSecurityInfoW(wpath.c_str(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, &dacl, nullptr, &descriptor);
-    if (result != ERROR_SUCCESS) throw std::system_error(static_cast<int>(result), std::system_category(), "GetNamedSecurityInfoW failed");
+    if (result != ERROR_SUCCESS) {
+        throw std::runtime_error(loia::format("GetNamedSecurityInfoW failed ({})", static_cast<loia::u32>(result)).c_str());
+    }
 
     struct FreeDescriptor {
         PSECURITY_DESCRIPTOR value;
@@ -101,9 +103,11 @@ std::wstring dacl_sddl(loia::StrView path) {
     LPWSTR text = nullptr;
     EXPECT_NE(ConvertSecurityDescriptorToStringSecurityDescriptorW(descriptor, SDDL_REVISION_1, DACL_SECURITY_INFORMATION, &text, nullptr),
               FALSE);
-    std::wstring sddl(text);
+    if (!text) return {};
+    auto sddl = engrave::fs::from_wide_z(text);
     LocalFree(text);
-    return sddl;
+    if (!sddl) throw std::runtime_error(sddl.error().message.c_str());
+    return loia::move(*sddl);
 }
 
 void check_private_acl(loia::StrView stage, bool require_protected = true) {
@@ -117,7 +121,11 @@ void check_private_acl(loia::StrView stage, bool require_protected = true) {
 }
 
 void grant_users_full(loia::StrView path, bool protect = false) {
-    std::wstring wpath = to_wide_or_throw(path);
+    const auto wpath = to_wide_or_throw(path);
+    loia::Vec<wchar_t> mutable_wpath;
+    mutable_wpath.reserve(wpath.size() + 1);
+    mutable_wpath.append_range(wpath.view());
+    mutable_wpath.push_back(L'\0');
     PSID users = nullptr;
     ASSERT_NE(ConvertStringSidToSidW(L"S-1-5-32-545", &users), FALSE);
 
@@ -136,7 +144,7 @@ void grant_users_full(loia::StrView path, bool protect = false) {
     ASSERT_NE(AddAccessAllowedAce(acl, ACL_REVISION, GENERIC_ALL, users), FALSE);
     const SECURITY_INFORMATION information =
         DACL_SECURITY_INFORMATION | (protect ? PROTECTED_DACL_SECURITY_INFORMATION : UNPROTECTED_DACL_SECURITY_INFORMATION);
-    const auto result = SetNamedSecurityInfoW(wpath.data(), SE_FILE_OBJECT, information, nullptr, nullptr, acl, nullptr);
+    const auto result = SetNamedSecurityInfoW(mutable_wpath.data(), SE_FILE_OBJECT, information, nullptr, nullptr, acl, nullptr);
     ASSERT_EQ(result, ERROR_SUCCESS);
 }
 
@@ -151,16 +159,20 @@ void check_publication_acl(loia::StrView parent) {
     ASSERT_TRUE(dacl_sids(existing).contains("S-1-5-32-545"));
     const auto ordinary_before = dacl_sddl(existing);
 
-    const auto stage = music::create_private_directory(directory);
+    const auto stage_res = music::create_private_directory(directory);
+    ASSERT_TRUE(stage_res) << stage_res.error().message.c_str();
+    const auto &stage = *stage_res;
     const auto staged_new = engrave::fs::join(stage, "new");
     ASSERT_TRUE(engrave::fs::write_file_string(staged_new, "new"));
     const auto new_pdf = engrave::fs::join(directory, "new.pdf");
-    music::publish_output(staged_new, new_pdf);
+    const auto pub_new = music::publish_output(staged_new, new_pdf);
+    ASSERT_TRUE(pub_new) << pub_new.error().io.message.c_str();
     EXPECT_EQ(dacl_sddl(new_pdf), dacl_sddl(reference));
 
     const auto staged_replacement = engrave::fs::join(stage, "replacement");
     ASSERT_TRUE(engrave::fs::write_file_string(staged_replacement, "replacement"));
-    music::publish_output(staged_replacement, existing);
+    const auto pub_replacement = music::publish_output(staged_replacement, existing);
+    ASSERT_TRUE(pub_replacement) << pub_replacement.error().io.message.c_str();
     EXPECT_EQ(dacl_sddl(existing), ordinary_before);
 
     const auto protected_existing = engrave::fs::join(directory, "protected.pdf");
@@ -169,7 +181,8 @@ void check_publication_acl(loia::StrView parent) {
     const auto protected_before = dacl_sddl(protected_existing);
     const auto staged_protected = engrave::fs::join(stage, "protected");
     ASSERT_TRUE(engrave::fs::write_file_string(staged_protected, "new protected"));
-    music::publish_output(staged_protected, protected_existing);
+    const auto pub_protected = music::publish_output(staged_protected, protected_existing);
+    ASSERT_TRUE(pub_protected) << pub_protected.error().io.message.c_str();
     EXPECT_EQ(dacl_sddl(protected_existing), protected_before);
 }
 #else
@@ -216,10 +229,12 @@ TEST(Staging, PrivateDirectoryAndPublicationAcl) {
 #ifndef _WIN32
     const auto previous_umask = ::umask(0);
 #endif
-    const auto stage = music::create_private_directory(parent);
+    const auto stage_res = music::create_private_directory(parent);
 #ifndef _WIN32
     ::umask(previous_umask);
 #endif
+    ASSERT_TRUE(stage_res) << stage_res.error().message.c_str();
+    const auto &stage = *stage_res;
     check_private_acl(stage);
     const auto probe = engrave::fs::join(stage, "probe");
     ASSERT_TRUE(engrave::fs::write_file_string(probe, "probe"));

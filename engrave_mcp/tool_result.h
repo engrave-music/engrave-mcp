@@ -1,8 +1,8 @@
 #pragma once
 
-#include <cstdlib>
 #include <stdexcept>
 
+#include <loia/env.h>
 #include <loia/fmt.h>
 #include <loia/string.h>
 #include <loia/utility.h>
@@ -28,7 +28,7 @@ inline void add_modern_result_fields(Json &result) {
 
 // The text cap leaves room for the typed payload within the wire budget.
 inline Json make_tool_result(Json payload, bool publication = false) {
-    if (test_hooks_enabled() && publication && std::getenv("ENGRAVE_MCP_TEST_THROW_WRAPPER")) {
+    if (test_hooks_enabled() && publication && loia::env::has("ENGRAVE_MCP_TEST_THROW_WRAPPER")) {
         throw std::runtime_error("Injected failure inside completed export wrapper");
     }
     loia::String text;

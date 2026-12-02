@@ -43,16 +43,13 @@ TEST(Publication, FsyncOrderingAndErrorVisibility) {
         ASSERT_TRUE(engrave::fs::write_file_string(dest, "old"));
         g_calls = 0;
         g_fail_at = failure;
+        const auto published = music::publish_output(staged, dest);
         if (failure == 0) {
-            EXPECT_NO_THROW(music::publish_output(staged, dest));
+            EXPECT_TRUE(published) << published.error().io.message.c_str();
         } else {
-            try {
-                music::publish_output(staged, dest);
-                ADD_FAILURE() << "expected PublicationError for failure=" << failure;
-            } catch (const music::PublicationError &e) {
-                EXPECT_EQ(e.code().value(), EIO);
-                EXPECT_EQ(e.visible, failure == 2);
-            }
+            ASSERT_FALSE(published) << "expected PublicationError for failure=" << failure;
+            EXPECT_EQ(published.error().io.os_error, EIO);
+            EXPECT_EQ(published.error().visible, failure == 2);
         }
         EXPECT_EQ(g_calls, failure == 1 ? 1 : 2);
         EXPECT_EQ(engrave::fs::exists(staged), failure == 1);

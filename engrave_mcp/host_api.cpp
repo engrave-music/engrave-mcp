@@ -100,7 +100,7 @@ Result<loia::Box<AssetFile>> copy_asset(loia::StrView source) {
         result->directory = unique_child_name(*temp, "engrave-mcp-asset-");
         const auto created = engrave::fs::create_directory(result->directory);
         if (created.is_ok() && *created) break;
-        if (created.is_err() && created.error().code != std::errc::file_exists) {
+        if (created.is_err() && created.error().code != engrave::fs::ErrorCode::AlreadyExists) {
             return loia::Unexpected(host_error(HostErrorCode::IO, "cannot create runtime asset directory: " + created.error().message));
         }
         result->directory.clear();
@@ -122,13 +122,13 @@ Result<bool> same_asset(loia::StrView a, loia::StrView b) {
     auto b_size = engrave::fs::file_size(b);
     if (!b_size) return loia::Unexpected(host_error(HostErrorCode::IO, "cannot read retained font: " + b_size.error().message));
     if (*a_size != *b_size) return false;
-    auto left = engrave::fs::File::open(a, engrave::fs::OpenMode::READ);
-    auto right = engrave::fs::File::open(b, engrave::fs::OpenMode::READ);
+    auto left = engrave::fs::File::open(a, engrave::fs::OpenMode::Read);
+    auto right = engrave::fs::File::open(b, engrave::fs::OpenMode::Read);
     if (!left || !right) return loia::Unexpected(host_error(HostErrorCode::IO, "cannot open retained font"));
     loia::Array<u8, 65536> x{}, y{};
     for (;;) {
-        auto xn = left->read(x);
-        auto yn = right->read(y);
+        auto xn = left->read_full(x);
+        auto yn = right->read_full(y);
         if (!xn || !yn) return loia::Unexpected(host_error(HostErrorCode::IO, "cannot compare retained fonts"));
         if (*xn != *yn || !loia::equal(x.begin(), x.begin() + *xn, y.begin(), y.begin() + *yn)) return false;
         if (*xn == 0) break;

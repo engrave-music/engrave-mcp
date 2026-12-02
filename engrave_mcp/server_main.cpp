@@ -1,21 +1,14 @@
 #include "server_main.h"
 
-#include <cstdio>
 #include <exception>
-#include <stdexcept>
-#include <system_error>
 
 #include <engrave/fs.h>
 #include <loia/arc.h>
+#include <loia/io.h>
 #include <loia/optional.h>
 #include <loia/str_view.h>
 #include <loia/string.h>
 #include <loia/utility.h>
-
-#ifdef _WIN32
-#include <fcntl.h>
-#include <io.h>
-#endif
 
 #include "async_session.h"
 #include "mcp_transport.h"
@@ -39,13 +32,13 @@ struct CliOptions {
 };
 
 void print_help() {
-    std::printf("%s\n\n"
-                "Options:\n"
-                "  --soundfont FILE   Load SoundFont (.sf2/.sf3); defaults to sibling soundfonts/FluidR3Mono_GM.sf3 if present\n"
-                "  --resources DIR    Override runtime assets directory (default: sibling assets/)\n"
-                "  -h, --help         Show this help message and exit\n"
-                "  -V, --version      Show version and exit\n",
-                usage_text);
+    loia::println("{}\n\n"
+                  "Options:\n"
+                  "  --soundfont FILE   Load SoundFont (.sf2/.sf3); defaults to sibling soundfonts/FluidR3Mono_GM.sf3 if present\n"
+                  "  --resources DIR    Override runtime assets directory (default: sibling assets/)\n"
+                  "  -h, --help         Show this help message and exit\n"
+                  "  -V, --version      Show version and exit",
+                  usage_text);
 }
 
 loia::Optional<CliOptions> parse_cli(int argc, char **argv) noexcept {
@@ -74,7 +67,7 @@ loia::Optional<CliOptions> parse_cli(int argc, char **argv) noexcept {
 int run_server(int argc, char **argv) {
     const auto cli = parse_cli(argc, argv);
     if (!cli) {
-        std::fprintf(stderr, "%s\n", usage_text);
+        loia::eprintln("{}", usage_text);
         return 1;
     }
     if (cli->early_exit == EarlyExit::HELP) {
@@ -82,26 +75,25 @@ int run_server(int argc, char **argv) {
         return 0;
     }
     if (cli->early_exit == EarlyExit::VERSION) {
-        std::printf("engrave-mcp %.*s\n", static_cast<int>(host_version.size()), host_version.data());
+        loia::println("engrave-mcp {}", host_version);
         return 0;
     }
-#ifdef _WIN32
-    if (_setmode(_fileno(stdin), _O_BINARY) == -1 || _setmode(_fileno(stdout), _O_BINARY) == -1) {
-        std::fprintf(stderr, "Cannot configure binary stdio\n");
+    if (!loia::io::set_stdin_binary() || !loia::io::set_stdout_binary()) {
+        loia::eprintln("Cannot configure binary stdio");
         return 1;
     }
-#endif
     try {
         loia::String exe_dir;
         if (cli->resources.empty()) {
             const auto exe_path = current_executable_path();
-            exe_dir = loia::String(engrave::fs::parent_path(exe_path));
+            if (!exe_path) {
+                loia::eprintln("{}", exe_path.error().message);
+                return 1;
+            }
+            exe_dir = loia::String(engrave::fs::parent_path(*exe_path));
         } else if (cli->soundfont.empty()) {
-            try {
-                const auto exe_path = current_executable_path();
-                exe_dir = loia::String(engrave::fs::parent_path(exe_path));
-            } catch (const std::runtime_error &) {
-                // Explicit resources allow startup without sibling SoundFont discovery.
+            if (const auto exe_path = current_executable_path()) {
+                exe_dir = loia::String(engrave::fs::parent_path(*exe_path));
             }
         }
         engrave::EngineOptions options;
@@ -109,12 +101,18 @@ int run_server(int argc, char **argv) {
             options.resources = engrave::fs::join(exe_dir, "assets");
         } else {
             auto abs = engrave::fs::absolute(cli->resources);
-            if (!abs) throw std::system_error(abs.error().code, abs.error().message.c_str());
+            if (!abs) {
+                loia::eprintln("{}", abs.error().message);
+                return 1;
+            }
             options.resources = loia::move(*abs);
         }
         if (!cli->soundfont.empty()) {
             auto abs = engrave::fs::absolute(cli->soundfont);
-            if (!abs) throw std::system_error(abs.error().code, abs.error().message.c_str());
+            if (!abs) {
+                loia::eprintln("{}", abs.error().message);
+                return 1;
+            }
             options.soundfonts.push_back(loia::move(*abs));
         } else if (!exe_dir.empty()) {
             const auto default_soundfont = engrave::fs::join(exe_dir, "soundfonts", "FluidR3Mono_GM.sf3");
@@ -152,10 +150,10 @@ int run_server(int argc, char **argv) {
             },
             [&session] { session.shutdown(); });
     } catch (const std::exception &e) {
-        std::fprintf(stderr, "%s\n", e.what());
+        loia::eprintln("{}", e.what());
         return 1;
     } catch (...) {
-        std::fprintf(stderr, "Unexpected error\n");
+        loia::eprintln("Unexpected error");
         return 1;
     }
 }

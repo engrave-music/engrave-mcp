@@ -159,8 +159,11 @@ an MCP tool:
 
 Both the engine (`vendor/engrave/bazel/pch/engraving_pch.h`) and Ring 2 host
 (`bazel/pch/host_pch.h`) use relocatable Clang binary PCH. `bazel/pch/host_pch.h`
-contains strictly stable STL and `@loia` headers, so edits to host headers never
-invalidate it;
+contains only `@loia` 0.9.0 (`<loia/loia.h>`, which transitively includes
+`<loia/path.h>`, `<loia/fs.h>`, `<loia/env.h>`, `<loia/io.h>`, and
+`<loia/io_error.h>`) plus minimal C/exception headers (`<cstddef>`, `<cstdint>`,
+`<cstring>`, `<initializer_list>`, `<stdexcept>`, without `<cstdio>` or
+`<cstdlib>`), so edits to host headers never invalidate it;
 `vendor/engrave/bazel/pch/engraving_pch.h` also precompiles core
 `muse/framework/global/` headers and depends on `:engraving_headers`.
 The engine's PCH rule passes `-Xclang -relocatable-pch` and

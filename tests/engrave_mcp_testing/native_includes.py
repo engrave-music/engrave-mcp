@@ -17,6 +17,7 @@ FORBIDDEN_STL_HEADERS = frozenset(
         "atomic",
         "chrono",
         "condition_variable",
+        "cstdio",
         "deque",
         "expected",
         "filesystem",
@@ -31,7 +32,9 @@ FORBIDDEN_STL_HEADERS = frozenset(
         "random",
         "set",
         "sstream",
+        "string",
         "string_view",
+        "system_error",
         "thread",
         "tuple",
         "unordered_map",
@@ -73,7 +76,6 @@ SYSTEM_HEADERS = frozenset(
         "cstdarg",
         "cstddef",
         "cstdint",
-        "cstdio",
         "cstdlib",
         "cstring",
         "ctgmath",
@@ -119,10 +121,8 @@ SYSTEM_HEADERS = frozenset(
         "stdfloat",
         "stop_token",
         "streambuf",
-        "string",
         "strstream",
         "syncstream",
-        "system_error",
         "typeindex",
         "typeinfo",
         "type_traits",
@@ -189,7 +189,9 @@ def audit(native: Path, public: Path) -> list[str]:
             allowed = False
             if safe and name.startswith("engrave/"):
                 candidate = (public / name).resolve()
-                allowed = candidate.is_relative_to(public.resolve()) and candidate.is_file()
+                allowed = (
+                    name != "engrave/fs_win32.h" and candidate.is_relative_to(public.resolve()) and candidate.is_file()
+                )
             elif safe and delimiter == '"':
                 candidate = (native / name).resolve()
                 allowed = candidate.is_relative_to(native_root) and candidate.is_file()

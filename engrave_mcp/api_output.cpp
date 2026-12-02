@@ -1,11 +1,7 @@
 #include "api_output.h"
 
 #include <cassert>
-#include <cerrno>
-#include <cstdio>
-#include <cstdlib>
 #include <stdexcept>
-#include <system_error>
 
 #include <engrave/fs.h>
 #include <engrave/testing/write470.h>
@@ -13,8 +9,11 @@
 #include <loia/atomic.h>
 #include <loia/box.h>
 #include <loia/charconv.h>
+#include <loia/env.h>
 #include <loia/expected.h>
 #include <loia/fmt.h>
+#include <loia/io.h>
+#include <loia/io_error.h>
 #include <loia/json.h>
 #include <loia/json_reflect.h>
 #include <loia/optional.h>
@@ -422,28 +421,28 @@ struct StagingCleanup {
     StagingCleanup &operator=(const StagingCleanup &) = delete;
 
     ~StagingCleanup() {
-        std::error_code ec;
-        loia::String err_msg;
-        if (hooks && !stage.empty()) {
-            if (const auto *barrier = std::getenv("ENGRAVE_MCP_TEST_CLEANUP_BARRIER")) {
-                std::fprintf(stderr, "CLEANUP_BLOCKED\n");
-                std::fflush(stderr);
-                while (!engrave::fs::exists(barrier)) loia::this_thread::sleep_for(loia::Duration::ms(1));
+        loia::Optional<loia::IoError> err;
+        try {
+            if (hooks && !stage.empty()) {
+                if (const auto barrier = loia::env::get("ENGRAVE_MCP_TEST_CLEANUP_BARRIER")) {
+                    loia::eprintln("CLEANUP_BLOCKED");
+                    while (!engrave::fs::exists(*barrier)) loia::this_thread::sleep_for(loia::Duration::ms(1));
+                }
             }
-        }
-        if (hooks && !stage.empty() && std::getenv("ENGRAVE_MCP_TEST_FAIL_CLEANUP")) {
-            ec = std::make_error_code(std::errc::permission_denied);
-            err_msg = loia::String(ec.message());
-        } else if (!stage.empty()) {
-            if (auto removed = engrave::fs::remove_all(stage); !removed) {
-                ec = removed.error().code;
-                err_msg = removed.error().message;
+            if (hooks && !stage.empty() && loia::env::has("ENGRAVE_MCP_TEST_FAIL_CLEANUP")) {
+                err = loia::IoError{.code = loia::IoErrorCode::PermissionDenied, .message = "Permission denied"};
+            } else if (!stage.empty()) {
+                if (auto removed = engrave::fs::remove_all(stage); !removed) {
+                    err = loia::move(removed.error());
+                }
             }
+        } catch (...) {
+            err = loia::IoError{.code = loia::IoErrorCode::Io, .message = "cleanup exception"};
         }
-        if (ec) {
+        if (err) {
             publication_gate.cleanup_failures.fetch_add(1, loia::MemoryOrder::AcqRel);
             try {
-                terminal_diagnostic(loia::format("staging cleanup failed: {}: {}\n", stage, err_msg));
+                terminal_diagnostic(loia::format("staging cleanup failed: {}: {}\n", stage, err->message));
             } catch (...) {}
         }
     }
@@ -472,7 +471,7 @@ struct ExportContext {
     i32 cancellation_polls = 0;
 
     loia::Unexpected<HostError> fail(HostError error, FnRef<bool()> cancelled) {
-        if (hooks && !artifacts.empty() && std::getenv("ENGRAVE_MCP_TEST_THROW_ERROR_REPORT")) {
+        if (hooks && !artifacts.empty() && loia::env::has("ENGRAVE_MCP_TEST_THROW_ERROR_REPORT")) {
             throw std::runtime_error("Injected error report construction failure");
         }
         if (error.code == HostErrorCode::IO) {
@@ -493,6 +492,11 @@ struct ExportContext {
 
     loia::Unexpected<HostError> invalid_destination(loia::StrView reason, FnRef<bool()> cancelled) {
         return fail(invalid_error(destination_message(request.destination.requested_path, reason)), cancelled);
+    }
+
+    loia::Unexpected<HostError> path_error(const OutputPathError &error, FnRef<bool()> cancelled) {
+        if (error.io) return fail(host_error(HostErrorCode::IO, error.message), cancelled);
+        return invalid_destination(error.message, cancelled);
     }
 
     Result<void> check(FnRef<bool()> cancelled) const {
@@ -532,37 +536,39 @@ struct ExportContext {
         // Resolve existing prefixes and check their encoding before creating directories.
         if (request.destination.directory) {
             const auto status = output_path_status(request.destination.path);
-            if (!status) return invalid_destination(status.error(), cancelled);
+            if (!status) return path_error(status.error(), cancelled);
             if (status->exists() && !status->is_directory()) return invalid_destination("destination must be a directory", cancelled);
             auto abs = engrave::fs::absolute(request.destination.path);
             if (!abs) {
-                if (abs.error().code == std::errc::illegal_byte_sequence) return fail(invalid_resolved_error(), cancelled);
-                throw std::system_error(abs.error().code, abs.error().message.c_str());
+                if (abs.error().code == engrave::fs::ErrorCode::InvalidUtf8) return fail(invalid_resolved_error(), cancelled);
+                return fail(host_error(HostErrorCode::IO, abs.error().message), cancelled);
             }
             auto resolved = engrave::fs::weakly_canonical(*abs);
             if (!resolved) {
-                if (resolved.error().code == std::errc::illegal_byte_sequence) return fail(invalid_resolved_error(), cancelled);
-                throw std::system_error(resolved.error().code, resolved.error().message.c_str());
+                if (resolved.error().code == engrave::fs::ErrorCode::InvalidUtf8) return fail(invalid_resolved_error(), cancelled);
+                return fail(host_error(HostErrorCode::IO, resolved.error().message), cancelled);
             }
             destination = loia::move(*resolved);
         } else {
             auto path = normalize_output_path(request.destination.path);
-            if (!path) return invalid_destination(path.error(), cancelled);
+            if (!path) return path_error(path.error(), cancelled);
             destination = loia::move(*path);
         }
         if (auto ok = validate_report_path(destination); !ok) return fail(loia::move(ok.error()), cancelled);
         if (auto ok = validate_output_path_syntax(destination); !ok) return invalid_destination(ok.error(), cancelled);
         if (!request.destination.directory) {
             const auto status = output_path_status(destination);
-            if (!status) return invalid_destination(status.error(), cancelled);
+            if (!status) return path_error(status.error(), cancelled);
             if (status->is_directory()) return invalid_destination("file destination is a directory", cancelled);
         }
         const auto directory = request.destination.directory ? destination : loia::String(engrave::fs::parent_path(destination));
-        if (auto ok = require_output_directory(directory); !ok) return invalid_destination(ok.error(), cancelled);
-        if (hooks && std::getenv("ENGRAVE_MCP_TEST_FAIL_STAGING")) {
-            throw std::system_error(EIO, std::generic_category(), "Injected staging directory failure");
+        if (auto ok = require_output_directory(directory); !ok) return path_error(ok.error(), cancelled);
+        if (hooks && loia::env::has("ENGRAVE_MCP_TEST_FAIL_STAGING")) {
+            return fail(host_error(HostErrorCode::IO, "Injected staging directory failure"), cancelled);
         }
-        cleanup.stage = create_private_directory(directory);
+        auto stage_dir = create_private_directory(directory);
+        if (!stage_dir) return fail(host_error(HostErrorCode::IO, stage_dir.error().message), cancelled);
+        cleanup.stage = loia::move(*stage_dir);
         return {};
     }
 
@@ -597,27 +603,22 @@ struct ExportContext {
                                                     engrave::testing::Write470Progress::Stage::SERIALIZING) &&
                     progress.units >= 2) {
                     conversion_entered = true;
-                    std::fprintf(stderr, "WRITE470_%s units=%llu\n", converting ? "CONVERTING" : "SERIALIZING",
-                                 static_cast<unsigned long long>(progress.units));
-                    std::fflush(stderr);
+                    loia::eprintln("WRITE470_{} units={}", converting ? "CONVERTING" : "SERIALIZING", progress.units);
                     test_deadline = test_path.contains("deadline");
                     while (!test_deadline && !cancelled()) loia::this_thread::sleep_for(loia::Duration::ms(1));
-                    std::fprintf(stderr, "WRITE470_RETURN units=%llu error=Cancelled\n", static_cast<unsigned long long>(progress.units));
-                    std::fflush(stderr);
+                    loia::eprintln("WRITE470_RETURN units={} error=Cancelled", progress.units);
                 }
             }
             if (test_path.contains(".test-live-noncooperative")) {
-                std::fprintf(stderr, "LIVE_NONCOOPERATIVE\n");
-                std::fflush(stderr);
-                if (std::getenv("ENGRAVE_MCP_TEST_OWNER_UNTIL_WRITE_FAILURE")) {
+                loia::eprintln("LIVE_NONCOOPERATIVE");
+                if (loia::env::has("ENGRAVE_MCP_TEST_OWNER_UNTIL_WRITE_FAILURE")) {
                     auto gate = publication_gate.state.lock();
                     publication_gate.state_cv.wait(gate, [] { return publication_gate.closing.load(loia::MemoryOrder::Acquire); });
-                    std::fprintf(stderr, "OWNER_OBSERVED_WRITE_FAILURE\n");
-                    std::fflush(stderr);
-                } else if (const auto *barrier = std::getenv("ENGRAVE_MCP_TEST_NONCOOPERATIVE_BARRIER"); barrier && *barrier) {
-                    while (!engrave::fs::exists(barrier)) loia::this_thread::sleep_for(loia::Duration::ms(1));
-                } else if (const auto *delay = std::getenv("ENGRAVE_MCP_TEST_NONCOOPERATIVE_MS")) {
-                    if (const auto parsed = loia::from_chars<i64>(delay)) {
+                    loia::eprintln("OWNER_OBSERVED_WRITE_FAILURE");
+                } else if (const auto barrier = loia::env::get("ENGRAVE_MCP_TEST_NONCOOPERATIVE_BARRIER"); barrier && !barrier->empty()) {
+                    while (!engrave::fs::exists(*barrier)) loia::this_thread::sleep_for(loia::Duration::ms(1));
+                } else if (const auto delay = loia::env::get("ENGRAVE_MCP_TEST_NONCOOPERATIVE_MS")) {
+                    if (const auto parsed = loia::from_chars<i64>(*delay)) {
                         loia::this_thread::sleep_for(loia::Duration::ms(*parsed));
                     }
                 } else {
@@ -625,16 +626,14 @@ struct ExportContext {
                 }
             }
             if (test_path.contains(".test-live-cancel") && ++cancellation_polls == (request.kind == ExportKind::RENDER ? 2 : 8)) {
-                std::fprintf(stderr, "LIVE_CANCEL_POLL\n");
-                std::fflush(stderr);
+                loia::eprintln("LIVE_CANCEL_POLL");
                 while (!cancelled()) loia::this_thread::sleep_for(loia::Duration::ms(1));
             }
             // Holds a running audio render (never its owner-thread setup) until
             // "<destination>.release" exists or the export is cancelled.
             if (audio_running && !audio_held && test_path.contains(".test-audio-hold")) {
                 audio_held = true;
-                std::fprintf(stderr, "AUDIO_LANE_HOLD %s\n", detail::path_text(engrave::fs::filename(destination)).c_str());
-                std::fflush(stderr);
+                loia::eprintln("AUDIO_LANE_HOLD {}", detail::path_text(engrave::fs::filename(destination)));
                 const auto release = destination + ".release";
                 while (!engrave::fs::exists(release) && !cancelled()) loia::this_thread::sleep_for(loia::Duration::ms(1));
             }
@@ -666,11 +665,10 @@ struct ExportContext {
         timing.add("report_preflight", report_start);
         usize report_limit = transport_response_limit;
         if (hooks) {
-            if (const auto *limit = std::getenv("ENGRAVE_MCP_TEST_REPORT_LIMIT")) {
-                if (const auto parsed = loia::from_chars<usize>(limit)) report_limit = *parsed;
+            if (const auto limit = loia::env::get("ENGRAVE_MCP_TEST_REPORT_LIMIT")) {
+                if (const auto parsed = loia::from_chars<usize>(*limit)) report_limit = *parsed;
             }
-            std::fprintf(stderr, "PUBLICATION_REPORT_BOUND %zu\n", report_bytes);
-            std::fflush(stderr);
+            loia::eprintln("PUBLICATION_REPORT_BOUND {}", report_bytes);
         }
         if (report_bytes > report_limit) {
             return fail(host_error(HostErrorCode::RESOURCE_LIMIT, "export artifact report exceeds transport budget"), cancelled);
@@ -680,10 +678,9 @@ struct ExportContext {
         // Atomically exclude watchdog termination before the first visible file.
         // Once committed, even slow publication must finish and report its subset.
         if (hooks) {
-            if (const auto *barrier = std::getenv("ENGRAVE_MCP_TEST_ADMISSION_BARRIER")) {
-                std::fprintf(stderr, "PUBLICATION_READY\n");
-                std::fflush(stderr);
-                while (!engrave::fs::exists(barrier)) loia::this_thread::sleep_for(loia::Duration::ms(1));
+            if (const auto barrier = loia::env::get("ENGRAVE_MCP_TEST_ADMISSION_BARRIER")) {
+                loia::eprintln("PUBLICATION_READY");
+                while (!engrave::fs::exists(*barrier)) loia::this_thread::sleep_for(loia::Duration::ms(1));
             }
         }
         if (begin_publication) {
@@ -708,19 +705,20 @@ struct ExportContext {
         for (auto &file : staged) {
             auto start = ExportTiming::Clock::now();
             try {
-                publish_output(file.source, file.artifact.path, [&] {
+                auto published = publish_output(file.source, file.artifact.path, [&] {
                     // Runs immediately after rename, before even directory fsync.
                     static_assert(loia::is_nothrow_move_constructible_v<Artifact>);
                     artifacts.push_back(loia::move(file.artifact));
                     if (visible_paths) visible_paths->push_back(loia::move(prepared_paths[artifacts.size() - 1]));
                     if (hooks) {
-                        if (const auto *after = std::getenv("ENGRAVE_MCP_TEST_THROW_AFTER_RENAME")) {
-                            if (const auto parsed = loia::from_chars<usize>(after); parsed && artifacts.size() == *parsed) {
+                        if (const auto after = loia::env::get("ENGRAVE_MCP_TEST_THROW_AFTER_RENAME")) {
+                            if (const auto parsed = loia::from_chars<usize>(*after); parsed && artifacts.size() == *parsed) {
                                 throw std::runtime_error("Injected post-rename failure");
                             }
                         }
                     }
                 });
+                if (!published) return fail(host_error(HostErrorCode::IO, published.error().io.message), cancelled);
             } catch (const std::exception &e) {
                 return fail(host_error(HostErrorCode::IO, e.what()), cancelled);
             }
@@ -738,9 +736,6 @@ template <class T, class Fn>
 Result<T> guarded(ExportContext &context, Fn &&fn) {
     try {
         return loia::forward<Fn>(fn)();
-    } catch (const std::system_error &e) {
-        return context.with_artifacts(
-            host_error(HostErrorCode::IO, destination_message(context.request.destination.requested_path, e.what())));
     } catch (const std::exception &e) {
         loia::String message = e.what();
         message.resize(utf8_prefix(message, diagnostic_max_bytes));

@@ -1,10 +1,11 @@
 #pragma once
 
-#include <cstdio>
-#include <cstdlib>
-
 #include <loia/atomic.h>
+#include <loia/env.h>
+#include <loia/io.h>
+#include <loia/optional.h>
 #include <loia/str_view.h>
+#include <loia/string.h>
 
 namespace music {
 
@@ -17,11 +18,14 @@ inline void enable_test_hooks() noexcept { g_test_hooks_enabled.store(true, loia
 // One stderr line that integration tests wait for; silent unless test hooks are enabled.
 inline void test_marker(loia::StrView marker) noexcept {
     if (!test_hooks_enabled()) return;
-    std::fprintf(stderr, "%.*s\n", static_cast<int>(marker.size()), marker.data());
-    std::fflush(stderr);
+    try {
+        loia::eprintln("{}", marker);
+    } catch (...) {}
 }
 
 // A test-only environment override; production ignores the variable.
-inline const char *test_env(const char *name) noexcept { return test_hooks_enabled() ? std::getenv(name) : nullptr; }
+inline loia::Optional<loia::String> test_env(loia::StrView name) { return test_hooks_enabled() ? loia::env::get(name) : loia::nullopt; }
+
+inline bool has_test_env(loia::StrView name) noexcept { return test_hooks_enabled() && loia::env::has(name); }
 
 } // namespace music

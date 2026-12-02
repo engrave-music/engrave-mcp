@@ -1,6 +1,5 @@
 #include "host_api.h"
 
-#include <cstdio>
 #include <ostream>
 #include <stdexcept>
 
@@ -12,6 +11,7 @@
 #include <loia/charconv.h>
 #include <loia/expected.h>
 #include <loia/fmt.h>
+#include <loia/io.h>
 #include <loia/limits.h>
 #include <loia/optional.h>
 #include <loia/span.h>
@@ -101,7 +101,7 @@ Json call(HostApi &host, loia::StrView tool, const Json &arg) {
     }
     Json out = host.call(spec->handler, arg);
     const auto line = loia::format("HOST_CASE {}\n", music::dump_json(json_obj({{"tool", tool}, {"arguments", arg}, {"result", out}})));
-    std::fwrite(line.data(), 1, line.size(), stdout);
+    loia::ignore = loia::io::write_stdout(line);
     return out;
 }
 
@@ -2861,8 +2861,7 @@ TEST(HostApi, EndToEndToolContract) {
     require_fs(engrave::fs::remove(invalid_sf), "remove invalid_sf");
     require_fs(engrave::fs::remove(old_path), "remove old_path");
     require_fs(engrave::fs::remove(scratch), "remove scratch");
-    std::fputs("host_api_test passed\n", stdout);
-    std::fflush(stdout);
+    loia::println("host_api_test passed");
 }
 
 int main(int argc, char **argv) {

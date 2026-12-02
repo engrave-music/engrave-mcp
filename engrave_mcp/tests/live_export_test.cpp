@@ -1,8 +1,8 @@
-#include <cstdio>
 #include <stdexcept>
 
 #include <engrave/fs.h>
 #include <loia/fmt.h>
+#include <loia/io.h>
 #include <loia/str_view.h>
 #include <loia/string.h>
 #include <loia/utility.h>
@@ -111,10 +111,10 @@ int main(int argc, char **argv) {
                 }
             }
         }
-        std::fputs("partial: no content comparison for PDF/MSCZ; run tests/integration/test_live_export.py\n", stdout);
+        loia::println("partial: no content comparison for PDF/MSCZ; run tests/integration/test_live_export.py");
         return 3;
     } catch (const std::exception &e) {
-        std::fprintf(stderr, "%s\n", e.what());
+        loia::eprintln("{}", e.what());
         return 1;
     }
 }

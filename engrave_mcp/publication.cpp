@@ -1,13 +1,12 @@
 #include "publication.h"
 
 #include <cerrno>
-#include <cstdio>
-#include <cstdlib>
 #include <stdexcept>
-#include <system_error>
 
 #include <loia/charconv.h>
+#include <loia/env.h>
 #include <loia/fmt.h>
+#include <loia/io.h>
 #include <loia/rng.h>
 #include <loia/span.h>
 #include <loia/string.h>
@@ -19,7 +18,6 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <aclapi.h>
-#include <engrave/fs_win32.h>
 #pragma comment(lib, "advapi32.lib")
 #else
 #include <fcntl.h>
@@ -49,8 +47,12 @@ struct Handle {
     Handle &operator=(const Handle &) = delete;
 };
 
-[[noreturn]] void windows_error(const char *what) {
-    throw std::system_error(static_cast<int>(GetLastError()), std::system_category(), what);
+loia::IoError make_win32_error(DWORD error, loia::StrView what) {
+    return loia::IoError{
+        .code = loia::IoErrorCode::Io,
+        .os_error = static_cast<i32>(error),
+        .message = loia::format("{} (error {})", what, static_cast<u32>(error)),
+    };
 }
 
 struct LocalSecurity {
@@ -72,68 +74,58 @@ struct PrivateDirectorySecurity {
     SECURITY_DESCRIPTOR descriptor{};
     SECURITY_ATTRIBUTES attributes{};
 
-    PrivateDirectorySecurity() {
+    loia::IoResult<void> init() {
         HANDLE token = nullptr;
-        if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) windows_error("OpenProcessToken failed");
+        if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
+            return loia::Unexpected(make_win32_error(GetLastError(), "OpenProcessToken failed"));
+        }
+        Handle token_guard(token);
         DWORD needed = 0;
         if (!GetTokenInformation(token, TokenUser, nullptr, 0, &needed) && GetLastError() != ERROR_INSUFFICIENT_BUFFER) {
-            const auto error = GetLastError();
-            CloseHandle(token);
-            throw std::system_error(static_cast<int>(error), std::system_category(), "GetTokenInformation failed");
+            return loia::Unexpected(make_win32_error(GetLastError(), "GetTokenInformation failed"));
         }
         token_buffer.resize(needed);
         if (!GetTokenInformation(token, TokenUser, token_buffer.data(), needed, &needed)) {
-            const auto error = GetLastError();
-            CloseHandle(token);
-            throw std::system_error(static_cast<int>(error), std::system_category(), "GetTokenInformation failed");
+            return loia::Unexpected(make_win32_error(GetLastError(), "GetTokenInformation failed"));
         }
-        CloseHandle(token);
+        token_guard.reset();
         const auto *user = reinterpret_cast<const TOKEN_USER *>(token_buffer.data());
         const auto acl_size = static_cast<DWORD>(sizeof(ACL) + sizeof(ACCESS_ALLOWED_ACE) - sizeof(DWORD) + GetLengthSid(user->User.Sid));
         acl_buffer.resize(acl_size);
         auto *acl = reinterpret_cast<ACL *>(acl_buffer.data());
-        if (!InitializeAcl(acl, acl_size, ACL_REVISION)) windows_error("InitializeAcl failed");
-        if (!AddAccessAllowedAceEx(acl, ACL_REVISION, OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE, GENERIC_ALL, user->User.Sid)) {
-            windows_error("AddAccessAllowedAceEx failed");
+        if (!InitializeAcl(acl, acl_size, ACL_REVISION)) {
+            return loia::Unexpected(make_win32_error(GetLastError(), "InitializeAcl failed"));
         }
-        if (!InitializeSecurityDescriptor(&descriptor, SECURITY_DESCRIPTOR_REVISION)) windows_error("InitializeSecurityDescriptor failed");
-        if (!SetSecurityDescriptorDacl(&descriptor, TRUE, acl, FALSE)) windows_error("SetSecurityDescriptorDacl failed");
+        if (!AddAccessAllowedAceEx(acl, ACL_REVISION, OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE, GENERIC_ALL, user->User.Sid)) {
+            return loia::Unexpected(make_win32_error(GetLastError(), "AddAccessAllowedAceEx failed"));
+        }
+        if (!InitializeSecurityDescriptor(&descriptor, SECURITY_DESCRIPTOR_REVISION)) {
+            return loia::Unexpected(make_win32_error(GetLastError(), "InitializeSecurityDescriptor failed"));
+        }
+        if (!SetSecurityDescriptorDacl(&descriptor, TRUE, acl, FALSE)) {
+            return loia::Unexpected(make_win32_error(GetLastError(), "SetSecurityDescriptorDacl failed"));
+        }
         if (!SetSecurityDescriptorControl(&descriptor, SE_DACL_PROTECTED, SE_DACL_PROTECTED)) {
-            windows_error("SetSecurityDescriptorControl failed");
+            return loia::Unexpected(make_win32_error(GetLastError(), "SetSecurityDescriptorControl failed"));
         }
         attributes.nLength = sizeof(attributes);
         attributes.lpSecurityDescriptor = &descriptor;
         attributes.bInheritHandle = FALSE;
+        return {};
     }
 };
+#else
+loia::IoError make_errno_error(int error, loia::StrView what) {
+    return loia::IoError{
+        .code = loia::IoErrorCode::Io,
+        .os_error = error,
+        .message = loia::format("{} (errno {})", what, error),
+    };
+}
 #endif
 } // namespace
 
-loia::String current_executable_path() {
-#ifdef _WIN32
-    loia::Vec<wchar_t> buffer(512);
-    for (;;) {
-        const auto count = GetModuleFileNameW(nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
-        if (!count) windows_error("GetModuleFileNameW failed");
-        if (count < buffer.size()) {
-            auto utf8 = engrave::fs::from_wide(std::wstring_view(buffer.data(), count));
-            if (!utf8) throw std::system_error(utf8.error().code, utf8.error().message.c_str());
-            return engrave::fs::to_generic(*utf8);
-        }
-        if (buffer.size() >= 65536) throw std::runtime_error("Executable path too long");
-        buffer.resize(buffer.size() * 2);
-    }
-#else
-    loia::Vec<char> buffer(512);
-    for (;;) {
-        const auto count = ::readlink("/proc/self/exe", buffer.data(), buffer.size());
-        if (count < 0) throw std::system_error(errno, std::generic_category(), "readlink failed");
-        if (static_cast<usize>(count) < buffer.size()) return loia::String(buffer.data(), static_cast<usize>(count));
-        if (buffer.size() >= 65536) throw std::runtime_error("Executable path too long");
-        buffer.resize(buffer.size() * 2);
-    }
-#endif
-}
+loia::IoResult<loia::String> current_executable_path() { return loia::env::exe_path(); }
 
 loia::String unique_child_name(loia::StrView parent, loia::StrView prefix) {
     u8 bytes[16]{};
@@ -150,17 +142,18 @@ loia::String unique_child_name(loia::StrView parent, loia::StrView prefix) {
     return engrave::fs::join(parent, name);
 }
 
-loia::String create_private_directory(loia::StrView parent) {
+loia::IoResult<loia::String> create_private_directory(loia::StrView parent) {
 #ifdef _WIN32
     PrivateDirectorySecurity security;
+    if (auto ok = security.init(); !ok) return loia::Unexpected(loia::move(ok.error()));
     for (int i = 0; i != unique_name_attempts; ++i) {
         auto path = unique_child_name(parent, ".engrave-stage-");
         auto wpath = engrave::fs::to_native_wide(path);
-        if (!wpath) throw std::system_error(wpath.error().code, wpath.error().message.c_str());
+        if (!wpath) return loia::Unexpected(loia::move(wpath.error()));
         if (CreateDirectoryW(wpath->c_str(), &security.attributes)) return path;
         const auto error = GetLastError();
         if (error == ERROR_ALREADY_EXISTS) continue;
-        throw std::system_error(static_cast<int>(error), std::system_category(), "Cannot create staging directory");
+        return loia::Unexpected(make_win32_error(error, "Cannot create staging directory"));
     }
 #else
     for (int i = 0; i != unique_name_attempts; ++i) {
@@ -171,15 +164,16 @@ loia::String create_private_directory(loia::StrView parent) {
             if (::chmod(path.c_str(), 0700) != 0) {
                 const auto error = errno;
                 ::rmdir(path.c_str());
-                throw std::system_error(error, std::generic_category(), "Cannot restrict staging directory permissions");
+                return loia::Unexpected(make_errno_error(error, "Cannot restrict staging directory permissions"));
             }
             return path;
         }
-        if (errno == EEXIST) continue;
-        throw std::system_error(errno, std::generic_category(), "Cannot create staging directory");
+        const auto error = errno;
+        if (error == EEXIST) continue;
+        return loia::Unexpected(make_errno_error(error, "Cannot create staging directory"));
     }
 #endif
-    throw std::runtime_error("Cannot allocate unique staging directory");
+    return loia::Unexpected(loia::IoError{.code = loia::IoErrorCode::Io, .message = "Cannot allocate unique staging directory"});
 }
 
 PathResult<void> validate_output_path_syntax([[maybe_unused]] loia::StrView path) {
@@ -187,20 +181,41 @@ PathResult<void> validate_output_path_syntax([[maybe_unused]] loia::StrView path
     constexpr auto invalid_syntax = loia::Unexpected(loia::StrView("invalid Windows destination filename syntax"));
     auto wide = engrave::fs::to_wide(path);
     if (!wide) return invalid_syntax;
-    const auto &text = *wide;
+    const loia::Span<const wchar_t> text = wide->view();
     auto separator = [](wchar_t c) { return c == L'/' || c == L'\\'; };
+    auto find_sep = [&](loia::Span<const wchar_t> s, usize from) -> usize {
+        for (usize i = from; i < s.size(); ++i) {
+            if (separator(s[i])) return i;
+        }
+        return s.size();
+    };
+    auto eq_ascii = [](loia::Span<const wchar_t> s, loia::StrView ascii) {
+        if (s.size() != ascii.size()) return false;
+        for (usize i = 0; i < s.size(); ++i) {
+            if (s[i] != static_cast<wchar_t>(ascii[i])) return false;
+        }
+        return true;
+    };
+    auto ieq_upper = [](loia::Span<const wchar_t> s, loia::StrView upper_ascii) {
+        if (s.size() != upper_ascii.size()) return false;
+        for (usize i = 0; i < s.size(); ++i) {
+            const wchar_t c = (s[i] >= L'a' && s[i] <= L'z') ? static_cast<wchar_t>(s[i] - (L'a' - L'A')) : s[i];
+            if (c != static_cast<wchar_t>(upper_ascii[i])) return false;
+        }
+        return true;
+    };
     if (text.empty()) return invalid_syntax;
     const bool unc = text.size() >= 2 && separator(text[0]) && separator(text[1]);
     if (unc) {
         // Device namespaces (\\., \\?) are not file destinations.
         if (text.size() >= 4 && (text[2] == L'.' || text[2] == L'?') && separator(text[3])) return invalid_syntax;
         // A UNC destination requires a non-empty server and share.
-        const auto rest = text.substr(2);
-        const auto first = rest.find_first_of(L"/\\");
-        if (first == std::wstring::npos || first + 1 >= rest.size()) return invalid_syntax;
-        const auto share_end = rest.find_first_of(L"/\\", first + 1);
-        const auto share = rest.substr(first + 1, share_end == std::wstring::npos ? share_end : share_end - first - 1);
-        if (share == L"." || share == L"..") return invalid_syntax;
+        const auto rest = text.subspan(2);
+        const usize first = find_sep(rest, 0);
+        if (first == rest.size() || first + 1 >= rest.size()) return invalid_syntax;
+        const usize share_end = find_sep(rest, first + 1);
+        const auto share = rest.subspan(first + 1, share_end - (first + 1));
+        if (eq_ascii(share, ".") || eq_ascii(share, "..")) return invalid_syntax;
     }
     usize start = 0;
     // Only the drive designator and root separators are syntax, not filenames.
@@ -212,62 +227,67 @@ PathResult<void> validate_output_path_syntax([[maybe_unused]] loia::StrView path
     if (start == text.size()) return {}; // root directory
     usize component_index = 0;
     for (;;) {
-        const auto end = text.find_first_of(L"/\\", start);
-        const auto component = text.substr(start, end == std::wstring::npos ? end : end - start);
+        const usize end = find_sep(text, start);
+        const auto component = text.subspan(start, end - start);
         if (component.empty()) return invalid_syntax;
-        if (component != L"." && component != L"..") {
+        if (!eq_ascii(component, ".") && !eq_ascii(component, "..")) {
             if (component.back() == L'.' || component.back() == L' ') return invalid_syntax;
-            for (auto c : component) {
-                if (c < 32 || std::wstring_view(L"<>:\"|?*").find(c) != std::wstring_view::npos) return invalid_syntax;
+            for (const wchar_t c : component) {
+                if (c < 32 || c == L'<' || c == L'>' || c == L':' || c == L'"' || c == L'|' || c == L'?' || c == L'*') {
+                    return invalid_syntax;
+                }
             }
-            auto base = component.substr(0, component.find(L'.'));
-            for (auto &c : base) {
-                if (c >= L'a' && c <= L'z') c -= L'a' - L'A';
-            }
+            usize dot = 0;
+            while (dot < component.size() && component[dot] != L'.') ++dot;
+            const auto base = component.subspan(0, dot);
             // Windows also treats the ISO-8859-1 superscript digits as device
             // digits: COM¹/²/³ and LPT¹/²/³ are reserved exactly like COM1–9.
             auto device_digit = [](wchar_t c) { return (c >= L'1' && c <= L'9') || c == L'\u00B9' || c == L'\u00B2' || c == L'\u00B3'; };
             // The UNC server is a hostname, not a filename: a DNS name such as
             // con.example.com is valid even though a file named con is reserved.
             const bool unc_server = unc && component_index == 0;
-            if (!unc_server &&
-                (base == L"CON" || base == L"PRN" || base == L"AUX" || base == L"NUL" ||
-                 (base.size() == 4 && (base.substr(0, 3) == L"COM" || base.substr(0, 3) == L"LPT") && device_digit(base[3])))) {
+            if (!unc_server && (ieq_upper(base, "CON") || ieq_upper(base, "PRN") || ieq_upper(base, "AUX") || ieq_upper(base, "NUL") ||
+                                (base.size() == 4 && (ieq_upper(base.subspan(0, 3), "COM") || ieq_upper(base.subspan(0, 3), "LPT")) &&
+                                 device_digit(base[3])))) {
                 return invalid_syntax;
             }
         }
         ++component_index;
-        if (end == std::wstring::npos) break;
+        if (end == text.size()) break;
         start = end + 1;
     }
 #endif
     return {};
 }
 
-PathResult<engrave::fs::FileStatus> output_path_status(loia::StrView path) {
+OutputPathResult<engrave::fs::FileStatus> output_path_status(loia::StrView path) {
     const auto st = engrave::fs::status(path);
     if (!st) {
-        if (st.error().code == std::errc::not_a_directory) return loia::Unexpected("destination contains a non-directory component");
-        throw std::system_error(st.error().code, ("Cannot inspect export destination: " + st.error().message).c_str());
+        if (st.error().code == engrave::fs::ErrorCode::NotADirectory) {
+            return loia::Unexpected(OutputPathError{.io = false, .message = "destination contains a non-directory component"});
+        }
+        return loia::Unexpected(OutputPathError{.io = true, .message = "Cannot inspect export destination: " + st.error().message});
     }
     return *st;
 }
 
-PathResult<void> require_output_directory(loia::StrView path) {
-    const auto st = output_path_status(path);
-    if (!st) return loia::Unexpected(st.error());
+OutputPathResult<void> require_output_directory(loia::StrView path) {
+    auto st = output_path_status(path);
+    if (!st) return loia::Unexpected(loia::move(st.error()));
     if (st->exists()) {
-        if (!st->is_directory()) return loia::Unexpected("destination must be a directory");
+        if (!st->is_directory()) return loia::Unexpected(OutputPathError{.io = false, .message = "destination must be a directory"});
         return {};
     }
     // Windows may report PATH_NOT_FOUND for a child of a regular file.
     // Inspect the missing chain before creation so wrong types stay inputs,
     // while access and other metadata errors still propagate as Io.
     for (auto parent = engrave::fs::parent_path(path); !parent.empty();) {
-        const auto ancestor = output_path_status(parent);
-        if (!ancestor) return loia::Unexpected(ancestor.error());
+        auto ancestor = output_path_status(parent);
+        if (!ancestor) return loia::Unexpected(loia::move(ancestor.error()));
         if (ancestor->exists()) {
-            if (!ancestor->is_directory()) return loia::Unexpected("destination contains a non-directory component");
+            if (!ancestor->is_directory()) {
+                return loia::Unexpected(OutputPathError{.io = false, .message = "destination contains a non-directory component"});
+            }
             break;
         }
         const auto next = engrave::fs::parent_path(parent);
@@ -276,18 +296,20 @@ PathResult<void> require_output_directory(loia::StrView path) {
     }
     const auto created = engrave::fs::create_directories(path);
     if (!created.is_ok()) {
-        throw std::system_error(created.error().code,
-                                ("Cannot create export directory; created parents may remain: " + created.error().message).c_str());
+        return loia::Unexpected(OutputPathError{
+            .io = true, .message = "Cannot create export directory; created parents may remain: " + created.error().message});
     }
     return {};
 }
 
-PathResult<loia::String> normalize_output_path(loia::StrView path) {
-    if (path.empty()) return loia::Unexpected("Export path is required");
+OutputPathResult<loia::String> normalize_output_path(loia::StrView path) {
+    if (path.empty()) return loia::Unexpected(OutputPathError{.io = false, .message = "Export path is required"});
     const auto filename = engrave::fs::filename(path);
-    if (filename.empty() || filename == "." || filename == "..") return loia::Unexpected("Export path must name a file");
-    const auto st = output_path_status(path);
-    if (!st) return loia::Unexpected(st.error());
+    if (filename.empty() || filename == "." || filename == "..") {
+        return loia::Unexpected(OutputPathError{.io = false, .message = "Export path must name a file"});
+    }
+    auto st = output_path_status(path);
+    if (!st) return loia::Unexpected(loia::move(st.error()));
     auto resolved = [&]() -> engrave::fs::Result<loia::String> {
         if (st->exists()) return engrave::fs::canonical(path);
         auto abs = engrave::fs::absolute(path);
@@ -295,30 +317,32 @@ PathResult<loia::String> normalize_output_path(loia::StrView path) {
         return engrave::fs::weakly_canonical(*abs);
     }();
     if (!resolved) {
-        if (resolved.error().code == std::errc::illegal_byte_sequence) {
-            return loia::Unexpected("resolves to a path that is not valid UTF-8; use a destination with a UTF-8 resolved path");
+        if (resolved.error().code == engrave::fs::ErrorCode::InvalidUtf8) {
+            return loia::Unexpected(OutputPathError{
+                .io = false,
+                .message = "resolves to a path that is not valid UTF-8; use a destination with a UTF-8 resolved path",
+            });
         }
-        throw std::system_error(resolved.error().code, resolved.error().message.c_str());
+        return loia::Unexpected(OutputPathError{.io = true, .message = loia::move(resolved.error().message)});
     }
     return loia::move(*resolved);
 }
 
-void publish_output(loia::StrView staged, loia::StrView destination, loia::Optional<FnRef<void()>> on_visible) {
+loia::Expected<void, PublicationError> publish_output(loia::StrView staged, loia::StrView destination,
+                                                      loia::Optional<FnRef<void()>> on_visible) {
     if (test_hooks_enabled()) {
         if (engrave::fs::filename(staged) == "page-0002.svg") {
-            const char *barrier = std::getenv("ENGRAVE_MCP_TEST_SECOND_FLUSH_BARRIER");
-            if (barrier && *barrier) {
-                std::fprintf(stderr, "PUBLICATION_SECOND_FLUSH\n");
-                std::fflush(stderr);
-                while (!engrave::fs::exists(barrier)) {
+            const auto barrier = loia::env::get("ENGRAVE_MCP_TEST_SECOND_FLUSH_BARRIER");
+            if (barrier && !barrier->empty()) {
+                loia::eprintln("PUBLICATION_SECOND_FLUSH");
+                while (!engrave::fs::exists(*barrier)) {
                     loia::this_thread::sleep_for(loia::Duration::ms(1));
                 }
-            } else if (std::getenv("ENGRAVE_MCP_TEST_SLOW_SECOND_FLUSH")) {
-                std::fprintf(stderr, "PUBLICATION_SECOND_FLUSH\n");
-                std::fflush(stderr);
+            } else if (loia::env::has("ENGRAVE_MCP_TEST_SLOW_SECOND_FLUSH")) {
+                loia::eprintln("PUBLICATION_SECOND_FLUSH");
                 auto delay = loia::Duration::ms(7000);
-                if (const char *ms = std::getenv("ENGRAVE_MCP_TEST_SLOW_SECOND_FLUSH_MS")) {
-                    if (const auto value = loia::from_chars<loia::i64>(ms); value && *value > 0) {
+                if (const auto ms = loia::env::get("ENGRAVE_MCP_TEST_SLOW_SECOND_FLUSH_MS")) {
+                    if (const auto value = loia::from_chars<loia::i64>(*ms); value && *value > 0) {
                         delay = loia::Duration::ms(*value);
                     }
                 }
@@ -326,93 +350,99 @@ void publish_output(loia::StrView staged, loia::StrView destination, loia::Optio
             }
         }
         if (engrave::fs::extension(destination) == ".wav") {
-            if (const char *barrier = std::getenv("ENGRAVE_MCP_TEST_AUDIO_PUBLISH_BARRIER"); barrier && *barrier) {
-                const auto arm = loia::String(barrier) + ".arm";
+            if (const auto barrier = loia::env::get("ENGRAVE_MCP_TEST_AUDIO_PUBLISH_BARRIER"); barrier && !barrier->empty()) {
+                const auto arm = *barrier + ".arm";
                 if (engrave::fs::exists(arm)) {
                     loia::ignore = engrave::fs::remove(arm);
-                    std::fprintf(stderr, "AUDIO_PUBLISH_BLOCKED\n");
-                    std::fflush(stderr);
-                    while (!engrave::fs::exists(barrier)) {
+                    loia::eprintln("AUDIO_PUBLISH_BLOCKED");
+                    while (!engrave::fs::exists(*barrier)) {
                         loia::this_thread::sleep_for(loia::Duration::ms(1));
                     }
                 }
             }
         }
-        if (std::getenv("ENGRAVE_MCP_TEST_FAIL_FILE_FLUSH")) {
-            throw PublicationError(EIO, "Injected staged file flush failure", false);
+        if (loia::env::has("ENGRAVE_MCP_TEST_FAIL_FILE_FLUSH")) {
+            return loia::Unexpected(PublicationError{
+                .io = loia::IoError{.code = loia::IoErrorCode::Io, .os_error = EIO, .message = "Injected staged file flush failure"},
+                .visible = false,
+            });
         }
     }
 #ifdef _WIN32
-    auto to_wide_or_throw = [](loia::StrView p) {
-        auto w = engrave::fs::to_native_wide(p);
-        if (!w) throw std::system_error(w.error().code, w.error().message.c_str());
-        return loia::move(*w);
+    auto pub_err = [](DWORD err, loia::StrView what, bool visible) {
+        return loia::Unexpected(PublicationError{.io = make_win32_error(err, what), .visible = visible});
     };
-    const std::wstring staged_wide = to_wide_or_throw(staged);
+    auto staged_wide = engrave::fs::to_native_wide(staged);
+    if (!staged_wide) return loia::Unexpected(PublicationError{.io = loia::move(staged_wide.error()), .visible = false});
     // on_visible moves the Artifact that owns [destination]; keep a stable copy.
-    const std::wstring destination_wide = to_wide_or_throw(destination);
+    auto destination_wide = engrave::fs::to_native_wide(destination);
+    if (!destination_wide) return loia::Unexpected(PublicationError{.io = loia::move(destination_wide.error()), .visible = false});
     // FlushFileBuffers makes staged contents durable before the name is visible
     // (subject to the filesystem/device honoring flushes). WRITE_THROUGH is kept,
     // but its documented copy/delete guarantee does not establish directory-entry
     // power-loss durability for this same-volume rename. No such promise is made.
-    Handle file(CreateFileW(staged_wide.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
-    if (file.value == INVALID_HANDLE_VALUE) windows_error("Cannot open staged output for flush");
-    if (!FlushFileBuffers(file.value)) windows_error("Cannot flush staged output");
+    Handle file(CreateFileW(staged_wide->c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+    if (file.value == INVALID_HANDLE_VALUE) return pub_err(GetLastError(), "Cannot open staged output for flush", false);
+    if (!FlushFileBuffers(file.value)) return pub_err(GetLastError(), "Cannot flush staged output", false);
     file.reset(); // Close before rename; a failed flush never replaces destination.
     // Capture the DACL a normal destination has: the existing file's DACL, or
     // the ACL a new file inherits from the destination directory. A rename
     // preserves the staged file's private DACL, so restore this one once the
     // name is visible.
     LocalSecurity acl;
-    if (GetFileAttributesW(destination_wide.c_str()) != INVALID_FILE_ATTRIBUTES) {
-        const auto result = GetNamedSecurityInfoW(destination_wide.c_str(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr,
+    if (GetFileAttributesW(destination_wide->c_str()) != INVALID_FILE_ATTRIBUTES) {
+        const auto result = GetNamedSecurityInfoW(destination_wide->c_str(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr,
                                                   &acl.dacl, nullptr, &acl.descriptor);
-        if (result != ERROR_SUCCESS) {
-            throw std::system_error(static_cast<int>(result), std::system_category(), "Cannot inspect publication ACL");
-        }
+        if (result != ERROR_SUCCESS) return pub_err(result, "Cannot inspect publication ACL", false);
     } else {
         const auto missing = GetLastError();
         if (missing != ERROR_FILE_NOT_FOUND && missing != ERROR_PATH_NOT_FOUND) {
-            throw std::system_error(static_cast<int>(missing), std::system_category(), "Cannot inspect publication destination");
+            return pub_err(missing, "Cannot inspect publication destination", false);
         }
         auto parent = loia::String(engrave::fs::parent_path(destination));
         if (parent.empty()) parent = ".";
         bool created = false;
         for (int attempt = 0; attempt != unique_name_attempts && !created; ++attempt) {
-            const auto probe = to_wide_or_throw(unique_child_name(parent, ".engrave-acl-"));
-            Handle handle(CreateFileW(probe.c_str(), READ_CONTROL | DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-                                      CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr));
+            auto probe = engrave::fs::to_native_wide(unique_child_name(parent, ".engrave-acl-"));
+            if (!probe) return loia::Unexpected(PublicationError{.io = loia::move(probe.error()), .visible = false});
+            Handle handle(CreateFileW(probe->c_str(), READ_CONTROL | DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                      nullptr, CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr));
             if (handle.value == INVALID_HANDLE_VALUE) {
-                if (GetLastError() == ERROR_FILE_EXISTS) continue;
-                windows_error("Cannot create publication ACL probe");
+                const auto err = GetLastError();
+                if (err == ERROR_FILE_EXISTS) continue;
+                return pub_err(err, "Cannot create publication ACL probe", false);
             }
             const auto result = GetSecurityInfo(handle.value, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, &acl.dacl,
                                                 nullptr, &acl.descriptor);
             handle.reset(); // delete-on-close removes the probe
-            if (result != ERROR_SUCCESS) {
-                throw std::system_error(static_cast<int>(result), std::system_category(), "Cannot inspect publication ACL");
-            }
+            if (result != ERROR_SUCCESS) return pub_err(result, "Cannot inspect publication ACL", false);
             created = true;
         }
-        if (!created) throw std::runtime_error("Cannot allocate publication ACL probe");
+        if (!created) {
+            return loia::Unexpected(PublicationError{
+                .io = loia::IoError{.code = loia::IoErrorCode::Io, .message = "Cannot allocate publication ACL probe"},
+                .visible = false,
+            });
+        }
     }
     SECURITY_DESCRIPTOR_CONTROL control = 0;
     DWORD revision = 0;
     if (!GetSecurityDescriptorControl(acl.descriptor, &control, &revision)) {
-        throw std::runtime_error("Cannot inspect publication DACL control");
+        return pub_err(GetLastError(), "Cannot inspect publication DACL control", false);
     }
     acl.protected_dacl = (control & SE_DACL_PROTECTED) != 0;
-    if (!MoveFileExW(staged_wide.c_str(), destination_wide.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        windows_error("Cannot publish output");
+    if (!MoveFileExW(staged_wide->c_str(), destination_wide->c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        return pub_err(GetLastError(), "Cannot publish output", false);
     }
     if (on_visible) (*on_visible)();
-    Handle published(CreateFileW(destination_wide.c_str(), WRITE_DAC | READ_CONTROL, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                                 nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
-    if (published.value == INVALID_HANDLE_VALUE) windows_error("Cannot open published output for ACL");
+    Handle published(CreateFileW(destination_wide->c_str(), WRITE_DAC | READ_CONTROL,
+                                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
+                                 nullptr));
+    if (published.value == INVALID_HANDLE_VALUE) return pub_err(GetLastError(), "Cannot open published output for ACL", true);
     const SECURITY_INFORMATION dacl_info =
         DACL_SECURITY_INFORMATION | (acl.protected_dacl ? PROTECTED_DACL_SECURITY_INFORMATION : UNPROTECTED_DACL_SECURITY_INFORMATION);
     const auto result = SetSecurityInfo(published.value, SE_FILE_OBJECT, dacl_info, nullptr, nullptr, acl.dacl, nullptr);
-    if (result != ERROR_SUCCESS) throw std::system_error(static_cast<int>(result), std::system_category(), "Cannot apply publication ACL");
+    if (result != ERROR_SUCCESS) return pub_err(result, "Cannot apply publication ACL", true);
 #else
     struct Descriptor {
         int fd;
@@ -422,25 +452,30 @@ void publish_output(loia::StrView staged, loia::StrView destination, loia::Optio
         }
     };
 
+    auto pub_err = [](int err, loia::StrView message, bool visible) {
+        return loia::Unexpected(PublicationError{.io = make_errno_error(err, message), .visible = visible});
+    };
     loia::String parent(engrave::fs::parent_path(destination));
     if (parent.empty()) parent = ".";
     const loia::String staged_path(staged);
     const loia::String destination_path(destination);
     Descriptor directory{::open(parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC)};
-    if (directory.fd < 0) throw PublicationError(errno, "Cannot open publication directory", false);
+    if (directory.fd < 0) return pub_err(errno, "Cannot open publication directory", false);
     Descriptor file{::open(staged_path.c_str(), O_RDONLY | O_CLOEXEC)};
-    if (file.fd < 0) throw PublicationError(errno, "Cannot open staged output", false);
-    auto sync = [](int fd, const char *message, bool visible) {
+    if (file.fd < 0) return pub_err(errno, "Cannot open staged output", false);
+    auto sync = [&](int fd, const char *message, bool visible) -> loia::Expected<void, PublicationError> {
         int result;
         do {
             result = ::fsync(fd);
         } while (result < 0 && errno == EINTR);
-        if (result < 0) throw PublicationError(errno, message, visible);
+        if (result < 0) return pub_err(errno, message, visible);
+        return {};
     };
-    sync(file.fd, "Cannot sync staged output", false);
-    if (::rename(staged_path.c_str(), destination_path.c_str()) != 0) throw PublicationError(errno, "Cannot publish output", false);
+    if (auto ok = sync(file.fd, "Cannot sync staged output", false); !ok) return loia::Unexpected(loia::move(ok.error()));
+    if (::rename(staged_path.c_str(), destination_path.c_str()) != 0) return pub_err(errno, "Cannot publish output", false);
     if (on_visible) (*on_visible)();
-    sync(directory.fd, "Cannot sync publication directory", true);
+    if (auto ok = sync(directory.fd, "Cannot sync publication directory", true); !ok) return loia::Unexpected(loia::move(ok.error()));
 #endif
+    return {};
 }
 } // namespace music

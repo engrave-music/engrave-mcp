@@ -2,11 +2,10 @@
 
 #include <cctype>
 #include <cerrno>
-#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <exception>
-#include <system_error>
+#include <stdexcept>
 
 #include <asio.hpp>
 #if !defined(ASIO_HAS_THREADS)
@@ -18,7 +17,9 @@
 #include <loia/arc.h>
 #include <loia/atomic.h>
 #include <loia/charconv.h>
+#include <loia/env.h>
 #include <loia/fmt.h>
+#include <loia/io.h>
 #include <loia/json.h>
 #include <loia/optional.h>
 #include <loia/ring.h>
@@ -32,8 +33,6 @@
 
 #if defined(_WIN32)
 #include <windows.h>
-#include <fcntl.h>
-#include <io.h>
 #else
 #include <csignal>
 
@@ -96,11 +95,11 @@ enum class ServerState { UNINITIALIZED, INITIALIZED_PENDING, READY };
 enum class WireStatus { OK, TOO_LARGE, FAILED };
 
 // Lets tests shorten the live-export watchdog; production always uses fallback.
-loia::Duration test_hook_ms(const char *name, i64 minimum, loia::Duration fallback) {
+loia::Duration test_hook_ms(loia::StrView name, i64 minimum, loia::Duration fallback) {
     if (!test_hooks_enabled()) return fallback;
-    const char *text = std::getenv(name);
+    const auto text = loia::env::get(name);
     if (!text) return fallback;
-    const auto ms = loia::from_chars<i64>(text);
+    const auto ms = loia::from_chars<i64>(*text);
     if (!ms || *ms < minimum) return fallback;
     return loia::Duration::ms(*ms);
 }
@@ -203,7 +202,7 @@ struct ArmedWaiter {
     }
 };
 
-bool is_operation_aborted_code(const std::system_error &error) noexcept {
+bool is_operation_aborted_code(const asio::system_error &error) noexcept {
     return error.code().value() == static_cast<int>(asio::error::operation_aborted);
 }
 
@@ -213,7 +212,7 @@ bool is_operation_aborted(const std::exception_ptr &error) noexcept {
     }
     try {
         std::rethrow_exception(error);
-    } catch (const std::system_error &e) {
+    } catch (const asio::system_error &e) {
         return is_operation_aborted_code(e);
     } catch (...) {
         return false;
@@ -242,7 +241,7 @@ struct Session {
         inflight_.reserve(max_inflight_calls);
 #if !defined(_WIN32)
         if (::pipe2(reader_wake_, O_CLOEXEC | O_NONBLOCK) != 0) {
-            throw std::system_error(errno, std::generic_category(), "stdin wake pipe");
+            throw std::runtime_error(loia::format("stdin wake pipe failed (errno {})", errno).c_str());
         }
 #endif
     }
@@ -467,8 +466,8 @@ private:
 
     int read_chunk(char *buffer, usize capacity, const loia::StopToken &stop, loia::String &error) {
 #if defined(_WIN32)
-        const auto raw = _get_osfhandle(_fileno(stdin));
-        if (raw == -1) {
+        HANDLE handle = ::GetStdHandle(STD_INPUT_HANDLE);
+        if (handle == nullptr || handle == INVALID_HANDLE_VALUE) {
             error = "invalid stdin handle";
             return read_failed;
         }
@@ -476,7 +475,7 @@ private:
             return read_stopped;
         }
         DWORD count = 0;
-        if (::ReadFile(reinterpret_cast<HANDLE>(raw), buffer, static_cast<DWORD>(capacity), &count, nullptr)) {
+        if (::ReadFile(handle, buffer, static_cast<DWORD>(capacity), &count, nullptr)) {
             return static_cast<int>(count);
         }
         const DWORD code = ::GetLastError();
@@ -500,7 +499,7 @@ private:
                 if (errno == EINTR) {
                     continue;
                 }
-                error = loia::format("stdin poll failed: {}", std::error_code(errno, std::generic_category()).message());
+                error = loia::format("stdin poll failed (errno {})", errno);
                 return read_failed;
             }
             if (descriptors[1].revents != 0) {
@@ -522,7 +521,7 @@ private:
                 if (errno == EAGAIN || errno == EWOULDBLOCK) {
                     continue;
                 }
-                error = loia::format("stdin read failed: {}", std::error_code(errno, std::generic_category()).message());
+                error = loia::format("stdin read failed (errno {})", errno);
                 return read_failed;
             }
             if (n == 0) {
@@ -714,13 +713,12 @@ private:
 
     bool write_report_bytes(loia::StrView message) {
         if (test_hooks_enabled()) {
-            if (const auto *barrier = std::getenv("ENGRAVE_MCP_TEST_WRITE_BARRIER")) {
-                const loia::String arm = loia::String(barrier) + ".arm";
+            if (const auto barrier = loia::env::get("ENGRAVE_MCP_TEST_WRITE_BARRIER")) {
+                const loia::String arm = *barrier + ".arm";
                 if (engrave::fs::exists(arm)) {
                     loia::ignore = engrave::fs::remove(arm);
-                    std::fprintf(stderr, "WRITE_REGISTERED\n");
-                    std::fflush(stderr);
-                    while (!engrave::fs::exists(barrier)) loia::this_thread::sleep_for(loia::Duration::ms(1));
+                    loia::eprintln("WRITE_REGISTERED");
+                    while (!engrave::fs::exists(*barrier)) loia::this_thread::sleep_for(loia::Duration::ms(1));
                 }
             }
         }
@@ -786,11 +784,10 @@ private:
     bool write_all(const char *data, usize size) noexcept {
         usize offset = 0;
 #if defined(_WIN32)
-        const auto raw = _get_osfhandle(_fileno(stdout));
-        if (raw < 0) {
+        HANDLE handle = ::GetStdHandle(STD_OUTPUT_HANDLE);
+        if (handle == nullptr || handle == INVALID_HANDLE_VALUE) {
             return false;
         }
-        HANDLE handle = reinterpret_cast<HANDLE>(raw);
         while (offset < size) {
             if (writer_abort_.load(loia::MemoryOrder::SeqCst)) {
                 return false;
@@ -876,13 +873,14 @@ private:
             publication_gate.state_cv.wait(gate, [] { return false; });
         }
         if (test_hooks_enabled()) {
-            if (const auto *barrier = std::getenv("ENGRAVE_MCP_TEST_CLOSING_BARRIER")) {
-                std::fprintf(stderr, "CLOSING_REGISTERED\n");
-                std::fflush(stderr);
-                while (!engrave::fs::exists(barrier)) {
-                    loia::this_thread::sleep_for(loia::Duration::ms(1));
+            try {
+                if (const auto barrier = loia::env::get("ENGRAVE_MCP_TEST_CLOSING_BARRIER")) {
+                    loia::eprintln("CLOSING_REGISTERED");
+                    while (!engrave::fs::exists(*barrier)) {
+                        loia::this_thread::sleep_for(loia::Duration::ms(1));
+                    }
                 }
-            }
+            } catch (...) {}
         }
         {
             auto out = out_state_.lock();
@@ -1190,8 +1188,7 @@ private:
             case ReaderEvent::Kind::OVERSIZE: co_return co_await send_error(nullptr, -32700, "Parse error: line exceeds 4 MiB limit");
 
             case ReaderEvent::Kind::ERROR:
-                std::fprintf(stderr, "stdin read error: %s\n", event.data.c_str());
-                std::fflush(stderr);
+                loia::eprintln("stdin read error: {}", event.data);
                 fatal_shutdown(loia::String("stdin read error: ") + event.data);
                 co_return false;
 
@@ -1492,14 +1489,13 @@ private:
                         }
                         publication_gate.notify_state_change();
                         if (test_hooks_enabled()) {
-                            std::fprintf(stderr, "WATCHDOG_CLAIMED\n");
-                            std::fflush(stderr);
+                            loia::eprintln("WATCHDOG_CLAIMED");
                         }
                         target->response_started = true;
                         // Decoupled exit waits for all committed reports. The
                         // identity check still prevents an old exit killing new work.
-                        const char *barrier = test_hooks_enabled() ? std::getenv("ENGRAVE_MCP_TEST_WATCHDOG_BARRIER") : nullptr;
-                        const loia::String barrier_path(barrier ? barrier : "");
+                        const auto barrier = test_hooks_enabled() ? loia::env::get("ENGRAVE_MCP_TEST_WATCHDOG_BARRIER") : loia::nullopt;
+                        const loia::String barrier_path = barrier ? *barrier : loia::String{};
                         const loia::Duration settle = test_hook_ms("ENGRAVE_MCP_TEST_WATCHDOG_SETTLE_MS", 0, loia::Duration::ms(250));
                         const bool spawned = loia::Thread::spawn_detached([execution = target->execution, barrier_path, settle] {
                             // The barrier replaces the settle delay so tests can order the
@@ -1515,8 +1511,7 @@ private:
                             if (!publication_gate.closing.load(loia::MemoryOrder::Acquire) &&
                                 (gate->active_publications > 0 || gate->active_stdout_writes > 0)) {
                                 if (test_hooks_enabled()) {
-                                    std::fprintf(stderr, "WATCHDOG_LOCK_WAITING\n");
-                                    std::fflush(stderr);
+                                    loia::eprintln("WATCHDOG_LOCK_WAITING");
                                 }
                                 publication_gate.state_cv.wait(gate, [](const PublicationGate::State &s) {
                                     return publication_gate.closing.load(loia::MemoryOrder::Acquire) ||
@@ -1568,8 +1563,7 @@ private:
                                         }
                                         if (!logged_wait && test_hooks_enabled()) {
                                             logged_wait = true;
-                                            std::fprintf(stderr, "WATCHDOG_LOCK_WAITING\n");
-                                            std::fflush(stderr);
+                                            loia::eprintln("WATCHDOG_LOCK_WAITING");
                                         }
                                         fallback.expires_after(asio::chrono::milliseconds(1));
                                         auto [ec] = co_await fallback.async_wait(asio::as_tuple(asio::use_awaitable));
@@ -1592,8 +1586,7 @@ private:
                     });
                 }
                 if (test_hooks_enabled()) {
-                    std::fprintf(stderr, "CANCEL_HANDLED\n");
-                    std::fflush(stderr);
+                    loia::eprintln("CANCEL_HANDLED");
                 }
             }
         } catch (...) {}
@@ -1707,7 +1700,7 @@ private:
             Json result = make_tool_result(loia::move(payload));
             co_await deliver_tool_result(call, loia::move(result));
             co_return;
-        } catch (const std::system_error &error) {
+        } catch (const asio::system_error &error) {
             if (call->cancel_requested && is_operation_aborted_code(error)) {
                 delivery = FailureDelivery::CANCELLED;
             } else if (is_operation_aborted_code(error)) {

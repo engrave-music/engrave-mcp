@@ -1,9 +1,8 @@
 #pragma once
 
-#include <cstdio>
-#include <cstdlib>
-
 #include <engrave/fs.h>
+#include <loia/env.h>
+#include <loia/io.h>
 #include <loia/string.h>
 #include <loia/time.h>
 #include <loia/utility.h>
@@ -34,10 +33,10 @@ struct ExportTiming {
 
     void finish() {
         add("response", last);
-        if (std::getenv("ENGRAVE_MCP_PROFILE_EXPORT")) {
+        if (loia::env::has("ENGRAVE_MCP_PROFILE_EXPORT")) {
             auto line = music::dump_json(
                 json_obj({{"mode", mode}, {"destination", engrave::fs::to_generic(destination)}, {"phases_ms", Json(phases)}}));
-            std::fprintf(stderr, "EXPORT_TIMING %s\n", line.c_str());
+            loia::eprintln("EXPORT_TIMING {}", line);
         }
     }
 };

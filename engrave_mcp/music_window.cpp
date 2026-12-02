@@ -1,7 +1,6 @@
 #include "music_window.h"
 
 #include <cctype>
-#include <cstdlib>
 
 #include <loia/algo.h>
 #include <loia/fmt.h>
@@ -25,7 +24,7 @@ using detail::format_fraction;
 
 loia::String spelling(SpelledPitch p) {
     loia::String s = loia::String::repeated("CDEFGAB"[static_cast<int>(p.step)], 1);
-    s.append_repeated(p.alter < 0 ? 'b' : '#', static_cast<usize>(std::abs(p.alter)));
+    s.append_repeated(p.alter < 0 ? 'b' : '#', static_cast<usize>(p.alter < 0 ? -p.alter : p.alter));
     loia::format_to(s, "{}", p.octave);
     return s;
 }

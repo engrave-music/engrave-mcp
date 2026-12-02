@@ -1,6 +1,5 @@
 #include "async_session.h"
 
-#include <cstdio>
 #include <cstdlib>
 #include <new>
 #include <stdexcept>
@@ -21,6 +20,7 @@
 #include <loia/charconv.h>
 #include <loia/expected.h>
 #include <loia/fmt.h>
+#include <loia/io.h>
 #include <loia/optional.h>
 #include <loia/ring.h>
 #include <loia/string.h>
@@ -53,18 +53,19 @@ struct FatalReportFailure {
 };
 
 // One-shot test hook: if the env var names an existing file, remove it and return true.
-bool consume_test_trigger(const char *env_name) {
-    const auto *value = test_env(env_name);
-    if (!value || !*value) return false;
-    if (!engrave::fs::exists(value)) return false;
-    loia::ignore = engrave::fs::remove(value);
+bool consume_test_trigger(loia::StrView env_name) {
+    const auto value = test_env(env_name);
+    if (!value || value->empty()) return false;
+    if (!engrave::fs::exists(*value)) return false;
+    loia::ignore = engrave::fs::remove(*value);
     return true;
 }
 
 [[noreturn]] void fatal_audio_post_failure(RequestExecution *execution, const char *reason) noexcept {
     if (execution && execution->abort_transport) execution->abort_transport(reason);
-    std::fprintf(stderr, "mcp transport terminal: %s; exit 74\n", reason);
-    std::fflush(stderr);
+    try {
+        loia::eprintln("mcp transport terminal: {}; exit 74", reason ? reason : "unknown");
+    } catch (...) {}
     std::_Exit(74);
 }
 
@@ -164,11 +165,11 @@ struct AsyncSession::Impl {
     loia::Atomic<bool> test_owner_busy{false};
 
     Impl(loia::Weak<Impl> self, engrave::EngineOptions options) : self_(loia::move(self)) {
-        if (const auto *bytes = test_env("ENGRAVE_MCP_TEST_OUTPUT_BYTES")) {
-            if (const auto parsed = loia::from_chars<u64>(bytes)) limits.output_bytes = *parsed;
+        if (const auto bytes = test_env("ENGRAVE_MCP_TEST_OUTPUT_BYTES")) {
+            if (const auto parsed = loia::from_chars<u64>(*bytes)) limits.output_bytes = *parsed;
         }
-        if (const auto *deadline_ms = test_env("ENGRAVE_MCP_TEST_DEADLINE_MS")) {
-            if (const auto parsed = loia::from_chars<i64>(deadline_ms)) limits.deadline = loia::Duration::ms(*parsed);
+        if (const auto deadline_ms = test_env("ENGRAVE_MCP_TEST_DEADLINE_MS")) {
+            if (const auto parsed = loia::from_chars<i64>(*deadline_ms)) limits.deadline = loia::Duration::ms(*parsed);
         }
         validate_registry();
 
@@ -607,7 +608,7 @@ struct AsyncSession::Impl {
                             return begin_publication(exec_ptr, publication, deadline, cancelled, deadline_expired);
                         },
                         &visible_paths);
-                    if (!visible_paths.empty() && test_env("ENGRAVE_MCP_TEST_THROW_DOCUMENT_CALLBACK")) {
+                    if (!visible_paths.empty() && has_test_env("ENGRAVE_MCP_TEST_THROW_DOCUMENT_CALLBACK")) {
                         throw 42; // exercise the non-standard exception boundary too
                     }
                     if (!output) return loia::Unexpected(loia::move(output.error()));
@@ -823,7 +824,7 @@ asio::awaitable<Json> AsyncSession::call(loia::String name, Json arguments, loia
                                                execution] { return self->run_live_export(request, cancel, timing, submitted, execution); },
                                               request_cancel, true, execution);
         }
-        if (execution && (*execution)->was_reported() && test_env("ENGRAVE_MCP_TEST_THROW_AFTER_REPORT")) {
+        if (execution && (*execution)->was_reported() && has_test_env("ENGRAVE_MCP_TEST_THROW_AFTER_REPORT")) {
             throw std::runtime_error("Injected post-report completion failure");
         }
         timing->finish();
