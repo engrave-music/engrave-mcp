@@ -241,7 +241,7 @@ struct Session {
         inflight_.reserve(max_inflight_calls);
 #if !defined(_WIN32)
         if (::pipe2(reader_wake_, O_CLOEXEC | O_NONBLOCK) != 0) {
-            throw std::runtime_error(loia::format("stdin wake pipe failed (errno {})", errno).c_str());
+            throw std::runtime_error(loia::io_error_from_os(errno, "stdin wake pipe failed").message.c_str());
         }
 #endif
     }
@@ -499,7 +499,7 @@ private:
                 if (errno == EINTR) {
                     continue;
                 }
-                error = loia::format("stdin poll failed (errno {})", errno);
+                error = loia::io_error_from_os(errno, "stdin poll failed").message;
                 return read_failed;
             }
             if (descriptors[1].revents != 0) {
@@ -521,7 +521,7 @@ private:
                 if (errno == EAGAIN || errno == EWOULDBLOCK) {
                     continue;
                 }
-                error = loia::format("stdin read failed (errno {})", errno);
+                error = loia::io_error_from_os(errno, "stdin read failed").message;
                 return read_failed;
             }
             if (n == 0) {
@@ -873,14 +873,12 @@ private:
             publication_gate.state_cv.wait(gate, [] { return false; });
         }
         if (test_hooks_enabled()) {
-            try {
-                if (const auto barrier = loia::env::get("ENGRAVE_MCP_TEST_CLOSING_BARRIER")) {
-                    loia::eprintln("CLOSING_REGISTERED");
-                    while (!engrave::fs::exists(*barrier)) {
-                        loia::this_thread::sleep_for(loia::Duration::ms(1));
-                    }
+            if (const auto barrier = loia::env::get("ENGRAVE_MCP_TEST_CLOSING_BARRIER")) {
+                loia::eprintln("CLOSING_REGISTERED");
+                while (!engrave::fs::exists(*barrier)) {
+                    loia::this_thread::sleep_for(loia::Duration::ms(1));
                 }
-            } catch (...) {}
+            }
         }
         {
             auto out = out_state_.lock();

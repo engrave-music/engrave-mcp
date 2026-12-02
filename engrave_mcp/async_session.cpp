@@ -63,9 +63,7 @@ bool consume_test_trigger(loia::StrView env_name) {
 
 [[noreturn]] void fatal_audio_post_failure(RequestExecution *execution, const char *reason) noexcept {
     if (execution && execution->abort_transport) execution->abort_transport(reason);
-    try {
-        loia::eprintln("mcp transport terminal: {}; exit 74", reason ? reason : "unknown");
-    } catch (...) {}
+    loia::eprintln("mcp transport terminal: {}; exit 74", reason ? reason : "unknown");
     std::_Exit(74);
 }
 

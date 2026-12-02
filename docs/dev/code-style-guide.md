@@ -89,11 +89,11 @@ Host code in `engrave_mcp/` must include only public engine headers under `<engr
 
 ## Unused Values, Assertions, and Error Handling
 
-- **Unused values**: Mark intentionally unused parameters/variables with `[[maybe_unused]]`. Discard `[[nodiscard]]` return values explicitly with `loia::ignore = expr;` (or `std::ignore = expr;` when `<tuple>` is already included), never `(void)` casts.
+- **Unused values**: Mark intentionally unused parameters/variables with `[[maybe_unused]]`. Discard `[[nodiscard]]` return values explicitly with `loia::ignore = expr;`, never `(void)` casts.
 - **Assertions and panic**: Use `<cassert>` `assert(...)` for internal preconditions checked in debug builds, `loia::unreachable()` (`<loia/utility.h>`) for impossible branches, and small local `check(condition, message)` / `panic(message)` helpers for invariants that must stay checked in release builds.
 - **Error handling**: Distinguish the 3 kinds of failures by asking who can act on the failure:
-  - **Expected failures** (invalid arguments, malformed score/JSON input, unknown IDs, resource limits): the immediate caller acts on it — return `loia::Expected` (`Result<T>`), never throw.
-  - **Rare failures** (unexpected OS/protocol failures or internal store limits whose only sensible handler is a distant recovery boundary): throw a runtime exception.
+  - **Expected failures** (invalid arguments, malformed score/JSON input, unknown IDs, resource limits, and OS/filesystem/publication failures on caller-supplied paths or runtime caches): the immediate caller acts on it — return `loia::Expected` (`Result<T>` / `loia::IoResult<T>`), never throw.
+  - **Rare failures** (`@asio` coroutine cancellation, legacy engine internals, or store limits where no result channel exists and only a distant recovery boundary can handle the failure): throw a runtime exception.
   - **Fatal failures** (broken transport stdout, watchdog expiry, owner-thread or global-invariant corruption): no caller can recover — terminate or panic.
 
 ## Redundancy and Comments

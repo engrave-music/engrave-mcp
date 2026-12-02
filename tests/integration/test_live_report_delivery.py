@@ -436,10 +436,11 @@ def regular_diagnostic(a):
     probe.mkdir()
     source = probe / "stall.c"
     library = probe / "stall.so"
+    gate = probe / "stall.gate"
     source.write_text(
         "#define _GNU_SOURCE\n#include <unistd.h>\n#include <dlfcn.h>\n"
         "ssize_t write(int fd,const void* p,size_t n) {\n"
-        "if(fd==2) sleep(60);\n"
+        f'if(fd==2 && access("{gate.as_posix()}", F_OK)==0) sleep(60);\n'
         'return ((ssize_t(*)(int,const void*,size_t))dlsym(RTLD_NEXT,"write"))(fd,p,n); }\n'
     )
     subprocess.run(
@@ -455,6 +456,7 @@ def regular_diagnostic(a):
         check=True,
     )
     env = dict(os.environ, LD_PRELOAD=str(library))
+    gate.write_text("armed")
     with open(probe / "probe.log", "wb") as dest:
         try:
             subprocess.run(
@@ -467,9 +469,11 @@ def regular_diagnostic(a):
             raise AssertionError("stderr write shim did not stall")
         except subprocess.TimeoutExpired:
             pass
+    gate.unlink()
     h = Host(a, a.output / "regular-stderr", dict(LD_PRELOAD=str(library)), regular=True)
     try:
         initial = (h.out / "regular-stderr.log").stat().st_size
+        gate.write_text("armed")
         h.p.stdout.close()
         start = time.monotonic()
         h.send("tools/list", {}, 90)
@@ -479,6 +483,7 @@ def regular_diagnostic(a):
         assert (h.out / "regular-stderr.log").stat().st_size == initial
         return dict(regular_stderr="skipped", exit=74, elapsed=elapsed)
     finally:
+        gate.unlink(missing_ok=True)
         h.close()
 
 

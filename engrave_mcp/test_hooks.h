@@ -18,9 +18,7 @@ inline void enable_test_hooks() noexcept { g_test_hooks_enabled.store(true, loia
 // One stderr line that integration tests wait for; silent unless test hooks are enabled.
 inline void test_marker(loia::StrView marker) noexcept {
     if (!test_hooks_enabled()) return;
-    try {
-        loia::eprintln("{}", marker);
-    } catch (...) {}
+    loia::eprintln("{}", marker);
 }
 
 // A test-only environment override; production ignores the variable.

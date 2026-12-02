@@ -47,13 +47,7 @@ struct Handle {
     Handle &operator=(const Handle &) = delete;
 };
 
-loia::IoError make_win32_error(DWORD error, loia::StrView what) {
-    return loia::IoError{
-        .code = loia::IoErrorCode::Io,
-        .os_error = static_cast<i32>(error),
-        .message = loia::format("{} (error {})", what, static_cast<u32>(error)),
-    };
-}
+loia::IoError make_win32_error(DWORD error, loia::StrView what) { return loia::io_error_from_os(static_cast<i32>(error), what); }
 
 struct LocalSecurity {
     PSECURITY_DESCRIPTOR descriptor = nullptr;
@@ -115,13 +109,7 @@ struct PrivateDirectorySecurity {
     }
 };
 #else
-loia::IoError make_errno_error(int error, loia::StrView what) {
-    return loia::IoError{
-        .code = loia::IoErrorCode::Io,
-        .os_error = error,
-        .message = loia::format("{} (errno {})", what, error),
-    };
-}
+loia::IoError make_errno_error(int error, loia::StrView what) { return loia::io_error_from_os(error, what); }
 #endif
 } // namespace
 
@@ -247,6 +235,7 @@ PathResult<void> validate_output_path_syntax([[maybe_unused]] loia::StrView path
             // con.example.com is valid even though a file named con is reserved.
             const bool unc_server = unc && component_index == 0;
             if (!unc_server && (ieq_upper(base, "CON") || ieq_upper(base, "PRN") || ieq_upper(base, "AUX") || ieq_upper(base, "NUL") ||
+                                ieq_upper(base, "CONIN$") || ieq_upper(base, "CONOUT$") ||
                                 (base.size() == 4 && (ieq_upper(base.subspan(0, 3), "COM") || ieq_upper(base.subspan(0, 3), "LPT")) &&
                                  device_digit(base[3])))) {
                 return invalid_syntax;

@@ -422,28 +422,22 @@ struct StagingCleanup {
 
     ~StagingCleanup() {
         loia::Optional<loia::IoError> err;
-        try {
-            if (hooks && !stage.empty()) {
-                if (const auto barrier = loia::env::get("ENGRAVE_MCP_TEST_CLEANUP_BARRIER")) {
-                    loia::eprintln("CLEANUP_BLOCKED");
-                    while (!engrave::fs::exists(*barrier)) loia::this_thread::sleep_for(loia::Duration::ms(1));
-                }
+        if (hooks && !stage.empty()) {
+            if (const auto barrier = loia::env::get("ENGRAVE_MCP_TEST_CLEANUP_BARRIER")) {
+                loia::eprintln("CLEANUP_BLOCKED");
+                while (!engrave::fs::exists(*barrier)) loia::this_thread::sleep_for(loia::Duration::ms(1));
             }
-            if (hooks && !stage.empty() && loia::env::has("ENGRAVE_MCP_TEST_FAIL_CLEANUP")) {
-                err = loia::IoError{.code = loia::IoErrorCode::PermissionDenied, .message = "Permission denied"};
-            } else if (!stage.empty()) {
-                if (auto removed = engrave::fs::remove_all(stage); !removed) {
-                    err = loia::move(removed.error());
-                }
+        }
+        if (hooks && !stage.empty() && loia::env::has("ENGRAVE_MCP_TEST_FAIL_CLEANUP")) {
+            err = loia::IoError{.code = loia::IoErrorCode::PermissionDenied, .message = "Permission denied"};
+        } else if (!stage.empty()) {
+            if (auto removed = engrave::fs::remove_all(stage); !removed) {
+                err = loia::move(removed.error());
             }
-        } catch (...) {
-            err = loia::IoError{.code = loia::IoErrorCode::Io, .message = "cleanup exception"};
         }
         if (err) {
             publication_gate.cleanup_failures.fetch_add(1, loia::MemoryOrder::AcqRel);
-            try {
-                terminal_diagnostic(loia::format("staging cleanup failed: {}: {}\n", stage, err->message));
-            } catch (...) {}
+            terminal_diagnostic(loia::format("staging cleanup failed: {}: {}\n", stage, err->message));
         }
     }
 };
