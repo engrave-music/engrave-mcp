@@ -458,7 +458,6 @@ loia::Expected<void, PublicationError> publish_output(loia::StrView staged, loia
     loia::String parent(engrave::fs::parent_path(destination));
     if (parent.empty()) parent = ".";
     const loia::String staged_path(staged);
-    const loia::String destination_path(destination);
     Descriptor directory{::open(parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC)};
     if (directory.fd < 0) return pub_err(errno, "Cannot open publication directory", false);
     Descriptor file{::open(staged_path.c_str(), O_RDONLY | O_CLOEXEC)};
@@ -472,7 +471,11 @@ loia::Expected<void, PublicationError> publish_output(loia::StrView staged, loia
         return {};
     };
     if (auto ok = sync(file.fd, "Cannot sync staged output", false); !ok) return loia::Unexpected(loia::move(ok.error()));
-    if (::rename(staged_path.c_str(), destination_path.c_str()) != 0) return pub_err(errno, "Cannot publish output", false);
+    if (auto moved = engrave::fs::rename(staged, destination); !moved) {
+        return loia::Unexpected(PublicationError{.io = loia::IoError{moved.error().code, moved.error().os_error,
+                                                                     loia::format("Cannot publish output: {}", moved.error().message)},
+                                                 .visible = false});
+    }
     if (on_visible) (*on_visible)();
     if (auto ok = sync(directory.fd, "Cannot sync publication directory", true); !ok) return loia::Unexpected(loia::move(ok.error()));
 #endif
