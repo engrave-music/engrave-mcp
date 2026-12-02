@@ -1,10 +1,10 @@
 #include "phrase.h"
 
-#include <charconv>
 #include <cstdint>
 #include <initializer_list>
 
 #include <base/algo.h>
+#include <base/charconv.h>
 #include <base/fmt.h>
 #include <base/optional.h>
 #include <base/span.h>
@@ -67,10 +67,9 @@ Result<int> number(const Json &j, const base::String &path, int low, int high) {
 
 base::Optional<int> decimal(StrView token) {
     if (token.empty() || (token.starts_with('0') && token.size() > 1) || token.starts_with("-0")) return base::nullopt;
-    int value{};
-    const auto [end, ec] = std::from_chars(token.data(), token.data() + token.size(), value);
-    if (ec != std::errc{} || end != token.data() + token.size()) return base::nullopt;
-    return value;
+    const auto value = base::from_chars<int>(token);
+    if (!value) return base::nullopt;
+    return *value;
 }
 
 base::Optional<Fraction> fraction(StrView token) {

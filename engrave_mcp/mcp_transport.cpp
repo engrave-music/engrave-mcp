@@ -3,7 +3,6 @@
 #include <atomic>
 #include <cctype>
 #include <cerrno>
-#include <charconv>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -18,6 +17,7 @@
 #error "Asio thread support (ASIO_HAS_THREADS) must be enabled; ensure _MT is defined on Windows MSVC"
 #endif
 #include <base/algo.h>
+#include <base/charconv.h>
 #include <base/fmt.h>
 #include <base/str_view.h>
 #include <base/string.h>
@@ -103,11 +103,9 @@ base::Duration test_hook_ms(const char *name, i64 minimum, base::Duration fallba
     if (!test_hooks_enabled()) return fallback;
     const char *text = std::getenv(name);
     if (!text) return fallback;
-    const base::StrView value(text);
-    i64 ms = 0;
-    const auto [end, ec] = std::from_chars(value.data(), value.data() + value.size(), ms);
-    if (ec != std::errc{} || end != value.data() + value.size() || ms < minimum) return fallback;
-    return base::Duration::ms(ms);
+    const auto ms = base::from_chars<i64>(text);
+    if (!ms || *ms < minimum) return fallback;
+    return base::Duration::ms(*ms);
 }
 
 bool json_nesting_exceeds(base::StrView text, int max_depth) {

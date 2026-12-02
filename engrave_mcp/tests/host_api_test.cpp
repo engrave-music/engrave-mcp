@@ -1,15 +1,14 @@
 #include "host_api.h"
 
 #include <atomic>
-#include <cstdint>
 #include <cstdio>
-#include <cstdlib>
 #include <limits>
 #include <stdexcept>
 #include <tuple>
 
 #include <base/algo.h>
 #include <base/array.h>
+#include <base/charconv.h>
 #include <base/expected.h>
 #include <base/fmt.h>
 #include <base/optional.h>
@@ -246,11 +245,11 @@ base::Optional<double> exported_page_width(HostApi &api, const Json &doc, base::
     if (start == base::String::npos) return base::nullopt;
     const auto value_start = start + open.size();
     const auto value_end = xml.find('<', value_start);
-    const auto number = xml.substr(value_start, value_end == base::String::npos ? base::String::npos : value_end - value_start);
-    char *end = nullptr;
-    const double parsed = std::strtod(number.c_str(), &end);
-    require(end != number.c_str(), "invalid <pageWidth> number");
-    return parsed;
+    const auto number =
+        xml.view().substr(value_start, value_end == base::String::npos ? base::StrView::npos : value_end - value_start).trim();
+    const auto parsed = base::from_chars<base::f64>(number);
+    require(parsed.has_value(), "invalid <pageWidth> number");
+    return *parsed;
 }
 
 // A default score cut down to its first `bars` bars by an ordinal remove_measures.
@@ -2274,7 +2273,7 @@ TEST(HostApi, EndToEndToolContract) {
     require(json_at(json_at(malformed, "error"), "op_index") == 0, "invalid operation omitted its index");
     const base::Pair<engrave::ValueKind, Json> value_cases[] = {
         {engrave::ValueKind::BOOL, true},
-        {engrave::ValueKind::INT, INT64_MIN},
+        {engrave::ValueKind::INT, std::numeric_limits<base::i64>::min()},
         {engrave::ValueKind::REAL, 1.5},
         {engrave::ValueKind::STRING, "text"},
         {engrave::ValueKind::FRACTION, "-1/4"},
@@ -2282,7 +2281,7 @@ TEST(HostApi, EndToEndToolContract) {
         {engrave::ValueKind::SIZE, json_obj({{"w", 4}, {"h", 5}})},
         {engrave::ValueKind::COLOR, json_obj({{"r", 1}, {"g", 2}, {"b", 3}, {"a", 4}})},
         {engrave::ValueKind::ENUM, "up"},
-        {engrave::ValueKind::INT_LIST, music::json_array<Json>({-1, 0, INT64_MAX})},
+        {engrave::ValueKind::INT_LIST, music::json_array<Json>({-1, 0, std::numeric_limits<base::i64>::max()})},
     };
     for (const auto &[kind, v] : value_cases) {
         auto item = sample_list[0];

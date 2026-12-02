@@ -1,11 +1,10 @@
 #include "api_json.h"
 
 #include <cassert>
-#include <charconv>
-#include <cstdint>
 
 #include <base/algo.h>
 #include <base/array.h>
+#include <base/charconv.h>
 #include <base/fmt.h>
 #include <base/json_reflect.h>
 #include <base/traits.h>
@@ -402,12 +401,11 @@ Result<void> validate_xml_text(base::StrView value) {
 }
 
 Result<i64> signed_decimal(base::StrView s) {
-    i64 n{};
-    const auto [end, ec] = std::from_chars(s.data(), s.data() + s.size(), n);
-    if (ec != std::errc{} || end != s.data() + s.size() || base::format("{}", n) != s) {
+    const auto n = base::from_chars<i64>(s);
+    if (!n || base::format("{}", *n) != s) {
         return base::Unexpected(invalid_error("integer is not a canonical int64 decimal"));
     }
-    return n;
+    return *n;
 }
 
 Result<engrave::ElementId> eid(const Json &j) {
@@ -579,12 +577,11 @@ base::String path_text(base::StrView p) { return engrave::fs::to_generic(p); }
 Result<u64> decode_revision(const Json &j) {
     const auto s = j.try_str();
     if (!s) return base::Unexpected(invalid_error("revision must be a decimal string"));
-    u64 n{};
-    const auto [end, ec] = std::from_chars(s->data(), s->data() + s->size(), n);
-    if (ec != std::errc{} || end != s->data() + s->size() || base::format("{}", n) != *s) {
+    const auto n = base::from_chars<u64>(*s);
+    if (!n || base::format("{}", *n) != *s) {
         return base::Unexpected(invalid_error("revision is not a canonical uint64 decimal"));
     }
-    return n;
+    return *n;
 }
 
 Result<engrave::ScoreSel> decode_score(const Json &j) { return detail::score(j); }

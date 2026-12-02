@@ -1,13 +1,13 @@
 #include "publication.h"
 
 #include <cerrno>
-#include <charconv>
 #include <cstdio>
 #include <cstdlib>
 #include <random>
 #include <stdexcept>
 #include <system_error>
 
+#include <base/charconv.h>
 #include <base/fmt.h>
 #include <base/string.h>
 #include <base/thread.h>
@@ -313,11 +313,8 @@ void publish_output(base::StrView staged, base::StrView destination, FnRef<void(
                 std::fflush(stderr);
                 auto delay = base::Duration::ms(7000);
                 if (const char *ms = std::getenv("ENGRAVE_MCP_TEST_SLOW_SECOND_FLUSH_MS")) {
-                    const base::StrView text(ms);
-                    long long value = 0;
-                    const auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), value);
-                    if (ec == std::errc{} && end == text.data() + text.size() && value > 0) {
-                        delay = base::Duration::ms(value);
+                    if (const auto value = base::from_chars<base::i64>(ms); value && *value > 0) {
+                        delay = base::Duration::ms(*value);
                     }
                 }
                 base::this_thread::sleep_for(delay);

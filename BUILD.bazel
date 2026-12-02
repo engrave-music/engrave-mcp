@@ -22,9 +22,23 @@ HOST_DEFINES = select({
     "//conditions:default": [],
 })
 
+# Additive x86-64-v2 ISA baseline (SSE3/SSSE3/SSE4.1/SSE4.2/POPCNT/CX16/SAHF).
+# Uses additive -m* flags rather than -march=x86-64-v2 because Bazel places user
+# --copt flags before target copts, so -march= in copts would downgrade user
+# --config=avx2 (--copt=-march=x86-64-v3) or -march=native.
+ARCH_COPTS = select({
+    "@platforms//cpu:x86_64": [
+        "-msse4.2",
+        "-mpopcnt",
+        "-mcx16",
+        "-msahf",
+    ],
+    "//conditions:default": [],
+})
+
 HOST_COPTS = [
     "-Wno-deprecated-declarations",
-] + select({
+] + ARCH_COPTS + select({
     "@engrave//bazel:windows_msvc": [
         "-fstrict-aliasing",
         "-fno-wrapv",

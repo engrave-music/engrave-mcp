@@ -1,6 +1,5 @@
 #pragma once
 
-#include <cstdint>
 #include <string>
 
 #include <ankerl/unordered_dense.h>
@@ -15,7 +14,7 @@ template <>
 struct hash<base::StrView> {
     using is_avalanching = void;
 
-    [[nodiscard]] auto operator()(base::StrView sv) const noexcept -> std::uint64_t {
+    [[nodiscard]] auto operator()(base::StrView sv) const noexcept -> base::u64 {
         return detail::hash_bytes(sv.size() ? sv.data() : "", sv.size());
     }
 };
@@ -24,7 +23,7 @@ template <>
 struct hash<base::String> {
     using is_avalanching = void;
 
-    [[nodiscard]] auto operator()(const base::String &s) const noexcept -> std::uint64_t { return detail::hash_bytes(s.data(), s.size()); }
+    [[nodiscard]] auto operator()(const base::String &s) const noexcept -> base::u64 { return detail::hash_bytes(s.data(), s.size()); }
 };
 
 } // namespace ankerl::unordered_dense

@@ -10,6 +10,7 @@
 
 #include <base/algo.h>
 #include <base/box.h>
+#include <base/charconv.h>
 #include <base/expected.h>
 #include <base/fmt.h>
 #include <base/json.h>
@@ -627,7 +628,9 @@ struct ExportContext {
                 } else if (const auto *barrier = std::getenv("ENGRAVE_MCP_TEST_NONCOOPERATIVE_BARRIER"); barrier && *barrier) {
                     while (!engrave::fs::exists(barrier)) base::this_thread::sleep_for(base::Duration::ms(1));
                 } else if (const auto *delay = std::getenv("ENGRAVE_MCP_TEST_NONCOOPERATIVE_MS")) {
-                    base::this_thread::sleep_for(base::Duration::ms(static_cast<i64>(std::strtoull(delay, nullptr, 10))));
+                    if (const auto parsed = base::from_chars<i64>(delay)) {
+                        base::this_thread::sleep_for(base::Duration::ms(*parsed));
+                    }
                 } else {
                     base::this_thread::sleep_for(base::Duration::s(30));
                 }
@@ -675,7 +678,7 @@ struct ExportContext {
         usize report_limit = 16u * 1024u * 1024u;
         if (hooks) {
             if (const auto *limit = std::getenv("ENGRAVE_MCP_TEST_REPORT_LIMIT")) {
-                report_limit = static_cast<usize>(std::strtoull(limit, nullptr, 10));
+                if (const auto parsed = base::from_chars<usize>(limit)) report_limit = *parsed;
             }
             std::fprintf(stderr, "PUBLICATION_REPORT_BOUND %zu\n", report_bytes);
             std::fflush(stderr);
@@ -723,7 +726,7 @@ struct ExportContext {
                     if (visible_paths) visible_paths->push_back(base::move(prepared_paths[artifacts.size() - 1]));
                     if (hooks) {
                         if (const auto *after = std::getenv("ENGRAVE_MCP_TEST_THROW_AFTER_RENAME")) {
-                            if (artifacts.size() == static_cast<usize>(std::strtoull(after, nullptr, 10))) {
+                            if (const auto parsed = base::from_chars<usize>(after); parsed && artifacts.size() == *parsed) {
                                 throw std::runtime_error("Injected post-rename failure");
                             }
                         }

@@ -17,6 +17,7 @@
 #include <asio/use_awaitable.hpp>
 #include <base/algo.h>
 #include <base/box.h>
+#include <base/charconv.h>
 #include <base/expected.h>
 #include <base/fmt.h>
 #include <base/optional.h>
@@ -220,10 +221,10 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
     explicit Impl(engrave::EngineOptions options) {
         if (test_hooks_enabled()) {
             if (const auto *bytes = std::getenv("ENGRAVE_MCP_TEST_OUTPUT_BYTES")) {
-                limits.output_bytes = static_cast<u64>(std::strtoull(bytes, nullptr, 10));
+                if (const auto parsed = base::from_chars<u64>(bytes)) limits.output_bytes = *parsed;
             }
             if (const auto *deadline_ms = std::getenv("ENGRAVE_MCP_TEST_DEADLINE_MS")) {
-                limits.deadline = base::Duration::ms(static_cast<i64>(std::strtoll(deadline_ms, nullptr, 10)));
+                if (const auto parsed = base::from_chars<i64>(deadline_ms)) limits.deadline = base::Duration::ms(*parsed);
             }
         }
         validate_registry();
