@@ -3,8 +3,6 @@
 
 #include <initializer_list>
 #include <stdexcept>
-#include <string>
-#include <string_view>
 #include <utility>
 
 #include <loia/json.h>
@@ -23,10 +21,6 @@ using Json = loia::Json;
 using JsonRef = loia::JsonRef;
 using JsonArray = loia::JsonArray;
 using JsonObject = loia::JsonObject;
-
-[[nodiscard]] inline std::string_view to_std_sv(loia::StrView s) noexcept { return std::string_view(s.data(), s.size()); }
-
-[[nodiscard]] inline std::string to_std_string(loia::StrView s) { return std::string(s.data(), s.size()); }
 
 [[nodiscard]] inline Json make_array() noexcept { return Json::array(); }
 
@@ -109,8 +103,6 @@ inline void json_erase(Json &object, loia::StrView key) {
 
 [[nodiscard]] inline bool json_is_int(loia::JsonRef value) noexcept { return value.is_int() || value.is_uint(); }
 
-[[nodiscard]] inline bool json_is_int(const Json &value) noexcept { return value.is_int() || value.is_uint(); }
-
 template <class T>
 [[nodiscard]] inline T json_as(loia::JsonRef value) {
     if constexpr (loia::SameAs<T, Json>) {
@@ -124,12 +116,6 @@ template <class T>
         throw std::runtime_error("json_as: expected string");
     } else if constexpr (loia::SameAs<T, loia::StrView>) {
         if (const auto s = value.try_str()) return *s;
-        throw std::runtime_error("json_as: expected string");
-    } else if constexpr (loia::SameAs<T, std::string>) {
-        if (const auto s = value.try_str()) return to_std_string(*s);
-        throw std::runtime_error("json_as: expected string");
-    } else if constexpr (loia::SameAs<T, std::string_view>) {
-        if (const auto s = value.try_str()) return to_std_sv(*s);
         throw std::runtime_error("json_as: expected string");
     } else if constexpr (loia::FloatingPoint<T>) {
         if (const auto v = value.try_f64()) return static_cast<T>(*v);
@@ -175,7 +161,7 @@ inline void json_merge(Json &target, const Json &source) {
 [[nodiscard]] loia::Optional<Json> parse_json(loia::StrView text);
 
 // Serialize with wire UTF-8 repair and sorted object keys; indent < 0 is compact.
-[[nodiscard]] std::string dump_json(const Json &value, int indent = -1);
+[[nodiscard]] loia::String dump_json(const Json &value, int indent = -1);
 
 } // namespace host_json
 } // namespace music

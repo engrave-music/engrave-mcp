@@ -10,7 +10,7 @@
   notice), pinned in `vendor/engrave/MODULE.bazel`.
 - `deps/` contains the notices from statically built Bazel dependencies.
   - `amc/` for amc 2.8.1
-  - `asio/` for the host's `@asio` 1.36.0 dependency (BSL-1.0)
+  - `asio/` for the host's `@asio` 1.36.0 (`1.36.0.bcr.1`) dependency (BSL-1.0)
   - `cairo/` for Cairo 1.18.6 (`1.18.6.engrave.1`; elected under LGPL-2.1; dual-licensed LGPL-2.1 / MPL-1.1)
   - `dyn/` for `engrave-music/dyn` 0.1.1
   - `fluidsynth/` for FluidSynth 2.3.3 (`2.3.3.engrave.2`, LGPL-2.1-or-later)
@@ -19,7 +19,7 @@
   - `libpng/` for libpng 1.6.59
   - `loia/` for `engrave-music/loia` 0.7.1 (MIT; attribution for its bundled `vitaut/zmij` MIT-licensed floating-point serializer is recorded in `engine-THIRD_PARTY_NOTICES.md`)
   - `pixman/` for pixman 0.46.4 (`0.46.4.engrave.1`, MIT)
-  - `pugixml/` for pugixml 1.15
+  - `pugixml/` for pugixml 1.15 (`1.15.bcr.1`)
   - `stb_vorbis/` for `stb_vorbis` 1.22 (MIT / Unlicense)
   - `unordered_dense/` for unordered_dense 5.3.3
   - `utfcpp/` for utfcpp 4.1.1

@@ -32,6 +32,7 @@
 #include "api_output.h"
 #include "export_timing.h"
 #include "host_api.h"
+#include "json_enum.h"
 #include "publication_gate.h"
 #include "registry.h"
 #include "test_hooks.h"
@@ -42,64 +43,9 @@ namespace music {
 namespace {
 using namespace api;
 
-struct HandlerContext {
-    HostApi *host = nullptr;
-    const std::atomic<bool> *cancelled = nullptr;
-};
-
-Json open(void *p, const Json &a) { return static_cast<HandlerContext *>(p)->host->open(a); }
-
-Json create(void *p, const Json &a) { return static_cast<HandlerContext *>(p)->host->create_document(a); }
-
-Json close(void *p, const Json &a) { return static_cast<HandlerContext *>(p)->host->close(a); }
-
-Json outline(void *p, const Json &a) { return static_cast<HandlerContext *>(p)->host->outline(a); }
-
-Json query(void *p, const Json &a) { return static_cast<HandlerContext *>(p)->host->query(a); }
-
-Json read_music(void *p, const Json &a) { return static_cast<HandlerContext *>(p)->host->read_music(a); }
-
-Json write_phrase(void *p, const Json &a) {
-    auto &ctx = *static_cast<HandlerContext *>(p);
-    return ctx.host->write_phrase(a, ctx.cancelled);
-}
-
-Json configure(void *p, const Json &a) { return static_cast<HandlerContext *>(p)->host->configure(a); }
-
-Json edit(void *p, const Json &a) {
-    auto &ctx = *static_cast<HandlerContext *>(p);
-    return ctx.host->edit(a, ctx.cancelled);
-}
-
-Json runtime_info(void *p, const Json &a) { return static_cast<HandlerContext *>(p)->host->runtime_info(a); }
-
-Json checkpoint(void *p, const Json &a) {
-    auto &ctx = *static_cast<HandlerContext *>(p);
-    return ctx.host->checkpoint(a, ctx.cancelled);
-}
-
-Json restore_checkpoint(void *p, const Json &a) { return static_cast<HandlerContext *>(p)->host->restore_checkpoint(a); }
-
-Json drop_checkpoint(void *p, const Json &a) { return static_cast<HandlerContext *>(p)->host->drop_checkpoint(a); }
-
-Json export_request(void *, const Json &) { throw std::logic_error("export must route through owner"); }
-
-const HandlerTable handlers{open,
-                            create,
-                            close,
-                            outline,
-                            query,
-                            read_music,
-                            edit,
-                            export_request,
-                            runtime_info,
-                            checkpoint,
-                            restore_checkpoint,
-                            drop_checkpoint,
-                            write_phrase,
-                            configure};
-
 std::exception_ptr aborted() { return std::make_exception_ptr(asio::system_error(asio::error::operation_aborted)); }
+
+bool is_cancelled(const HostError &error) noexcept { return error.code == HostErrorCode::CANCELLED; }
 
 struct FatalReportFailure {
     const char *reason = nullptr;
@@ -107,8 +53,7 @@ struct FatalReportFailure {
 
 // One-shot test hook: if the env var names an existing file, remove it and return true.
 bool consume_test_trigger(const char *env_name) {
-    if (!test_hooks_enabled()) return false;
-    const auto *value = std::getenv(env_name);
+    const auto *value = test_env(env_name);
     if (!value || !*value) return false;
     if (!engrave::fs::exists(value)) return false;
     loia::ignore = engrave::fs::remove(value);
@@ -147,10 +92,9 @@ PublicationAdmission begin_publication(RequestExecution *execution, PublicationS
 
     bool logged_waiting = false;
     while (state->active_publications > 0 || state->active_stdout_writes > 0) {
-        if (test_hooks_enabled() && !logged_waiting) {
+        if (!logged_waiting) {
             logged_waiting = true;
-            std::fprintf(stderr, "PUBLICATION_LOCK_WAITING\n");
-            std::fflush(stderr);
+            test_marker("PUBLICATION_LOCK_WAITING");
         }
         const auto wake = [&](const PublicationGate::State &s) {
             return publication_gate.closing.load(std::memory_order_acquire) ||
@@ -218,16 +162,13 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
     std::atomic<bool> test_owner_busy{false};
 
     explicit Impl(engrave::EngineOptions options) {
-        if (test_hooks_enabled()) {
-            if (const auto *bytes = std::getenv("ENGRAVE_MCP_TEST_OUTPUT_BYTES")) {
-                if (const auto parsed = loia::from_chars<u64>(bytes)) limits.output_bytes = *parsed;
-            }
-            if (const auto *deadline_ms = std::getenv("ENGRAVE_MCP_TEST_DEADLINE_MS")) {
-                if (const auto parsed = loia::from_chars<i64>(deadline_ms)) limits.deadline = loia::Duration::ms(*parsed);
-            }
+        if (const auto *bytes = test_env("ENGRAVE_MCP_TEST_OUTPUT_BYTES")) {
+            if (const auto parsed = loia::from_chars<u64>(bytes)) limits.output_bytes = *parsed;
+        }
+        if (const auto *deadline_ms = test_env("ENGRAVE_MCP_TEST_DEADLINE_MS")) {
+            if (const auto parsed = loia::from_chars<i64>(deadline_ms)) limits.deadline = loia::Duration::ms(*parsed);
         }
         validate_registry();
-        validate_handlers(handlers);
 
         struct InitState {
             bool done = false;
@@ -251,7 +192,9 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
         owner_thread = loia::Thread([this, options = loia::move(options), signal_init = loia::move(signal_init)]() mutable {
             try {
                 auto created = HostApi::create(options, limits);
-                if (!created) throw std::runtime_error(loia::format("{}: {}", created.error().code, created.error().message).c_str());
+                if (!created) {
+                    throw std::runtime_error(loia::format("{}: {}", json_enum_name(created.error().code), created.error().message).c_str());
+                }
                 host = loia::move(*created);
                 audio_thread = loia::Thread([this] { audio_io.run(); });
                 signal_init(nullptr);
@@ -333,10 +276,7 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
                 continue;
             }
             audio_busy = true;
-            if (test_hooks_enabled()) {
-                std::fprintf(stderr, "OWNER_ENQUEUED\n");
-                std::fflush(stderr);
-            }
+            test_marker("OWNER_ENQUEUED");
         }
     }
 
@@ -387,10 +327,7 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
             }
         }
         if (gate == PrepareGate::DROPPED_CLOSING) {
-            if (test_hooks_enabled()) {
-                std::fprintf(stderr, "OWNER_DROPPED_CLOSING\n");
-                std::fflush(stderr);
-            }
+            test_marker("OWNER_DROPPED_CLOSING");
             bool release_posted = false;
             try {
                 run->release_lane();
@@ -431,7 +368,7 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
                         return {};
                     });
                 if (!result) {
-                    if (result.error().code == "Cancelled") throw asio::system_error(asio::error::operation_aborted);
+                    if (is_cancelled(result.error())) throw asio::system_error(asio::error::operation_aborted);
                     payload = error_envelope(result.error());
                 }
             }
@@ -472,7 +409,7 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
                 },
                 &visible_paths);
             if (!output) {
-                if (output.error().code == "Cancelled") throw asio::system_error(asio::error::operation_aborted);
+                if (is_cancelled(output.error())) throw asio::system_error(asio::error::operation_aborted);
                 if (output.error().published_artifacts.empty()) output.error().published_artifacts = loia::move(visible_paths);
                 payload = error_envelope(output.error());
             } else {
@@ -506,19 +443,26 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
         finish_audio_task(*run, error, loia::move(payload));
     }
 
-    // Admission matches dispatch(). While the lane is busy the export waits in
-    // audio_queue, so cancelling it never touches the owner or the lane.
-    asio::awaitable<Json> audio_export(ExportRequest request, std::shared_ptr<std::atomic<bool>> request_cancel, loia::TimePoint submitted,
-                                       std::shared_ptr<ExportTiming> timing, std::shared_ptr<RequestExecution> execution) {
+    // Session thread, before an export or tool call joins the owner queue: a closing
+    // session aborts the call, and a full queue answers with a ResourceLimit envelope.
+    loia::Optional<Json> admit() {
         if (closing) throw asio::system_error(asio::error::operation_aborted);
         if (publication_gate.closing.load(std::memory_order_acquire)) {
-            if (test_hooks_enabled()) {
-                std::fprintf(stderr, "ADMISSION_REFUSED_CLOSING\n");
-                std::fflush(stderr);
-            }
+            test_marker("ADMISSION_REFUSED_CLOSING");
             throw asio::system_error(asio::error::operation_aborted);
         }
-        if (owner_pending >= 64) co_return error_envelope(HostError{"ResourceLimit", "Engine queue full (limit 64)"});
+        if (owner_pending >= owner_queue_limit) {
+            return error_envelope(HostError{.code = HostErrorCode::RESOURCE_LIMIT,
+                                            .message = loia::format("Engine queue full (limit {})", owner_queue_limit)});
+        }
+        return loia::nullopt;
+    }
+
+    // While the lane is busy the export waits in audio_queue, so cancelling it
+    // never touches the owner or the lane.
+    asio::awaitable<Json> audio_export(ExportRequest request, std::shared_ptr<std::atomic<bool>> request_cancel, loia::TimePoint submitted,
+                                       std::shared_ptr<ExportTiming> timing, std::shared_ptr<RequestExecution> execution) {
+        if (auto refused = admit()) co_return loia::move(*refused);
         auto run = std::make_shared<AudioRun>();
         run->request = loia::move(request);
         run->cancel = loia::move(request_cancel);
@@ -607,10 +551,7 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
                 }
                 ++self->owner_pending;
                 enqueue_guard.committed = true;
-                if (test_hooks_enabled() && self->audio_busy) {
-                    std::fprintf(stderr, "AUDIO_LANE_QUEUED\n");
-                    std::fflush(stderr);
-                }
+                if (self->audio_busy) test_marker("AUDIO_LANE_QUEUED");
                 self->start_audio();
             },
             token);
@@ -645,7 +586,7 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
                             return begin_publication(execution.get(), publication, deadline, cancelled, deadline_expired);
                         },
                         &visible_paths);
-                    if (test_hooks_enabled() && !visible_paths.empty() && std::getenv("ENGRAVE_MCP_TEST_THROW_DOCUMENT_CALLBACK")) {
+                    if (!visible_paths.empty() && test_env("ENGRAVE_MCP_TEST_THROW_DOCUMENT_CALLBACK")) {
                         throw 42; // exercise the non-standard exception boundary too
                     }
                     if (!output) return loia::Unexpected(loia::move(output.error()));
@@ -653,7 +594,7 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
                     return {};
                 });
             if (!result) {
-                if (result.error().code == "Cancelled") {
+                if (is_cancelled(result.error())) {
                     cancelled_result = true;
                 } else {
                     if (result.error().published_artifacts.empty()) result.error().published_artifacts = loia::move(visible_paths);
@@ -684,15 +625,7 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
     template <class Function>
     asio::awaitable<Json> dispatch(Function function, std::shared_ptr<std::atomic<bool>> running_cancel = {},
                                    bool preserve_completed = false, std::shared_ptr<RequestExecution> execution = {}) {
-        if (closing) throw asio::system_error(asio::error::operation_aborted);
-        if (publication_gate.closing.load(std::memory_order_acquire)) {
-            if (test_hooks_enabled()) {
-                std::fprintf(stderr, "ADMISSION_REFUSED_CLOSING\n");
-                std::fflush(stderr);
-            }
-            throw asio::system_error(asio::error::operation_aborted);
-        }
-        if (owner_pending >= 64) co_return error_envelope(HostError{"ResourceLimit", "Engine queue full (limit 64)"});
+        if (auto refused = admit()) co_return loia::move(*refused);
         auto self = shared_from_this();
         auto token = asio::use_awaitable;
         co_return co_await asio::async_initiate<decltype(token), void(std::exception_ptr, Json)>(
@@ -759,10 +692,7 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
                         }
                     }
                     if (dropped_closing) {
-                        if (test_hooks_enabled()) {
-                            std::fprintf(stderr, "OWNER_DROPPED_CLOSING\n");
-                            std::fflush(stderr);
-                        }
+                        test_marker("OWNER_DROPPED_CLOSING");
                         if (need_complete) {
                             task->reset();
                             complete(aborted(), Json{});
@@ -799,10 +729,7 @@ struct AsyncSession::Impl : std::enable_shared_from_this<Impl> {
                     complete(error, loia::move(result));
                 });
                 post_guard.committed = true;
-                if (test_hooks_enabled()) {
-                    std::fprintf(stderr, "OWNER_ENQUEUED\n");
-                    std::fflush(stderr);
-                }
+                test_marker("OWNER_ENQUEUED");
             },
             token);
     }
@@ -855,8 +782,8 @@ asio::awaitable<Json> AsyncSession::call(loia::String name, Json arguments, std:
         }
     }
     const auto *spec = find_tool(name);
-    if (!spec) co_return error_envelope(HostError{"InvalidArgument", "Unknown tool"});
-    const auto handler = handlers[static_cast<usize>(spec->handler)];
+    if (!spec) co_return error_envelope(HostError{.code = HostErrorCode::INVALID_ARGUMENT, .message = "Unknown tool"});
+    const auto handler = spec->handler;
     const auto submitted = loia::SteadyClock::now();
     auto request_cancel = (spec->handler == HandlerId::EXPORT || spec->handler == HandlerId::EDIT ||
                            spec->handler == HandlerId::WRITE_PHRASE || spec->handler == HandlerId::CHECKPOINT) ?
@@ -876,7 +803,7 @@ asio::awaitable<Json> AsyncSession::call(loia::String name, Json arguments, std:
                 },
                 request_cancel, true, execution);
         }
-        if (test_hooks_enabled() && execution && execution->was_reported() && std::getenv("ENGRAVE_MCP_TEST_THROW_AFTER_REPORT")) {
+        if (execution && execution->was_reported() && test_env("ENGRAVE_MCP_TEST_THROW_AFTER_REPORT")) {
             throw std::runtime_error("Injected post-report completion failure");
         }
         timing->finish();
@@ -884,11 +811,8 @@ asio::awaitable<Json> AsyncSession::call(loia::String name, Json arguments, std:
     }
     co_return co_await self->dispatch(
         [self, handler, request_cancel, arguments = loia::move(arguments)] {
-            HandlerContext context;
-            context.host = (*self->host).get();
-            context.cancelled = request_cancel.get();
-            auto result = handler(&context, arguments);
-            if (request_cancel && result["error"]["code"].str_or() == "Cancelled") {
+            auto result = (*self->host)->call(handler, arguments, request_cancel.get());
+            if (request_cancel && result["error"]["code"].str_or() == json_enum_name(HostErrorCode::CANCELLED)) {
                 throw asio::system_error(asio::error::operation_aborted);
             }
             return result;

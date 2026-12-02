@@ -2,9 +2,6 @@
 
 #include <memory>
 
-#ifndef ASIO_STANDALONE
-#define ASIO_STANDALONE
-#endif
 #include <asio/awaitable.hpp>
 #include <loia/str_view.h>
 #include <loia/string.h>
@@ -24,9 +21,9 @@ using AsyncToolCall = UniqueFn<asio::awaitable<Json>(loia::String, Json, std::sh
 // context. tool_exists answers a tools/call name check without materialising
 // the full tool schema tree.
 //
-// A dedicated jthread reads stdin and admits complete lines into a bounded
-// queue, applying backpressure when the queue or output budget is exhausted.
-// A second dedicated jthread writes ordinary replies using OS-native
+// A reader loia::Thread, stopped through its stop token, reads stdin and admits
+// complete lines into a bounded queue, applying backpressure when the queue or
+// output budget is exhausted. A writer loia::Thread sends ordinary replies using OS-native
 // writes (partial writes/EINTR aware) and a bounded byte+message queue, so an
 // unread or blocked stdout never blocks the io/session thread, timers, or job
 // cancellation. Published export reports write synchronously on the engine

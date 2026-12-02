@@ -20,6 +20,16 @@ class HostBazelServerMcpTests(unittest.TestCase):
             self.assertEqual(projects["host"], root)
             self.assertEqual(projects["engine"], (root / "vendor/engrave").resolve())
 
+    def test_find_bazel_prefers_pixi_bazelisk_over_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            pixi_bazelisk = workspace / ".pixi/envs/default/bin/bazelisk"
+            pixi_bazelisk.parent.mkdir(parents=True)
+            pixi_bazelisk.write_text("", encoding="utf-8")
+
+            with patch("shutil.which", return_value="/usr/local/bin/bazel"):
+                self.assertEqual(mcp.find_bazel(workspace), str(pixi_bazelisk))
+
     def test_mcp_start_status_and_rewarm_no_stop_tool(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

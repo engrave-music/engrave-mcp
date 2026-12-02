@@ -4,7 +4,6 @@
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
-#include <limits>
 #include <stdexcept>
 #include <system_error>
 
@@ -73,12 +72,11 @@ namespace music::api {
 namespace {
 using detail::ExportFormatWire;
 using detail::ExportOptionsWire;
+using detail::host_error;
 using detail::invalid_error;
 using detail::ScoreExportWire;
 using output_wire::ArtifactWire;
 using output_wire::PageSizeWire;
-
-constexpr usize k_diagnostic_limit = 16384;
 
 // Keep the requested destination and the reason in a bounded, UTF-8-safe
 // diagnostic. A very long path is abbreviated in the middle rather than cut
@@ -88,14 +86,14 @@ loia::String destination_message(loia::StrView requested, loia::StrView reason) 
     constexpr loia::StrView mid = "': ";
     loia::String bounded_reason = reason.size() > 8192 ? utf8_abbrev(reason, 8192) : loia::String(reason);
     const auto fixed = prefix.size() + mid.size() + bounded_reason.size();
-    if (fixed >= k_diagnostic_limit) {
-        const auto allowed = k_diagnostic_limit - prefix.size() - mid.size() - 3;
+    if (fixed >= diagnostic_max_bytes) {
+        const auto allowed = diagnostic_max_bytes - prefix.size() - mid.size() - 3;
         return loia::String(prefix) + "..." + mid + utf8_abbrev(bounded_reason, allowed);
     }
     loia::String result;
-    result.reserve(k_diagnostic_limit);
+    result.reserve(diagnostic_max_bytes);
     result.append(prefix);
-    result.append(utf8_abbrev(requested, k_diagnostic_limit - fixed));
+    result.append(utf8_abbrev(requested, diagnostic_max_bytes - fixed));
     result.append(mid);
     result.append(bounded_reason);
     return result;
@@ -103,7 +101,7 @@ loia::String destination_message(loia::StrView requested, loia::StrView reason) 
 
 HostError with_destination(HostError error, loia::StrView requested) {
     if (error.message.starts_with("destination '")) {
-        error.message.resize(utf8_prefix(error.message, k_diagnostic_limit));
+        error.message.resize(utf8_prefix(error.message, diagnostic_max_bytes));
     } else {
         error.message = destination_message(requested, error.message);
     }
@@ -113,15 +111,17 @@ HostError with_destination(HostError error, loia::StrView requested) {
 // Keep only one position object at a time in the JSON encoder. The engine's
 // payload and this byte vector coexist and share the reserved output byte limit.
 Result<loia::Vec<u8>> position_json(const engrave::Positions &positions, const engrave::CaptureOptions &capture) {
-    const auto limit = capture.max_bytes.value_or(std::numeric_limits<u64>::max());
+    const auto limit = capture.max_bytes.value_or(~u64{0});
     const auto payload = engrave::position_payload_bytes(positions);
-    if (payload > limit) return loia::Unexpected(HostError{"ResourceLimit", "position payload exceeds output byte limit"});
+    if (payload > limit) return loia::Unexpected(host_error(HostErrorCode::RESOURCE_LIMIT, "position payload exceeds output byte limit"));
     const auto available = limit - payload;
     loia::Vec<u8> result;
     auto append = [&](loia::StrView part) -> Result<void> {
-        if (capture.cancelled && (*capture.cancelled)()) return loia::Unexpected(HostError{"Cancelled", "export capture cancelled"});
+        if (capture.cancelled && (*capture.cancelled)()) {
+            return loia::Unexpected(host_error(HostErrorCode::CANCELLED, "export capture cancelled"));
+        }
         if (part.size() > available - result.size()) {
-            return loia::Unexpected(HostError{"ResourceLimit", "position JSON exceeds output byte limit"});
+            return loia::Unexpected(host_error(HostErrorCode::RESOURCE_LIMIT, "position JSON exceeds output byte limit"));
         }
         const auto *data = reinterpret_cast<const u8 *>(part.data());
         result.append_range(loia::Span<const u8>(data, part.size()));
@@ -157,14 +157,6 @@ Result<loia::Vec<u8>> position_json(const engrave::Positions &positions, const e
     if (auto ok = append(writer.view()); !ok) return loia::Unexpected(loia::move(ok.error()));
     if (auto ok = append("}"); !ok) return loia::Unexpected(loia::move(ok.error()));
     return result;
-}
-
-loia::StrView export_format_name(ExportFormatWire fmt) noexcept {
-    for (const auto &[name, val] : loia::JsonEnum<ExportFormatWire>::table) {
-        if (val == fmt) return name;
-    }
-    assert(false);
-    loia::unreachable();
 }
 
 loia::Optional<engrave::Format> score_format(ExportFormatWire fmt) noexcept {
@@ -205,7 +197,7 @@ Result<void> check_export_options_for_format(const ExportOptionsWire &opts, Expo
     const bool is_audio = audio_format(fmt).has_value();
     const auto unsupported = [&](loia::StrView key) -> Result<void> {
         return loia::Unexpected(
-            invalid_error(loia::format("options.{}: unsupported for {}; expected a format-specific option", key, export_format_name(fmt))));
+            invalid_error(loia::format("options.{}: unsupported for {}; expected a format-specific option", key, json_enum_name(fmt))));
     };
     if (opts.midi_expand_repeats.has_value() && !is_midi) return unsupported("midi_expand_repeats");
     if (opts.midi_rpns.has_value() && !is_midi) return unsupported("midi_rpns");
@@ -254,7 +246,7 @@ Result<engrave::SoundFontSelection> resolve_soundfont(const engrave::SoundFontSe
             return engrave::SoundFontSelection{static_cast<i32>(i)};
         }
     }
-    return loia::Unexpected(HostError{"NotFound", loia::format("no SoundFont named '{}'", name)});
+    return loia::Unexpected(host_error(HostErrorCode::NOT_FOUND, loia::format("no SoundFont named '{}'", name)));
 }
 
 Result<engrave::AudioOptions> effective_mix(engrave::Document &document, const ExportRequest &request, const RuntimeOptions &runtime) {
@@ -262,7 +254,7 @@ Result<engrave::AudioOptions> effective_mix(engrave::Document &document, const E
     auto defaults_res = document.audio_tracks(result.score);
     if (!defaults_res) return loia::Unexpected(api_error(defaults_res.error()));
     const auto &defaults = *defaults_res;
-    if (defaults.tracks.size() > 256) return loia::Unexpected(HostError{"ResourceLimit", "audio track count exceeds 256"});
+    if (defaults.tracks.size() > 256) return loia::Unexpected(host_error(HostErrorCode::RESOURCE_LIMIT, "audio track count exceeds 256"));
     result.master_volume_db = result.master_volume_db.value_or(defaults.master.volume_db);
     result.master_balance = result.master_balance.value_or(defaults.master.balance);
     HashSet<i32> seen;
@@ -408,7 +400,10 @@ Json encode(const Artifact &artifact) {
 namespace {
 // The PNG renderer deflates a multi-page call's pages in parallel; the batch
 // bounds how many encoded pages are held before write() checks the budget.
-constexpr i32 k_png_batch_pages = 16;
+constexpr i32 png_batch_pages = 16;
+// Bytes of one reported artifact path; the report preflight budgets for paths up to this size.
+constexpr usize artifact_path_max_bytes = 4096;
+constexpr i64 render_max_pages = 4096;
 
 struct Staged {
     loia::String source;
@@ -478,12 +473,14 @@ struct ExportContext {
         if (hooks && !artifacts.empty() && std::getenv("ENGRAVE_MCP_TEST_THROW_ERROR_REPORT")) {
             throw std::runtime_error("Injected error report construction failure");
         }
-        if (error.code == "Io") {
+        if (error.code == HostErrorCode::IO) {
             error = with_destination(loia::move(error), request.destination.requested_path);
         } else {
-            error.message.resize(utf8_prefix(error.message, k_diagnostic_limit));
+            error.message.resize(utf8_prefix(error.message, diagnostic_max_bytes));
         }
-        if (error.code == "Cancelled" && !cancelled()) error = HostError{"DeadlineExceeded", "export deadline exceeded"};
+        if (error.code == HostErrorCode::CANCELLED && !cancelled()) {
+            error = host_error(HostErrorCode::DEADLINE_EXCEEDED, "export deadline exceeded");
+        }
         return with_artifacts(loia::move(error));
     }
 
@@ -497,9 +494,9 @@ struct ExportContext {
     }
 
     Result<void> check(FnRef<bool()> cancelled) const {
-        if (cancelled()) return loia::Unexpected(HostError{"Cancelled", "live export cancelled"});
+        if (cancelled()) return loia::Unexpected(host_error(HostErrorCode::CANCELLED, "live export cancelled"));
         if (test_deadline || ExportTiming::Clock::now() - submitted >= limits.deadline) {
-            return loia::Unexpected(HostError{"DeadlineExceeded", "export deadline exceeded"});
+            return loia::Unexpected(host_error(HostErrorCode::DEADLINE_EXCEEDED, "export deadline exceeded"));
         }
         return {};
     }
@@ -512,12 +509,16 @@ struct ExportContext {
                                 "resolves to a path that is not valid UTF-8; use a destination with a UTF-8 resolved path"));
     }
 
-    Result<loia::String> report_path_text(loia::StrView path) const { return detail::path_text(path); }
-
     Result<void> validate_report_path(loia::StrView path) const {
-        auto text = report_path_text(path);
-        if (!text) return loia::Unexpected(loia::move(text.error()));
-        if (!valid_utf8(*text)) return loia::Unexpected(invalid_resolved_error());
+        if (!valid_utf8(detail::path_text(path))) return loia::Unexpected(invalid_resolved_error());
+        return {};
+    }
+
+    Result<void> check_artifact_path(loia::StrView path) const {
+        if (detail::path_text(path).size() > artifact_path_max_bytes) {
+            return loia::Unexpected(host_error(HostErrorCode::RESOURCE_LIMIT,
+                                               destination_message(request.destination.requested_path, "artifact path exceeds limit")));
+        }
         return {};
     }
 
@@ -566,22 +567,17 @@ struct ExportContext {
     Result<void> write(loia::StrView name, loia::StrView mime, loia::Span<const u8> bytes, FnRef<bool()> cancelled, ExportTiming &timing) {
         if (auto ok = check(cancelled); !ok) return loia::Unexpected(loia::move(ok.error()));
         auto start = ExportTiming::Clock::now();
-        if (bytes.empty()) return loia::Unexpected(HostError{"EngineFailure", "export produced an empty artifact"});
+        if (bytes.empty()) return loia::Unexpected(host_error(HostErrorCode::ENGINE_FAILURE, "export produced an empty artifact"));
         if (bytes.size() > limits.output_bytes - total) {
-            return loia::Unexpected(HostError{"ResourceLimit", "export exceeds output byte limit"});
+            return loia::Unexpected(host_error(HostErrorCode::RESOURCE_LIMIT, "export exceeds output byte limit"));
         }
         const auto target = request.destination.directory ? engrave::fs::join(destination, name) : destination;
-        auto dest_text = report_path_text(target);
-        if (!dest_text) return loia::Unexpected(loia::move(dest_text.error()));
-        if (dest_text->size() > 4096) {
-            return loia::Unexpected(
-                HostError{"ResourceLimit", destination_message(request.destination.requested_path, "artifact path exceeds limit")});
-        }
+        if (auto ok = check_artifact_path(target); !ok) return loia::Unexpected(loia::move(ok.error()));
         auto path = engrave::fs::join(cleanup.stage, name);
         const auto written = engrave::fs::write_file_bytes(path, bytes);
-        if (!written) return loia::Unexpected(HostError{"Io", "cannot write staged output"});
+        if (!written) return loia::Unexpected(host_error(HostErrorCode::IO, "cannot write staged output"));
         const auto sz = engrave::fs::file_size(path);
-        if (!sz || *sz != bytes.size()) return loia::Unexpected(HostError{"Io", "cannot write staged output"});
+        if (!sz || *sz != bytes.size()) return loia::Unexpected(host_error(HostErrorCode::IO, "cannot write staged output"));
         total += bytes.size();
         staged.push_back({loia::move(path), {loia::String(mime), target, bytes.size()}});
         timing.add("encode_write", start);
@@ -660,13 +656,13 @@ struct ExportContext {
         // not the schema's larger message ceiling. Control bytes maximize JSON
         // escaping, including the duplicated text form.
         Json partial = json_obj({{"ok", false},
-                                 {"error", json_obj({{"code", "EngineFailure"},
-                                                     {"message", loia::String::repeated('\1', k_diagnostic_limit)},
+                                 {"error", json_obj({{"code", json_enum_name(HostErrorCode::ENGINE_FAILURE)},
+                                                     {"message", loia::String::repeated('\1', diagnostic_max_bytes)},
                                                      {"published_artifacts", loia::move(paths)}})}});
         const auto report_start = ExportTiming::Clock::now();
         const auto report_bytes = loia::max(export_report_bound(success), export_report_bound(partial));
         timing.add("report_preflight", report_start);
-        usize report_limit = 16u * 1024u * 1024u;
+        usize report_limit = transport_response_limit;
         if (hooks) {
             if (const auto *limit = std::getenv("ENGRAVE_MCP_TEST_REPORT_LIMIT")) {
                 if (const auto parsed = loia::from_chars<usize>(limit)) report_limit = *parsed;
@@ -675,7 +671,7 @@ struct ExportContext {
             std::fflush(stderr);
         }
         if (report_bytes > report_limit) {
-            return fail(HostError{"ResourceLimit", "export artifact report exceeds transport budget"}, cancelled);
+            return fail(host_error(HostErrorCode::RESOURCE_LIMIT, "export artifact report exceeds transport budget"), cancelled);
         }
         // All rendering and staging succeeds before any file becomes visible.
         if (auto ok = check(cancelled); !ok) return fail(loia::move(ok.error()), cancelled);
@@ -695,10 +691,10 @@ struct ExportContext {
                 // Gate rejection is cancellation/closing/watchdog, never deadline expiry;
                 // bypass fail()'s !cancelled() -> DeadlineExceeded rewrite in case
                 // cancel_before_publication arrived ahead of cancel->emit().
-                return with_artifacts(HostError{"Cancelled", "export cancelled before publication"});
+                return with_artifacts(host_error(HostErrorCode::CANCELLED, "export cancelled before publication"));
             }
             if (admitted == PublicationAdmission::DEADLINE_EXCEEDED) {
-                return with_artifacts(HostError{"DeadlineExceeded", "export deadline exceeded"});
+                return with_artifacts(host_error(HostErrorCode::DEADLINE_EXCEEDED, "export deadline exceeded"));
             }
         }
         artifacts.reserve(staged.size()); // all storage allocated before visibility
@@ -724,7 +720,7 @@ struct ExportContext {
                     }
                 });
             } catch (const std::exception &e) {
-                return fail(HostError{"Io", e.what()}, cancelled);
+                return fail(host_error(HostErrorCode::IO, e.what()), cancelled);
             }
             timing.add("publish", start);
         }
@@ -741,11 +737,12 @@ Result<T> guarded(ExportContext &context, Fn &&fn) {
     try {
         return loia::forward<Fn>(fn)();
     } catch (const std::system_error &e) {
-        return context.with_artifacts(HostError{"Io", destination_message(context.request.destination.requested_path, e.what())});
+        return context.with_artifacts(
+            host_error(HostErrorCode::IO, destination_message(context.request.destination.requested_path, e.what())));
     } catch (const std::exception &e) {
         loia::String message = e.what();
-        message.resize(utf8_prefix(message, k_diagnostic_limit));
-        return context.with_artifacts(HostError{"EngineFailure", loia::move(message)});
+        message.resize(utf8_prefix(message, diagnostic_max_bytes));
+        return context.with_artifacts(host_error(HostErrorCode::ENGINE_FAILURE, loia::move(message)));
     }
 }
 
@@ -781,7 +778,7 @@ PreparedAudioExport::~PreparedAudioExport() = default;
 Result<PreparedAudioExport> prepare_audio_export(engrave::Document &document, const ExportRequest &request, const ExportLimits &limits,
                                                  FnRef<bool()> cancelled, loia::TimePoint submitted, ExportTiming &timing,
                                                  const RuntimeOptions &runtime) {
-    if (request.kind != ExportKind::AUDIO) return loia::Unexpected(HostError{"EngineFailure", "not an audio export"});
+    if (request.kind != ExportKind::AUDIO) return loia::Unexpected(host_error(HostErrorCode::ENGINE_FAILURE, "not an audio export"));
     auto state = loia::make_box<PreparedAudioExport::State>(request, limits, submitted);
     auto &context = state->context;
     return guarded<PreparedAudioExport>(context, [&]() -> Result<PreparedAudioExport> {
@@ -791,7 +788,7 @@ Result<PreparedAudioExport> prepare_audio_export(engrave::Document &document, co
         if (!options_res) return context.fail(loia::move(options_res.error()), cancelled);
         auto options = loia::move(*options_res);
         if (options.sample_rate && options.sample_rate != runtime.audio_sample_rate) {
-            return context.fail(HostError{"Unsupported", "audio sample rate differs from the engine rate"}, cancelled);
+            return context.fail(host_error(HostErrorCode::UNSUPPORTED, "audio sample rate differs from the engine rate"), cancelled);
         }
         // The engine derives playback duration and checks its global projection
         // after the cancellable model build. Do not ask outline() for it:
@@ -817,7 +814,9 @@ Result<PreparedAudioExport> prepare_audio_export(engrave::Document &document, co
 Result<Json> finish_audio_export(PreparedAudioExport prepared, FnRef<bool()> cancelled, ExportTiming &timing,
                                  loia::Optional<BeginPublication> begin_publication, loia::Vec<loia::String> *visible_paths) {
     auto state_opt = loia::move(prepared.state);
-    if (!state_opt || !(*state_opt)->audio) return loia::Unexpected(HostError{"EngineFailure", "audio export is not prepared"});
+    if (!state_opt || !(*state_opt)->audio) {
+        return loia::Unexpected(host_error(HostErrorCode::ENGINE_FAILURE, "audio export is not prepared"));
+    }
     auto &state = *state_opt;
     auto &context = state->context;
     return guarded<Json>(context, [&]() -> Result<Json> {
@@ -832,16 +831,10 @@ Result<Json> finish_audio_export(PreparedAudioExport prepared, FnRef<bool()> can
         if (!audio) return context.fail(api_error(audio.error()), cancelled);
         const auto size = engrave::fs::file_size(path);
         if (!size || !audio->bytes || audio->bytes > state->limit || *size != audio->bytes) {
-            return context.fail(HostError{"EngineFailure", "invalid audio byte count"}, cancelled);
+            return context.fail(host_error(HostErrorCode::ENGINE_FAILURE, "invalid audio byte count"), cancelled);
         }
         timing.add("engine_call", start);
-        auto dest_text = context.report_path_text(context.destination);
-        if (!dest_text) return context.fail(loia::move(dest_text.error()), cancelled);
-        if (dest_text->size() > 4096) {
-            return context.fail(
-                HostError{"ResourceLimit", destination_message(context.request.destination.requested_path, "artifact path exceeds limit")},
-                cancelled);
-        }
+        if (auto ok = context.check_artifact_path(context.destination); !ok) return context.fail(loia::move(ok.error()), cancelled);
         context.staged.push_back({path, {state->mime, context.destination, audio->bytes}});
         return context.publish(state->source_revision, cancelled, timing, begin_publication, visible_paths);
     });
@@ -902,7 +895,9 @@ Result<Json> live_export(engrave::Document &document, const ExportRequest &reque
             options.cancelled = capture.cancelled;
             const auto last = options.last_page < 0 ? count - 1 : options.last_page;
             if (options.first_page >= count || last >= count) return fail(invalid_error("render page range is outside the score"));
-            if (static_cast<i64>(last) - options.first_page + 1 > 4096) return fail(HostError{"ResourceLimit", "too many output pages"});
+            if (static_cast<i64>(last) - options.first_page + 1 > render_max_pages) {
+                return fail(host_error(HostErrorCode::RESOURCE_LIMIT, "too many output pages"));
+            }
             timing.add("engine_call", start);
             if (options.format == engrave::RenderFormat::PDF) {
                 if (auto ok = context.check(cancelled); !ok) return fail(loia::move(ok.error()));
@@ -914,7 +909,7 @@ Result<Json> live_export(engrave::Document &document, const ExportRequest &reque
                 if (auto ok = write("output", "application/pdf", output->document); !ok) return fail(loia::move(ok.error()));
             } else {
                 const bool png = options.format == engrave::RenderFormat::PNG;
-                const i32 batch = png ? k_png_batch_pages : 1;
+                const i32 batch = png ? png_batch_pages : 1;
                 for (auto page = options.first_page; page <= last; page += batch) {
                     if (auto ok = context.check(cancelled); !ok) return fail(loia::move(ok.error()));
                     start = ExportTiming::Clock::now();
@@ -925,7 +920,7 @@ Result<Json> live_export(engrave::Document &document, const ExportRequest &reque
                     if (!output) return fail(api_error(output.error()));
                     timing.add("engine_call", start);
                     if (output->pages.size() != static_cast<usize>(options.last_page - page + 1)) {
-                        return fail(HostError{"EngineFailure", "renderer returned invalid page count"});
+                        return fail(host_error(HostErrorCode::ENGINE_FAILURE, "renderer returned invalid page count"));
                     }
                     for (usize i = 0; i < output->pages.size(); ++i) {
                         const auto page_number = page + static_cast<i32>(i) + 1;

@@ -53,7 +53,7 @@ is available for MuseScore 4.x interop where the score stays inside its document
 
 - Speak MCP over stdio JSON-RPC in both modern stateless mode (`2026-07-28`) and
   legacy session mode (`2025-11-25` / `2025-06-18`).
-- Open MSCZ/MSCX, MusicXML/MXL, MIDI, Guitar Pro (GP3–GP7/GPX/PTB) and MNX.
+- Open MSCZ/MSCX, MusicXML/MXL, MIDI, Guitar Pro (GP1–GP7/GPX/PTB) and MNX.
 - Create a score from an engine template.
 - Read score outlines, inspect bar-aligned music windows (`score_read_music`),
   query elements/properties/page counts/audio tracks (`score_query`), and

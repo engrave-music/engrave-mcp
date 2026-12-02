@@ -107,8 +107,7 @@ The `asan` profile compiles with `-c fastbuild --strip=never -O1 -gline-tables-o
 DWARF type bloat) and enables AddressSanitizer (ASan) and fatal
 UndefinedBehaviorSanitizer (UBSan) on Linux and Windows x86-64 via xclang's
 `--features=asan --features=ubsan`. ASan enables LeakSanitizer (LSan) on
-Linux x86-64. Windows x86-64 has no LSan support, passes `-fno-sanitize=object-size`
-to avoid MSVC-ABI empty-base `codecvt` UBSan false positives, and passes
+Linux x86-64. Windows x86-64 has no LSan support and passes
 `-mllvm -asan-stack-dynamic-alloca=0` to keep Win64 `.xdata` unwind info intact
 on throws inside `catch$` funclets. Only the third-party LAME and libFLAC C
 codec targets disable UBSan; they retain ASan instrumentation.
@@ -159,13 +158,15 @@ an MCP tool:
 ### Precompiled Headers vs. C++23 Modules
 
 Both the engine (`vendor/engrave/bazel/pch/engraving_pch.h`) and Ring 2 host
-(`bazel/pch/host_pch.h`) use relocatable Clang binary PCH
-containing only stable STL and third-party headers (`@loia`, `@gtl`, and
-`@unordered_dense` for the host), so edits to project headers never invalidate
-the PCH. The engine's PCH rule passes `-Xclang -relocatable-pch` and
+(`bazel/pch/host_pch.h`) use relocatable Clang binary PCH. `bazel/pch/host_pch.h`
+contains strictly stable STL and third-party headers (`@loia` and
+`@unordered_dense`), so edits to host headers never invalidate it;
+`vendor/engrave/bazel/pch/engraving_pch.h` also precompiles core
+`muse/framework/global/` headers and depends on `:engraving_headers`.
+The engine's PCH rule passes `-Xclang -relocatable-pch` and
 `-Xclang -isysroot -Xclang .`. Consumers use the same sysroot so
 Clang resolves cached input paths relative to the current Bazel execroot.
-Host CI enables PCH when the engine pin includes the relocatable rule.
+PCH is enabled by default in local and CI builds (pass `--no-pch` / `--@engrave//bazel:pch=false` to disable).
 
 A historical module-first C++23 prototype (`export module music.json` / `music.registry`
 with `import std;` via `@xclang//bazel:std` and zero consumer `#include`s) was

@@ -1,5 +1,5 @@
-#include <cassert>
 #include <tuple>
+#include <variant>
 
 #include <loia/fmt.h>
 #include <loia/optional.h>
@@ -11,198 +11,295 @@
 #include <loia/vec.h>
 
 #include "api_json_internal.h"
+#include "op_defs.h"
 
 namespace music::api {
 
 namespace {
 
-// Which selector forms an operand accepts besides an EID, a segment address or an OpRef.
-enum struct Operand { STRICT, MEASURE, STAFF, POSITION };
+using detail::decode_as;
+using detail::field_error;
+using detail::invalid_error;
+using loia::JsonRef;
+using loia::StrView;
 
 struct DecodeContext {
-    usize index;
-    const loia::String &path;
+    usize index; // an OpRef may only name an operation before this one
+    StrView path;
     const ValueCatalogue &catalogue;
 };
 
-Result<engrave::Ref> decode_ref_operand(const Json &input, loia::StrView key, Operand kind, const DecodeContext &ctx) {
-    // validate_op admits integers only for measure and staff operands, and only positive ones.
-    if (input.is_number() && kind == Operand::MEASURE) return engrave::MeasureIndex{json_as<i32>(input) - 1};
-    if (input.is_number() && kind == Operand::STAFF) return engrave::StaffIndex{json_as<i32>(input) - 1};
-    if (kind == Operand::POSITION && detail::is_relative_position(input)) {
-        auto position = detail::relative_position(input);
-        if (!position) {
-            return loia::Unexpected(detail::invalid_error(loia::format("{}.{}: {}", ctx.path, key, position.error().message)));
-        }
-        return *position;
+loia::String child(StrView path, StrView key) { return loia::format("{}.{}", path, key); }
+
+loia::String element(StrView path, usize i) { return loia::format("{}[{}]", path, i); }
+
+Result<i32> integer(JsonRef j, StrView path, loia::Pair<i32, i32> range) {
+    const auto value = j.try_int<i32>();
+    if (!value || *value < range.first || *value > range.second) {
+        return loia::Unexpected(invalid_error(loia::format("{}: invalid integer; expected {}..{}", path, range.first, range.second)));
     }
-    auto r = detail::ref(input, true, ctx.index);
-    if (!r) {
-        return loia::Unexpected(
-            detail::invalid_error(loia::format("{}.{}: {}; expected an EID or earlier op", ctx.path, key, r.error().message)));
-    }
-    return r;
+    return *value;
 }
 
-Result<engrave::Value> decode_property_value(const Json &object, loia::StrView field, loia::StrView at, const ValueCatalogue &catalogue) {
-    const auto &table = field == "style" ? catalogue.styles : catalogue.properties;
-    const auto key = json_sv(json_at(object, field));
-    auto found = table.find(key);
-    if (found == table.end()) {
-        return loia::Unexpected(detail::invalid_error(loia::format("{}.{}: unknown descriptor; expected a catalogue entry", at, field)));
-    }
-    return detail::value(json_at(object, "value"), found->second, loia::format("{}.value", at));
-}
-
-Operand operand_for(OpFieldKind kind) {
-    switch (kind) {
-        case OpFieldKind::EDIT_REF:
-        case OpFieldKind::PART_REF: return Operand::STRICT;
-        case OpFieldKind::MEASURE_REF: return Operand::MEASURE;
-        case OpFieldKind::STAFF_REF: return Operand::STAFF;
-        case OpFieldKind::ANCHOR: return Operand::POSITION;
-        default: assert(false); loia::unreachable();
-    }
-}
-
-template <class FieldT>
-Result<void> decode_field(const Json &j, const OpFieldSpec &spec, FieldT &target, const DecodeContext &ctx) {
-    using T = loia::remove_cvref_t<FieldT>;
-    if (!spec.required && !j.contains(spec.name)) return {};
-
-    if constexpr (loia::SameAs<T, engrave::Ref> || loia::SameAs<T, loia::Optional<engrave::Ref>> || loia::SameAs<T, engrave::MeasureEnd>) {
-        auto r = decode_ref_operand(json_at(j, spec.name), spec.name, operand_for(spec.kind), ctx);
-        if (!r) return loia::Unexpected(loia::move(r.error()));
-        if constexpr (loia::SameAs<T, engrave::MeasureEnd>) {
-            target = engrave::MeasureEnd{loia::move(*r)};
-        } else {
-            target = loia::move(*r);
-        }
-    } else if constexpr (loia::SameAs<T, engrave::EditAddress>) {
-        auto decoded = detail::edit_address(json_at(j, spec.name));
-        if (!decoded) {
-            return loia::Unexpected(detail::invalid_error(loia::format("{}.{}: {}", ctx.path, spec.name, decoded.error().message)));
-        }
-        target = loia::move(*decoded);
-    } else if constexpr (loia::SameAs<T, engrave::EntryAddress>) {
-        auto decoded = detail::edit_address(json_at(j, spec.name));
-        if (!decoded) {
-            return loia::Unexpected(detail::invalid_error(loia::format("{}.{}: {}", ctx.path, spec.name, decoded.error().message)));
-        }
-        if (auto *relative = std::get_if<engrave::RelativePosition>(&*decoded)) {
-            target = *relative;
-        } else if (auto *segment = std::get_if<engrave::SegmentAddress>(&std::get<engrave::Address>(*decoded))) {
-            target = *segment;
-        } else {
-            return loia::Unexpected(
-                detail::invalid_error(loia::format("{}.{}: unsupported address; expected a segment", ctx.path, spec.name)));
-        }
-    } else if constexpr (loia::SameAs<T, loia::Optional<engrave::ScoreSel>>) {
-        auto decoded = detail::score(j);
+template <class T, class Decode>
+Result<loia::Vec<T>> list(JsonRef j, StrView path, Decode &&decode) {
+    if (!j.is_array()) return loia::Unexpected(field_error(path, "wrong type", "an array"));
+    const auto elements = j.elements();
+    loia::Vec<T> out;
+    out.reserve(elements.size());
+    for (usize i = 0; i < elements.size(); ++i) {
+        auto decoded = decode(JsonRef(elements[i]), element(path, i).view());
         if (!decoded) return loia::Unexpected(loia::move(decoded.error()));
-        target = *decoded;
+        out.push_back(loia::move(*decoded));
+    }
+    return out;
+}
+
+// Edit operands accept only segment addresses: the engine refuses to edit layout.
+Result<engrave::SegmentAddress> segment(JsonRef j, StrView path) {
+    if (j["kind"].try_str() != loia::Optional<StrView>("segment")) {
+        return loia::Unexpected(field_error(child(path, "kind"), "address not editable", "segment"));
+    }
+    auto wire = decode_as<detail::SegmentAddressWire>(j, path);
+    if (!wire) return loia::Unexpected(loia::move(wire.error()));
+    return detail::segment_from_wire(loia::move(*wire));
+}
+
+Result<engrave::RelativePosition> relative(JsonRef j, StrView path) {
+    auto wire = decode_as<detail::RelativePositionWire>(j, path);
+    if (!wire) return loia::Unexpected(loia::move(wire.error()));
+    return detail::relative_from_wire(*wire);
+}
+
+Result<engrave::Ref> edit_ref(JsonRef j, StrView path, usize before) {
+    if (j.is_string()) {
+        auto id = decode_as<engrave::ElementId>(j, path);
+        if (!id) return loia::Unexpected(loia::move(id.error()));
+        return engrave::Ref{*id};
+    }
+    if (j.is_object() && j.contains("kind")) {
+        auto address = segment(j, path);
+        if (!address) return loia::Unexpected(loia::move(address.error()));
+        return engrave::Ref{engrave::Address{loia::move(*address)}};
+    }
+    auto wire = decode_as<detail::OpRefWire>(j, path);
+    if (!wire) return loia::Unexpected(loia::move(wire.error()));
+    const auto op = static_cast<usize>(wire->from_op);
+    if (op >= before) {
+        return loia::Unexpected(
+            invalid_error(loia::format("{}: OpRef must refer to an earlier operation; expected an EID or earlier op", path)));
+    }
+    return engrave::Ref{engrave::OpRef{op, static_cast<usize>(wire->item)}};
+}
+
+// A bare number is a 1-based bar or staff that the engine resolves when the operation runs.
+template <class Index>
+Result<engrave::Ref> ordinal(JsonRef j, StrView path, usize before) {
+    if (j.is_number()) {
+        auto n = integer(j, path, {1, max_i32});
+        if (!n) return loia::Unexpected(loia::move(n.error()));
+        return engrave::Ref{Index{*n - 1}};
+    }
+    if (j.is_object() && j.contains("kind")) {
+        return loia::Unexpected(field_error(path, "address not accepted", "a 1-based number, EID or {from_op,item}"));
+    }
+    return edit_ref(j, path, before);
+}
+
+Result<engrave::Ref> anchor(JsonRef j, StrView path, usize before) {
+    if (j.is_object() && !j.contains("kind") && !j.contains("from_op")) {
+        auto position = relative(j, path);
+        if (!position) return loia::Unexpected(loia::move(position.error()));
+        return engrave::Ref{*position};
+    }
+    return edit_ref(j, path, before);
+}
+
+Result<engrave::Ref> ref_operand(JsonRef j, OpFieldKind kind, StrView path, usize before) {
+    switch (kind) {
+        case OpFieldKind::MEASURE_REF: return ordinal<engrave::MeasureIndex>(j, path, before);
+        case OpFieldKind::STAFF_REF: return ordinal<engrave::StaffIndex>(j, path, before);
+        case OpFieldKind::ANCHOR: return anchor(j, path, before);
+        default: return edit_ref(j, path, before);
+    }
+}
+
+// EditAddress or EntryAddress: a compact position or a segment address.
+template <class Position>
+Result<Position> position(JsonRef j, StrView path) {
+    if (!j.is_object()) return loia::Unexpected(field_error(path, "wrong type", "a compact position or segment address"));
+    if (!j.contains("kind")) {
+        auto compact = relative(j, path);
+        if (!compact) return loia::Unexpected(loia::move(compact.error()));
+        return Position{*compact};
+    }
+    auto address = segment(j, path);
+    if (!address) return loia::Unexpected(loia::move(address.error()));
+    if constexpr (loia::SameAs<Position, engrave::EditAddress>) {
+        return Position{engrave::Address{loia::move(*address)}};
+    } else {
+        return Position{loia::move(*address)};
+    }
+}
+
+Result<loia::String> text(JsonRef j, StrView path, OpFieldKind kind) {
+    if (kind != OpFieldKind::XML_LONG_TEXT) {
+        auto wire = decode_as<detail::WireText<text_max_chars>>(j, path);
+        if (!wire) return loia::Unexpected(loia::move(wire.error()));
+        return loia::move(wire->value);
+    }
+    auto wire = decode_as<detail::WireText<long_text_max_chars>>(j, path);
+    if (!wire) return loia::Unexpected(loia::move(wire.error()));
+    if (!detail::validate_xml_text(wire->value)) {
+        return loia::Unexpected(invalid_error(loia::format("{}: invalid XML character; expected XML 1.0 text", path)));
+    }
+    return loia::move(wire->value);
+}
+
+// `object[descriptor]` names a catalogue entry whose kind types `object["value"]`.
+Result<engrave::Value> property_value(JsonRef object, StrView descriptor, StrView at, const ValueCatalogue &catalogue) {
+    const auto &table = descriptor == "style" ? catalogue.styles : catalogue.properties;
+    const auto key = object[descriptor].try_str();
+    const auto found = key ? table.find(*key) : table.end();
+    if (found == table.end()) {
+        return loia::Unexpected(invalid_error(loia::format("{}.{}: unknown descriptor; expected a catalogue entry", at, descriptor)));
+    }
+    return detail::value(object["value"], found->second, loia::format("{}.value", at));
+}
+
+template <class T>
+Result<void> decode_field(JsonRef op, JsonRef value, const OpFieldSpec &spec, T &target, StrView path, const DecodeContext &ctx) {
+    const auto assign = [&](auto decoded) -> Result<void> {
+        if (!decoded) return loia::Unexpected(loia::move(decoded.error()));
+        target = loia::move(*decoded);
+        return {};
+    };
+    if constexpr (loia::SameAs<T, engrave::Ref> || loia::SameAs<T, loia::Optional<engrave::Ref>>) {
+        return assign(ref_operand(value, spec.kind, path, ctx.index));
+    } else if constexpr (loia::SameAs<T, engrave::MeasureEnd>) {
+        auto measure = ref_operand(value, spec.kind, path, ctx.index);
+        if (!measure) return loia::Unexpected(loia::move(measure.error()));
+        target = engrave::MeasureEnd{loia::move(*measure)};
+        return {};
+    } else if constexpr (loia::SameAs<T, engrave::EditAddress> || loia::SameAs<T, engrave::EntryAddress>) {
+        return assign(position<T>(value, path));
+    } else if constexpr (loia::SameAs<T, loia::Optional<engrave::ScoreSel>>) {
+        auto excerpt = decode_as<engrave::ElementId>(value, path);
+        if (!excerpt) return loia::Unexpected(loia::move(excerpt.error()));
+        target = engrave::ScoreSel{*excerpt};
+        return {};
     } else if constexpr (loia::SameAs<T, engrave::Fraction> || loia::SameAs<T, loia::Optional<engrave::Fraction>>) {
-        auto parsed = detail::fraction(json_at(j, spec.name));
-        if (!parsed) return loia::Unexpected(loia::move(parsed.error()));
-        target = *parsed;
+        return assign(decode_as<engrave::Fraction>(value, path));
     } else if constexpr (loia::SameAs<T, loia::String>) {
-        const auto text = json_sv(json_at(j, spec.name));
-        if (spec.kind == OpFieldKind::XML_LONG_TEXT) {
-            if (auto ok = detail::validate_xml_text(text); !ok) {
-                return loia::Unexpected(
-                    detail::invalid_error(loia::format("{}.{}: invalid XML character; expected XML 1.0 text", ctx.path, spec.name)));
-            }
-        }
-        target = loia::String(text);
+        return assign(text(value, path, spec.kind));
     } else if constexpr (loia::SameAs<T, engrave::GraceKind>) {
-        auto kind = detail::grace_kind(json_sv(json_at(j, spec.name)));
-        if (!kind) {
-            return loia::Unexpected(
-                detail::invalid_error(loia::format("{}.{}: invalid choice; expected a listed grace kind", ctx.path, spec.name)));
-        }
+        const auto token = value.try_str();
+        const auto kind = token ? json_enum_find<engrave::GraceKind>(*token) : loia::nullopt;
+        if (!kind) return loia::Unexpected(field_error(path, "invalid choice", "a listed grace kind"));
         target = *kind;
+        return {};
     } else if constexpr (loia::SameAs<T, bool> || loia::SameAs<T, loia::Optional<bool>>) {
-        target = json_as<bool>(json_at(j, spec.name));
-    } else if constexpr (loia::SameAs<T, int> || loia::SameAs<T, loia::Optional<int>>) {
-        target = json_as<i32>(json_at(j, spec.name));
+        const auto flag = value.try_bool();
+        if (!flag.has_value()) return loia::Unexpected(field_error(path, "wrong type", "true or false"));
+        target = *flag;
+        return {};
+    } else if constexpr (loia::SameAs<T, i32> || loia::SameAs<T, loia::Optional<i32>>) {
+        return assign(integer(value, path, op_int_range(spec.kind)));
     } else if constexpr (loia::SameAs<T, loia::Vec<engrave::Pitch>>) {
-        for (const auto &p : json_at(j, spec.name).elements()) {
-            target.push_back({json_as<i32>(p["pitch"]), p.contains("tpc") ? loia::Optional<i32>(json_as<i32>(p["tpc"])) : loia::nullopt});
-        }
+        return assign(list<engrave::Pitch>(value, path, [](JsonRef note, StrView at) -> Result<engrave::Pitch> {
+            auto wire = decode_as<detail::MidiNoteWire>(note, at);
+            if (!wire) return loia::Unexpected(loia::move(wire.error()));
+            return engrave::Pitch{wire->pitch, wire->tpc};
+        }));
     } else if constexpr (loia::SameAs<T, loia::Vec<engrave::DrumKey>>) {
-        for (const auto &key : json_at(j, spec.name).elements()) target.push_back({json_as<int>(key)});
+        return assign(list<engrave::DrumKey>(value, path, [&](JsonRef key, StrView at) -> Result<engrave::DrumKey> {
+            auto n = integer(key, at, op_int_range(spec.kind));
+            if (!n) return loia::Unexpected(loia::move(n.error()));
+            return engrave::DrumKey{*n};
+        }));
     } else if constexpr (loia::SameAs<T, loia::Vec<engrave::Ref>>) {
-        for (const auto &p : json_at(j, spec.name).elements()) {
-            auto r = detail::ref(p, true, ctx.index);
-            if (!r) return loia::Unexpected(loia::move(r.error()));
-            target.push_back(loia::move(*r));
-        }
-    } else if constexpr (loia::SameAs<T, loia::Vec<int>>) {
-        for (const auto &n : json_at(j, spec.name).elements()) target.push_back(json_as<int>(n));
+        return assign(list<engrave::Ref>(value, path, [&](JsonRef part, StrView at) { return edit_ref(part, at, ctx.index); }));
+    } else if constexpr (loia::SameAs<T, loia::Vec<i32>>) {
+        return assign(list<i32>(value, path, [&](JsonRef n, StrView at) { return integer(n, at, op_int_range(spec.kind)); }));
     } else if constexpr (loia::SameAs<T, engrave::Value>) {
-        const loia::StrView descriptor = spec.kind == OpFieldKind::STYLE_VALUE ? "style" : "property";
-        auto val = decode_property_value(j, descriptor, ctx.path, ctx.catalogue);
-        if (!val) return loia::Unexpected(loia::move(val.error()));
-        target = loia::move(*val);
+        return assign(property_value(op, spec.kind == OpFieldKind::STYLE_VALUE ? "style" : "property", ctx.path, ctx.catalogue));
     } else if constexpr (loia::SameAs<T, loia::Vec<loia::Pair<loia::String, engrave::Value>>>) {
-        for (const auto &item : json_at(j, spec.name).elements()) {
-            auto val = decode_property_value(item, "name", loia::format("{}.props[{}]", ctx.path, target.size()), ctx.catalogue);
-            if (!val) return loia::Unexpected(loia::move(val.error()));
-            target.emplace_back(json_string(item["name"]), loia::move(*val));
-        }
+        using Prop = loia::Pair<loia::String, engrave::Value>;
+        return assign(list<Prop>(value, path, [&](JsonRef prop, StrView at) -> Result<Prop> {
+            auto wire = decode_as<detail::NamedPropWire>(prop, at);
+            if (!wire) return loia::Unexpected(loia::move(wire.error()));
+            auto decoded = property_value(prop, "name", at, ctx.catalogue);
+            if (!decoded) return loia::Unexpected(loia::move(decoded.error()));
+            return Prop{loia::move(wire->name), loia::move(*decoded)};
+        }));
     } else {
         static_assert(sizeof(T) == 0, "unsupported op field type");
     }
-    return {};
 }
 
 template <auto Accessor, class OpT>
-Result<void> decode_bound_field(const Json &j, const OpFieldBind<Accessor> &binding, OpT &op, const DecodeContext &ctx) {
-    return decode_field(j, binding.spec, access_op_member<Accessor>(op), ctx);
+Result<void> decode_bound_field(JsonRef op_json, JsonRef value, const OpFieldBind<Accessor> &binding, OpT &op, StrView path,
+                                const DecodeContext &ctx) {
+    return decode_field(op_json, value, binding.spec, access_op_member<Accessor>(op), path, ctx);
 }
 
+// Missing fields are reported first; then each member is decoded in key order, so the first
+// unknown or invalid key names the error.
 template <class OpT>
-Result<engrave::Op> decode_typed_op(const Json &j, const DecodeContext &ctx) {
+Result<engrave::Op> decode_typed_op(JsonRef j, const DecodeContext &ctx) {
+    for (const OpFieldSpec &field : detail::op_fields_storage<OpT>) {
+        if (field.required && !j.contains(field.name)) {
+            return loia::Unexpected(field_error(child(ctx.path, field.name), "missing field", "a value"));
+        }
+    }
     OpT op{};
-    Result<void> status{};
-    std::apply(
-        [&](const auto &...binding) {
-            loia::ignore = (((status = decode_bound_field(j, binding, op, ctx)), static_cast<bool>(status)) && ...);
-        },
-        OpTraits<OpT>::bindings);
-    if (!status) return loia::Unexpected(loia::move(status.error()));
+    for (const auto &[key, value] : j.members()) {
+        const StrView name = key.view();
+        if (name == "op") continue;
+        const auto path = child(ctx.path, name);
+        bool known = false;
+        Result<void> status{};
+        std::apply(
+            [&](const auto &...binding) {
+                loia::ignore = ((binding.spec.name == name &&
+                                 (known = true, status = decode_bound_field(j, JsonRef(value), binding, op, path.view(), ctx), true)) ||
+                                ...);
+            },
+            OpTraits<OpT>::bindings);
+        if (!known) return loia::Unexpected(field_error(path, "unknown field", "a supported parameter"));
+        if (!status) return loia::Unexpected(loia::move(status.error()));
+    }
     return engrave::Op{loia::move(op)};
 }
 
 template <usize... I>
-Result<engrave::Op> decode_by_name(loia::StrView name, const Json &j, const DecodeContext &ctx, loia::IndexSeq<I...>) {
-    Result<engrave::Op> out = loia::Unexpected(detail::invalid_error("unknown operation"));
-    loia::ignore = ((name == OpTraits<std::variant_alternative_t<I, engrave::Op>>::name ?
-                         (out = decode_typed_op<std::variant_alternative_t<I, engrave::Op>>(j, ctx), true) :
-                         false) ||
+void decode_by_name(StrView name, JsonRef j, const DecodeContext &ctx, Result<engrave::Op> &out, loia::IndexSeq<I...>) {
+    loia::ignore = ((name == OpTraits<std::variant_alternative_t<I, engrave::Op>>::name &&
+                     (out = decode_typed_op<std::variant_alternative_t<I, engrave::Op>>(j, ctx), true)) ||
                     ...);
-    return out;
 }
 
-Result<engrave::Op> decode_op(const Json &j, usize index, const ValueCatalogue &catalogue) {
-    if (auto ok = detail::validate_op(j, index); !ok) return loia::Unexpected(loia::move(ok.error()));
-    const auto name = json_sv(json_at(j, "op"));
+Result<engrave::Op> decode_op(JsonRef j, usize index, const ValueCatalogue &catalogue) {
     const auto path = loia::format("ops[{}]", index);
-    return decode_by_name(name, j, DecodeContext{index, path, catalogue}, loia::MakeIndexSeq<std::variant_size_v<engrave::Op>>{});
+    const auto op_path = child(path, "op");
+    if (!j.is_object() || !j.contains("op")) return loia::Unexpected(field_error(op_path, "missing operation", "an operation name"));
+    Result<engrave::Op> out = loia::Unexpected(field_error(op_path, "unknown operation", "a runtime_info ops entry"));
+    if (const auto name = j["op"].try_str()) {
+        decode_by_name(*name, j, DecodeContext{index, path, catalogue}, out, loia::MakeIndexSeq<std::variant_size_v<engrave::Op>>{});
+    }
+    return out;
 }
 
 } // namespace
 
-namespace detail {
-
 Result<engrave::Batch> decode_batch(loia::Span<const Json> ops, const ValueCatalogue &catalogue) {
-    if (ops.size() > 1024) {
-        return loia::Unexpected(HostError{"InvalidArgument", "ops must be an array of at most 1024 operations"});
+    if (ops.size() > batch_max_ops) {
+        return loia::Unexpected(invalid_error(loia::format("ops must be an array of at most {} operations", batch_max_ops)));
     }
     engrave::Batch batch;
     batch.ops.reserve(ops.size());
     for (usize i = 0; i < ops.size(); ++i) {
-        auto op = decode_op(ops[i], i, catalogue);
+        auto op = decode_op(JsonRef(ops[i]), i, catalogue);
         if (!op) {
             auto err = loia::move(op.error());
             err.op_index = i;
@@ -211,16 +308,6 @@ Result<engrave::Batch> decode_batch(loia::Span<const Json> ops, const ValueCatal
         batch.ops.push_back(loia::move(*op));
     }
     return batch;
-}
-
-} // namespace detail
-
-Result<engrave::Batch> decode_batch(const Json &ops, const ValueCatalogue &catalogue) {
-    const auto *ops_arr = ops.try_array();
-    if (!ops_arr) {
-        return loia::Unexpected(HostError{"InvalidArgument", "ops must be an array of at most 1024 operations"});
-    }
-    return detail::decode_batch(loia::Span<const Json>(ops_arr->data(), ops_arr->size()), catalogue);
 }
 
 } // namespace music::api

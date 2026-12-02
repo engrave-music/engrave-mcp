@@ -50,7 +50,7 @@ struct ScoreQueryArgs {
     QueryMode mode{};
     loia::Optional<QueryFilterWire> query{};
     loia::Optional<QueryTargetWire> target{};
-    loia::Optional<loia::Vec<WireText<4096>>> props{};
+    loia::Optional<loia::Vec<WireText<text_max_chars>>> props{};
     loia::Optional<engrave::ElementId> excerpt{};
 };
 
@@ -62,8 +62,8 @@ struct ScoreReadMusicArgs {
     loia::Optional<engrave::ElementId> excerpt{};
     i32 measure = 1;
     loia::Optional<i32> count{};
-    loia::Vec<WireInt<1, k_max_i32>> staves{};
-    loia::Vec<WireInt<1, 4>> voices{};
+    loia::Vec<WireInt<1, max_i32>> staves{};
+    loia::Vec<WireInt<1, max_voices>> voices{};
     bool include_ids = false;
 };
 
@@ -94,6 +94,18 @@ struct ScoreWritePhraseArgs {
     loia::Optional<WireRevision> expected_revision{};
     loia::Optional<engrave::ElementId> excerpt{};
     loia::Vec<Json> lanes{};
+};
+
+enum class PitchModeWire : u8 { CONCERT, WRITTEN };
+
+// One score_write_phrase lane. The bar is checked against the score's outline after decoding.
+struct PhraseLaneWire {
+    i32 measure = 0;
+    loia::Optional<engrave::Fraction> offset{};
+    loia::Optional<i32> staff{};
+    loia::Optional<i32> voice{};
+    PitchModeWire pitch_mode = PitchModeWire::CONCERT;
+    loia::String content{};
 };
 
 struct RuntimeConfigureArgs {
@@ -138,12 +150,35 @@ struct JsonCodec<music::api::detail::args_wire::RuntimeScope>
     : music::api::detail::WireEnumCodec<music::api::detail::args_wire::RuntimeScope> {};
 
 template <>
+struct JsonEnum<music::api::detail::args_wire::PitchModeWire> {
+    using P = music::api::detail::args_wire::PitchModeWire;
+    static constexpr Array<Pair<StrView, P>, 2> table{{
+        {"concert", P::CONCERT},
+        {"written", P::WRITTEN},
+    }};
+};
+
+template <>
+struct JsonCodec<music::api::detail::args_wire::PitchModeWire>
+    : music::api::detail::WireEnumCodec<music::api::detail::args_wire::PitchModeWire> {};
+
+template <>
+struct JsonMeta<music::api::detail::args_wire::PhraseLaneWire> {
+    using T = music::api::detail::args_wire::PhraseLaneWire;
+    static constexpr auto null_policy = JsonNullPolicy::Reject;
+    static constexpr auto fields =
+        json_fields(json_field(&T::measure, json_range(1, music::max_i32)), json_field(&T::staff, json_range(1, music::max_i32)),
+                    json_field(&T::voice, json_range(1, music::api::max_voices)), json_field(&T::pitch_mode, json_default),
+                    json_field(&T::content, json_max_chars(music::api::long_text_max_chars)));
+};
+
+template <>
 struct JsonMeta<music::api::detail::args_wire::ScoreOpenArgs> {
     using T = music::api::detail::args_wire::ScoreOpenArgs;
     static constexpr auto null_policy = JsonNullPolicy::Reject;
-    static constexpr auto fields =
-        json_fields(json_field(&T::path, music::api::detail::filename_check), json_field(&T::data, json_max_chars(11184812)),
-                    json_field(&T::filename_hint, music::api::detail::filename_check), json_field(&T::strict_ids, json_default));
+    static constexpr auto fields = json_fields(
+        json_field(&T::path, music::api::detail::filename_check), json_field(&T::data, json_max_chars(music::api::base64_max_chars)),
+        json_field(&T::filename_hint, music::api::detail::filename_check), json_field(&T::strict_ids, json_default));
 
     static bool validate(const T &v, JsonDecodeError &err) {
         if (v.path.has_value() == v.data.has_value()) {
@@ -161,11 +196,12 @@ struct JsonMeta<music::api::detail::args_wire::ScoreCreateArgs> {
     using T = music::api::detail::args_wire::ScoreCreateArgs;
     static constexpr auto null_policy = JsonNullPolicy::Reject;
     static constexpr auto fields =
-        json_fields(json_field(&T::template_id, json_max_chars(4096)), json_field(&T::template_path, music::api::detail::filename_check),
-                    json_field(&T::title, json_default, json_max_chars(4096), music::api::detail::xml_text_check),
-                    json_field(&T::subtitle, json_default, json_max_chars(4096), music::api::detail::xml_text_check),
-                    json_field(&T::composer, json_default, json_max_chars(4096), music::api::detail::xml_text_check),
-                    json_field(&T::lyricist, json_default, json_max_chars(4096), music::api::detail::xml_text_check));
+        json_fields(json_field(&T::template_id, json_max_chars(music::api::text_max_chars)),
+                    json_field(&T::template_path, music::api::detail::filename_check),
+                    json_field(&T::title, json_default, json_max_chars(music::api::text_max_chars), music::api::detail::xml_text_check),
+                    json_field(&T::subtitle, json_default, json_max_chars(music::api::text_max_chars), music::api::detail::xml_text_check),
+                    json_field(&T::composer, json_default, json_max_chars(music::api::text_max_chars), music::api::detail::xml_text_check),
+                    json_field(&T::lyricist, json_default, json_max_chars(music::api::text_max_chars), music::api::detail::xml_text_check));
 
     static bool validate(const T &v, JsonDecodeError &err) {
         if (v.template_id.has_value() && v.template_path.has_value()) {
@@ -181,14 +217,14 @@ struct JsonMeta<music::api::detail::args_wire::ScoreCreateArgs> {
 template <>
 struct JsonMeta<music::api::detail::args_wire::ScoreCloseArgs> {
     using T = music::api::detail::args_wire::ScoreCloseArgs;
-    static constexpr auto fields = json_fields(json_field(&T::document, json_max_chars(128)));
+    static constexpr auto fields = json_fields(json_field(&T::document, json_max_chars(music::api::document_max_chars)));
 };
 
 template <>
 struct JsonMeta<music::api::detail::args_wire::ScoreOutlineArgs> {
     using T = music::api::detail::args_wire::ScoreOutlineArgs;
     static constexpr auto null_policy = JsonNullPolicy::Reject;
-    static constexpr auto fields = json_fields(json_field(&T::document, json_max_chars(128)));
+    static constexpr auto fields = json_fields(json_field(&T::document, json_max_chars(music::api::document_max_chars)));
 };
 
 template <>
@@ -196,7 +232,7 @@ struct JsonMeta<music::api::detail::args_wire::ScoreQueryArgs> {
     using T = music::api::detail::args_wire::ScoreQueryArgs;
     using M = music::api::detail::args_wire::QueryMode;
     static constexpr auto null_policy = JsonNullPolicy::Reject;
-    static constexpr auto fields = json_fields(json_field(&T::document, json_max_chars(128)));
+    static constexpr auto fields = json_fields(json_field(&T::document, json_max_chars(music::api::document_max_chars)));
 
     static bool validate(const T &v, JsonDecodeError &err) {
         if (v.mode == M::PROPERTIES && !v.target.has_value()) {
@@ -230,18 +266,19 @@ template <>
 struct JsonMeta<music::api::detail::args_wire::ScoreReadMusicArgs> {
     using T = music::api::detail::args_wire::ScoreReadMusicArgs;
     static constexpr auto null_policy = JsonNullPolicy::Reject;
-    static constexpr auto fields = json_fields(json_field(&T::document, json_max_chars(128)),
-                                               json_field(&T::measure, json_default, json_range(1, music::api::detail::k_max_i32)),
-                                               json_field(&T::count, json_range(1, 128)), json_field(&T::staves, json_default),
-                                               json_field(&T::voices, json_default), json_field(&T::include_ids, json_default));
+    static constexpr auto fields =
+        json_fields(json_field(&T::document, json_max_chars(music::api::document_max_chars)),
+                    json_field(&T::measure, json_default, json_range(1, music::max_i32)),
+                    json_field(&T::count, json_range(1, music::api::window_max_measures)), json_field(&T::staves, json_default),
+                    json_field(&T::voices, json_default), json_field(&T::include_ids, json_default));
 };
 
 template <>
 struct JsonMeta<music::api::detail::args_wire::ScoreEditArgs> {
     using T = music::api::detail::args_wire::ScoreEditArgs;
     static constexpr auto null_policy = JsonNullPolicy::Reject;
-    static constexpr auto fields = json_fields(json_field(&T::document, json_max_chars(128)), json_field(&T::atomic, json_default),
-                                               json_field(&T::detail, json_default));
+    static constexpr auto fields = json_fields(json_field(&T::document, json_max_chars(music::api::document_max_chars)),
+                                               json_field(&T::atomic, json_default), json_field(&T::detail, json_default));
 };
 
 template <>
@@ -249,8 +286,9 @@ struct JsonMeta<music::api::detail::args_wire::RuntimeInfoArgs> {
     using T = music::api::detail::args_wire::RuntimeInfoArgs;
     using S = music::api::detail::args_wire::RuntimeScope;
     static constexpr auto null_policy = JsonNullPolicy::Reject;
-    static constexpr auto fields = json_fields(json_field(&T::scope, json_default), json_field(&T::query, json_max_chars(4096)),
-                                               json_field(&T::type, json_max_chars(4096)), json_field(&T::op, json_max_chars(4096)));
+    static constexpr auto fields = json_fields(
+        json_field(&T::scope, json_default), json_field(&T::query, json_max_chars(music::api::text_max_chars)),
+        json_field(&T::type, json_max_chars(music::api::text_max_chars)), json_field(&T::op, json_max_chars(music::api::text_max_chars)));
 
     static bool validate(const T &v, JsonDecodeError &err) {
         const bool is_type = v.scope == S::TYPE;
@@ -280,14 +318,15 @@ template <>
 struct JsonMeta<music::api::detail::args_wire::CheckpointArgs> {
     using T = music::api::detail::args_wire::CheckpointArgs;
     static constexpr auto null_policy = JsonNullPolicy::Reject;
-    static constexpr auto fields = json_fields(json_field(&T::document, json_max_chars(128)), json_field(&T::name, json_max_chars(4096)));
+    static constexpr auto fields = json_fields(json_field(&T::document, json_max_chars(music::api::document_max_chars)),
+                                               json_field(&T::name, json_max_chars(music::api::text_max_chars)));
 };
 
 template <>
 struct JsonMeta<music::api::detail::args_wire::ScoreWritePhraseArgs> {
     using T = music::api::detail::args_wire::ScoreWritePhraseArgs;
     static constexpr auto null_policy = JsonNullPolicy::Reject;
-    static constexpr auto fields = json_fields(json_field(&T::document, json_max_chars(128)));
+    static constexpr auto fields = json_fields(json_field(&T::document, json_max_chars(music::api::document_max_chars)));
 };
 
 template <>
@@ -321,5 +360,6 @@ Result<args_wire::RuntimeInfoArgs> decode_runtime_info(const Json &j);
 Result<args_wire::CheckpointArgs> decode_checkpoint(const Json &j);
 Result<args_wire::ScoreWritePhraseArgs> decode_score_write_phrase(const Json &j);
 Result<args_wire::RuntimeConfigureArgs> decode_runtime_configure(const Json &j);
+Result<args_wire::PhraseLaneWire> decode_phrase_lane(const Json &j, loia::StrView path);
 
 } // namespace music::api::detail

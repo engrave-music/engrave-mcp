@@ -17,8 +17,6 @@ namespace music {
 
 inline Json server_info() { return json_obj({{"name", "engrave-mcp"}, {"version", host_version}}); }
 
-inline Json server_info_meta() { return json_obj({{"io.modelcontextprotocol/serverInfo", server_info()}}); }
-
 inline void add_modern_result_fields(Json &result) {
     auto *obj = result.try_object();
     if (!obj) return;
@@ -38,10 +36,7 @@ inline Json make_tool_result(Json payload, bool publication = false) {
         text = json_string(*summary);
         json_erase(payload, "summary");
     }
-    if (text.empty()) {
-        const auto dumped = music::dump_json(payload);
-        text.assign(dumped.data(), dumped.size());
-    }
+    if (text.empty()) text = music::dump_json(payload);
     if (text.size() > (256u * 1024u)) {
         if (const loia::JsonRef e = payload["error"]) {
             text = loia::format("{}: {}", json_sv(e["code"]), json_sv(e["message"]));
@@ -51,10 +46,10 @@ inline Json make_tool_result(Json payload, bool publication = false) {
                 if (field.is_array()) loia::format_to(text, " {}={} items.", key.view(), field.size());
             }
             if (const Json *cursor = payload.find("next_cursor")) {
-                loia::format_to(text, " next_cursor={}", loia::StrView(music::dump_json(*cursor)));
+                loia::format_to(text, " next_cursor={}", music::dump_json(*cursor));
             }
             for (auto key : {"document", "revision", "source_revision"}) {
-                if (const Json *val = payload.find(key)) loia::format_to(text, " {}={}", key, loia::StrView(music::dump_json(*val)));
+                if (const Json *val = payload.find(key)) loia::format_to(text, " {}={}", key, music::dump_json(*val));
             }
         }
     }

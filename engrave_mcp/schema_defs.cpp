@@ -8,8 +8,12 @@
 #include <loia/string.h>
 #include <loia/utility.h>
 
+#include "api_json_internal.h"
+#include "arguments.h"
 #include "containers.h"
+#include "json_enum.h"
 #include "op_defs.h"
+#include "runtime_limits.h"
 #include "types.h"
 
 namespace music::api {
@@ -116,15 +120,17 @@ struct ToolDef {
     return Json(loia::move(out));
 }
 
-Json text_schema() { return str_max(4096); }
+Json text_schema() { return str_max(static_cast<int>(text_max_chars)); }
 
-Json long_text_schema() { return str_max(65536); }
+Json long_text_schema() { return str_max(static_cast<int>(long_text_max_chars)); }
 
-Json data_schema() { return str_max(11184812); }
+Json data_schema() { return str_max(static_cast<int>(base64_max_chars)); }
 
 Json eid_schema() { return str_max(32); }
 
-Json document_schema() { return str_max(128); }
+Json document_schema() { return str_max(static_cast<int>(document_max_chars)); }
+
+Json segment_kind_schema() { return str_max(static_cast<int>(segment_kind_max_chars)); }
 
 // The published schemas carry no $defs, so every position repeats its shapes inline; they stay undescribed
 // and score_edit's description explains them once.
@@ -154,25 +160,30 @@ Json object_type_schema() { return primitive_type("object"); }
 
 Json null_type_schema() { return primitive_type("null"); }
 
-Json idx_schema() { return integer(0, 2147483647); }
+Json idx_schema() { return integer(0, max_i32); }
 
-Json bar_schema() { return integer(1, 2147483647); }
+Json bar_schema() { return integer(1, max_i32); }
 
-Json count_schema() { return integer(1, 128); }
+Json count_schema() { return integer(1, window_max_measures); }
 
-Json voice_schema() { return integer(1, 4); }
+Json voice_schema() { return integer(1, max_voices); }
 
-Json key_schema() { return integer(-7, 7); }
+Json op_int_schema(OpFieldKind kind) {
+    const auto [low, high] = op_int_range(kind);
+    return integer(low, high);
+}
 
-Json pitch_schema() { return integer(0, 127); }
+Json key_schema() { return op_int_schema(OpFieldKind::KEY_INT); }
 
-Json tpc_schema() { return integer(-8, 40); }
+Json pitch_schema() { return op_int_schema(OpFieldKind::PITCH_INT); }
 
-Json n1024_schema() { return integer(1, 1024); }
+Json tpc_schema() { return op_int_schema(OpFieldKind::TPC_INT); }
 
-Json n2_1024_schema() { return integer(2, 1024); }
+Json n1024_schema() { return op_int_schema(OpFieldKind::INT_1_1024); }
 
-Json from_op_schema() { return integer(0, 1023); }
+Json n2_1024_schema() { return op_int_schema(OpFieldKind::INT_2_1024); }
+
+Json from_op_schema() { return integer(0, static_cast<int>(batch_max_ops) - 1); }
 
 Json op_item_schema() { return integer(0, 65535); }
 
@@ -182,11 +193,11 @@ Json balance_schema() { return number_range(-1, 1); }
 
 Json dpi_schema() { return integer(36, 1200); }
 
-Json last_page_schema() { return integer(-1, 2147483647); }
+Json last_page_schema() { return integer(-1, max_i32); }
 
-Json limit_schema() { return integer(1, 4096); }
+Json limit_schema() { return integer(1, static_cast<int>(query_max_results)); }
 
-Json cursor_schema() { return integer(0, 4096); }
+Json cursor_schema() { return integer(0, static_cast<int>(query_max_results)); }
 
 Json bitrate_schema() { return integer(0, 512); }
 
@@ -202,18 +213,15 @@ Json n1024_array_schema() { return schema_array(n1024_schema()); }
 
 Json pitch_array_schema() { return schema_array(pitch_schema()); }
 
-Json format_schema() { return choices({"mscz", "mscx", "musicxml", "mxl", "midi", "guitarpro", "mnx"}); }
+Json format_schema() { return enum_choices<engrave::Format>(); }
 
-Json output_format_schema() {
-    return choices({"mscz", "mscx", "musicxml", "mxl", "midi", "pdf", "png", "svg", "wav", "flac", "opus", "mp3", "measure_positions",
-                    "segment_positions"});
-}
+Json output_format_schema() { return enum_choices<detail::ExportFormatWire>(); }
 
-Json scope_schema() { return choices({"overview", "templates", "instruments", "types", "type", "styles", "ops"}); }
+Json scope_schema() { return enum_choices<detail::args_wire::RuntimeScope>(); }
 
-Json mode_schema() { return choices({"elements", "properties", "page_count", "audio_tracks"}); }
+Json mode_schema() { return enum_choices<detail::args_wire::QueryMode>(); }
 
-Json pitch_mode_schema() { return choices({"concert", "written"}); }
+Json pitch_mode_schema() { return enum_choices<detail::args_wire::PitchModeWire>(); }
 
 Json segment_kind_tag_schema() { return choices({"segment"}); }
 
@@ -248,7 +256,7 @@ Json compact_pos_schema() {
 Json segment_addr_schema() {
     static constexpr FieldSpec fields[] = {
         {"kind", segment_kind_tag_schema}, {"measure", eid_schema},   {"staff", bar_schema},
-        {"voice", voice_schema},           {"tick", fraction_schema}, {"segment_kind", document_schema},
+        {"voice", voice_schema},           {"tick", fraction_schema}, {"segment_kind", segment_kind_schema},
     };
     return object_from(fields, {"kind", "measure", "staff", "voice", "tick", "segment_kind"});
 }
@@ -485,7 +493,7 @@ Json ops_schema() {
     item.set("additionalProperties", false);
 
     Json ops = schema_array(Json(loia::move(item)));
-    json_set(ops, "maxItems", 1024);
+    json_set(ops, "maxItems", static_cast<int>(batch_max_ops));
     return ops;
 }
 

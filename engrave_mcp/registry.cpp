@@ -2,11 +2,9 @@
 
 #include <stdexcept>
 
-#include <loia/algo.h>
+#include <loia/array.h>
 
-#include "api_json.h"
 #include "containers.h"
-#include "op_defs.h"
 
 namespace music::api {
 
@@ -69,42 +67,12 @@ Json tools_json() {
     return tools;
 }
 
-void validate_handlers(const HandlerTable &handlers) {
-    for (auto handler : handlers) {
-        if (!handler) throw std::logic_error("unbound tool handler");
-    }
-}
-
 void validate_registry() {
-    auto tools = tools_json();
     if (schemas().size() != specs.size()) throw std::logic_error("tool count mismatch");
     HashSet<loia::String> names;
     for (const auto &tool : schemas().elements()) {
         const auto name = json_string(tool["name"]);
         if (!names.insert(name).second || !find_tool(name)) throw std::logic_error("duplicate or unknown schema definition");
-    }
-    const loia::JsonRef published = definition("score_edit")["inputSchema"]["properties"]["ops"]["items"]["properties"]["op"]["enum"];
-    if (published.size() != operation_names.size() || op_specs().size() != operation_names.size()) {
-        throw std::logic_error("edit operation count mismatch");
-    }
-    for (usize i = 0; i < op_specs().size(); ++i) {
-        if (!published[i].is_string() || published[i].str_or() != op_specs()[i].name) {
-            throw std::logic_error("edit operation wire order mismatch");
-        }
-    }
-    const auto published_elems = published.elements();
-    for (auto name : operation_names) {
-        if (loia::none_of(published_elems.begin(), published_elems.end(),
-                          [&](const Json &entry) { return entry.is_string() && entry.str_or() == name; })) {
-            throw std::logic_error("missing edit operation");
-        }
-    }
-    names.clear();
-    for (usize i = 0; i < specs.size(); ++i) {
-        const auto tool_name = tools[i]["name"].try_str();
-        if (!tool_name || *tool_name != specs[i].name || !names.insert(loia::String(specs[i].name)).second) {
-            throw std::logic_error("tool table mismatch");
-        }
     }
 }
 } // namespace music::api

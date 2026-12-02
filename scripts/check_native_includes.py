@@ -10,9 +10,6 @@ from engrave_mcp_testing.native_includes import audit
 
 ROOT = Path(__file__).resolve().parents[1]
 
-# Standard C/C++ and platform headers. Other dependencies have explicit
-# prefixes below, so an unqualified engine header cannot slip through.
-
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)

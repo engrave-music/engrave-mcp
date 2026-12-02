@@ -396,7 +396,7 @@ LANES = (
         _script(
             "live_queued_cancel",
             "--binary",
-            _binary("engrave-mcp"),
+            _binary("engrave-mcp-test"),
             "--output",
             _path("output", "live_queued_cancel"),
             "--resources",
@@ -404,6 +404,7 @@ LANES = (
             "--soundfont",
             _path("soundfont"),
         ),
+        binaries=("engrave-mcp-test",),
         default=False,
         exclusive=True,
     ),

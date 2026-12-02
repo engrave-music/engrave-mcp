@@ -5,7 +5,7 @@ import sys
 import time
 from pathlib import Path
 
-from engrave_mcp_testing.paths import REPO_ROOT
+from engrave_mcp_testing.paths import REPO_ROOT, load_tools_json
 from engrave_mcp_testing.process_client import Client, export_args
 
 PROTOCOL_VERSION = "2025-11-25"
@@ -16,9 +16,7 @@ CAPABILITIES_KEY = "io.modelcontextprotocol/clientCapabilities"
 CLIENT_INFO_KEY = "io.modelcontextprotocol/clientInfo"
 SERVER_INFO_KEY = "io.modelcontextprotocol/serverInfo"
 # The advertised tool list must match the checked-in schema exactly.
-EXPECTED_TOOLS = [
-    tool["name"] for tool in json.loads((REPO_ROOT / "engrave_mcp/tools.json").read_text(encoding="utf-8"))
-]
+EXPECTED_TOOLS = [tool["name"] for tool in load_tools_json()]
 EXPECTED_RESPONSE_IDS = [None, None, None, None, None, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
 EXPECTED_RESPONSE_COUNT = 15
 TIMEOUT_SECONDS = 45
@@ -224,7 +222,7 @@ def _check_main_responses(failures: list[str], responses: list[dict]) -> list[st
             if not isinstance(tools, list):
                 failures.append("id 3 (tools/list): tools is not an array")
             else:
-                expected_schema = json.loads((REPO_ROOT / "engrave_mcp/tools.json").read_text(encoding="utf-8"))
+                expected_schema = load_tools_json()
                 _check(
                     failures,
                     tools == expected_schema,

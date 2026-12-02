@@ -7,9 +7,9 @@ import json
 
 from jsonschema import Draft202012Validator
 
-from engrave_mcp_testing.paths import REPO_ROOT
+from engrave_mcp_testing.paths import load_tools_by_name
 
-TOOLS = {x["name"]: x for x in json.loads((REPO_ROOT / "engrave_mcp/tools.json").read_text(encoding="utf-8"))}
+TOOLS = load_tools_by_name()
 INPUTS = {name: Draft202012Validator(tool["inputSchema"]) for name, tool in TOOLS.items()}
 
 

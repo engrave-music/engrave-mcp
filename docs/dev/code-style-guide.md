@@ -34,7 +34,7 @@ Always use `struct`, do not use `class` for custom types. This avoids `public:` 
 
 - **Separate data from behavior**: Keep data as plain `struct` definitions with free functions or focused systems rather than monolithic stateful OOP hierarchies.
 - **Owned value semantics**: Value types own their data. Do not add copy-on-write wrappers, reference-counted buffers, or `std::shared_ptr` ownership graphs where single ownership (`loia::Box<T>`) or flat storage works. Avoid copies on hot paths by passing views (`loia::StrView`, `loia::Span`) or references.
-- **Data-oriented layout, relocatability, and typed pools**: Prefer homogeneous contiguous typed pools (`loia::Vec<T>`, `loia::SmallVec<T, N>`, or `muse::SlabPool` when pointer stability is required) referenced by compact integer indices, spans, or tagged handles — over both pointer-chasing node graphs and heterogeneous polymorphic arrays (`std::vector<std::variant<...>>` or `std::vector<dyn::Box<...>>`). Plain Rule-of-Zero aggregates automatically propagate `loia::TriviallyRelocatable<T>` from their fields; custom non-self-referential owning types can opt in safely via `using trivially_relocatable_self = MyType;` or specializing `loia::IsTriviallyRelocatable<MyType>`.
+- **Data-oriented layout, relocatability, and typed pools**: Prefer homogeneous contiguous typed pools (`loia::Vec<T>`, `loia::SmallVec<T, N>`, or `muse::SlabPool` when pointer stability is required) referenced by compact integer indices, spans, or tagged handles — over both pointer-chasing node graphs and heterogeneous polymorphic arrays (`loia::Vec<std::variant<...>>` or `loia::Vec<dyn::Box<...>>`). Plain Rule-of-Zero aggregates automatically propagate `loia::TriviallyRelocatable<T>` from their fields; custom non-self-referential owning types can opt in safely via `using trivially_relocatable_self = MyType;` or specializing `loia::IsTriviallyRelocatable<MyType>`.
 
 ## Polymorphism and Callables
 
@@ -42,7 +42,7 @@ Never introduce `virtual` functions, abstract base classes, or vtable hierarchie
 
 - **Typed pools + handles (default for domain entities)**: When the type set is small and known and objects live in collections, store each concrete type in its own pool and reference heterogeneous sequences via compact handles rather than storing type-erased objects.
 - **Behavioral polymorphism via `dyn`**: Use `dyn::Box<Trait>` or `dyn::SmallBox<Trait, N>` from `<dyn/dyn.h>` only for open behavioral seams where the trait contract is stable and adding new implementations should keep consumers decoupled (such as `AudioEncoder` codecs or a move-once waiter like `OutputWaiter`). Do not store owning `dyn::Box` objects in heterogeneous data arrays, and isolate `<dyn/dyn.h>` to seam headers rather than pulling it into ubiquitous core headers.
-- **Closed sum types via `std::variant`**: Use `std::variant` only for genuine sum-type payloads where the set of alternatives is small and closed and callers mainly add new operations (such as wire DTOs, command/AST nodes, or small cold metadata unions). Avoid `std::vector<std::variant<...>>` for hot-path or large domain stores, and avoid pulling wide variants into widely included headers because every consumer inherits all alternative definitions.
+- **Closed sum types via `std::variant`**: Use `std::variant` only for genuine sum-type payloads where the set of alternatives is small and closed and callers mainly add new operations (such as wire DTOs, command/AST nodes, or small cold metadata unions). Avoid `loia::Vec<std::variant<...>>` for hot-path or large domain stores, and avoid pulling wide variants into widely included headers because every consumer inherits all alternative definitions.
 - **Single-signature callables**:
   - **Non-storing inline callbacks**: When a callback does not cross a compilation boundary and is not stored, prefer a template parameter (`template <class Fn>`).
   - **Non-owning synchronous callbacks**: Use non-null `music::FnRef<Sig>` (`"types.h"` in the host) or `muse::FnRef<Sig>` (`"global/fn.h"` in the engine) for required callbacks, and 16-byte niche-optimized `loia::Optional<FnRef<Sig>>` for optional callbacks — trivially copyable views with zero heap allocation and no `<dyn/dyn.h>` include.
@@ -51,7 +51,7 @@ Never introduce `virtual` functions, abstract base classes, or vtable hierarchie
 ## Containers and JSON
 
 - **No node-based associative containers**: Do not use `std::map`, `std::unordered_map`, `std::set`, `std::unordered_set`, `std::multimap`, or `std::multiset`. Use the thin internal vocabulary headers instead of including third-party container headers directly:
-  - `music::HashMap`, `music::HashSet`, `music::SegmentedHashMap`, `music::SegmentedHashSet`, and `music::Hash` (`"containers.h"` in the host) and `muse::HashMap`, `muse::HashSet`, `muse::SegmentedHashMap`, `muse::SegmentedHashSet`, and `muse::Hash` (`"global/hashmap.h"` in the engine, backed by `ankerl::unordered_dense`) for lookup-only data (`loia::String` and `std::string` keys support transparent `loia::StrView` lookup; use `Segmented*` when references or pointers must survive insertion).
+  - `music::HashMap`, `music::HashSet`, `music::SegmentedHashMap`, `music::SegmentedHashSet`, and `music::Hash` (`"containers.h"` in the host) and `muse::HashMap`, `muse::HashSet`, `muse::SegmentedHashMap`, `muse::SegmentedHashSet`, and `muse::Hash` (`"global/hashmap.h"` in the engine, backed by `ankerl::unordered_dense`) for lookup-only data (`loia::String` keys support transparent `loia::StrView` lookup; engine maps also support `std::string` keys; use `Segmented*` when references or pointers must survive insertion).
   - `muse::BTreeMap`, `muse::BTreeSet`, `muse::BTreeMultiMap`, `muse::BTreeMultiSet` (`"global/btree.h"` in `vendor/engrave`, backed by `gtl::btree_*`) for large or dynamically mutated ordered containers (`BTreeMap` provides aliasing-safe `insert_or_assign`).
   - `muse::FlatMap` (`"global/flatmap.h"`, backed uniformly by `loia::Vec`) and `muse::FlatSet` (`"global/flatset.h"`, backed by `amc::FlatSet`) for small or monotonically built ordered data in `vendor/engrave`.
   - `muse::SlabPool` (`"global/slab_pool.h"` in `vendor/engrave`, backed by `loia::Vec<loia::Box<Chunk>>`) for pointer-stable homogeneous typed pools indexed by compact `uint32_t` slots with re-entrant `detach`/`finish_destroy` teardown and ASan slot poisoning.
@@ -67,15 +67,16 @@ Use `#pragma once` (never `#ifndef` include guards). Group includes in the follo
 #include "host_api.h"
 
 // 2. Standard library headers
-#include <algorithm>
 #include <random>
-#include <string_view>
-#include <vector>
+#include <variant>
 
 // 3. Third-party headers (including <engrave/...> in host code)
+#include <dyn/dyn.h>
 #include <engrave/engrave.h>
 #include <engrave/fs.h>
-#include <dyn/dyn.h>
+#include <loia/algo.h>
+#include <loia/str_view.h>
+#include <loia/vec.h>
 
 // 4. Project headers
 #include "containers.h"
@@ -87,7 +88,7 @@ Host code in `engrave_mcp/` must include only public engine headers under `<engr
 ## Unused Values, Assertions, and Error Handling
 
 - **Unused values**: Mark intentionally unused parameters/variables with `[[maybe_unused]]`. Discard `[[nodiscard]]` return values explicitly with `loia::ignore = expr;` (or `std::ignore = expr;` when `<tuple>` is already included), never `(void)` casts.
-- **Assertions and panic**: Use `<cassert>` `assert(...)` for internal preconditions checked in debug builds, `std::unreachable()` for impossible branches, and small local `check(condition, message)` / `panic(message)` helpers for invariants that must stay checked in release builds.
+- **Assertions and panic**: Use `<cassert>` `assert(...)` for internal preconditions checked in debug builds, `loia::unreachable()` (`<loia/utility.h>`) for impossible branches, and small local `check(condition, message)` / `panic(message)` helpers for invariants that must stay checked in release builds.
 - **Error handling**: Distinguish the 3 kinds of failures by asking who can act on the failure:
   - **Expected failures** (invalid arguments, malformed score/JSON input, unknown IDs, resource limits): the immediate caller acts on it — return `loia::Expected` (`Result<T>`), never throw.
   - **Rare failures** (unexpected OS/protocol failures or internal store limits whose only sensible handler is a distant recovery boundary): throw a runtime exception.

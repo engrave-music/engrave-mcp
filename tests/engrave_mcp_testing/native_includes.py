@@ -11,6 +11,32 @@ DIRECTIVE = re.compile(r"^\s*#\s*include\b(.*)$")
 LITERAL = re.compile(r'^\s*([<"])([^">]+)([">])')
 
 
+# STL headers banned in host code in favor of @loia, @unordered_dense, and <engrave/fs.h>.
+FORBIDDEN_STL_HEADERS = frozenset(
+    {
+        "chrono",
+        "condition_variable",
+        "expected",
+        "filesystem",
+        "format",
+        "functional",
+        "iostream",
+        "map",
+        "mutex",
+        "optional",
+        "set",
+        "sstream",
+        "string_view",
+        "thread",
+        "unordered_map",
+        "unordered_set",
+        "vector",
+    }
+)
+
+# Minimal per-file allowlist for genuine STL boundary bridges (relative POSIX path under native root).
+ALLOWED_FILE_SYSTEM_HEADERS: dict[str, frozenset[str]] = {}
+
 SYSTEM_HEADERS = frozenset(
     [
         "algorithm",
@@ -26,7 +52,6 @@ SYSTEM_HEADERS = frozenset(
         "cfenv",
         "cfloat",
         "charconv",
-        "chrono",
         "cinttypes",
         "ciso646",
         "climits",
@@ -36,7 +61,6 @@ SYSTEM_HEADERS = frozenset(
         "compare",
         "complex",
         "concepts",
-        "condition_variable",
         "coroutine",
         "csetjmp",
         "csignal",
@@ -54,19 +78,14 @@ SYSTEM_HEADERS = frozenset(
         "deque",
         "exception",
         "execution",
-        "expected",
-        "filesystem",
-        "format",
         "forward_list",
         "fstream",
-        "functional",
         "future",
         "generator",
         "initializer_list",
         "iomanip",
         "ios",
         "iosfwd",
-        "iostream",
         "istream",
         "iterator",
         "latch",
@@ -76,11 +95,9 @@ SYSTEM_HEADERS = frozenset(
         "mdspan",
         "memory",
         "memory_resource",
-        "mutex",
         "new",
         "numbers",
         "numeric",
-        "optional",
         "ostream",
         "print",
         "queue",
@@ -94,7 +111,6 @@ SYSTEM_HEADERS = frozenset(
         "source_location",
         "span",
         "spanstream",
-        "sstream",
         "stack",
         "stacktrace",
         "stdexcept",
@@ -102,11 +118,9 @@ SYSTEM_HEADERS = frozenset(
         "stop_token",
         "streambuf",
         "string",
-        "string_view",
         "strstream",
         "syncstream",
         "system_error",
-        "thread",
         "tuple",
         "typeindex",
         "typeinfo",
@@ -114,7 +128,6 @@ SYSTEM_HEADERS = frozenset(
         "utility",
         "valarray",
         "variant",
-        "vector",
         "version",
         "Windows.h",
         "windows.h",
@@ -131,6 +144,8 @@ SYSTEM_HEADERS = frozenset(
         "sddl.h",
     ]
 )
+
+assert SYSTEM_HEADERS.isdisjoint(FORBIDDEN_STL_HEADERS)
 
 
 def audit(native: Path, public: Path) -> list[str]:
@@ -150,7 +165,10 @@ def audit(native: Path, public: Path) -> list[str]:
         ".ixx",
         ".cppm",
     }
+    native_root = native.resolve()
     for source in sorted(p for p in native.rglob("*") if p.suffix in extensions):
+        rel_path = source.resolve().relative_to(native_root).as_posix()
+        file_allowed = ALLOWED_FILE_SYSTEM_HEADERS.get(rel_path, frozenset())
         for number, line in enumerate(source.read_text(encoding="utf-8").splitlines(), 1):
             directive = DIRECTIVE.match(line)
             if not directive:
@@ -174,10 +192,11 @@ def audit(native: Path, public: Path) -> list[str]:
                 allowed = candidate.is_relative_to(public.resolve()) and candidate.is_file()
             elif safe and delimiter == '"':
                 candidate = (native / name).resolve()
-                allowed = candidate.is_relative_to(native.resolve()) and candidate.is_file()
+                allowed = candidate.is_relative_to(native_root) and candidate.is_file()
             elif safe:
                 allowed = (
-                    name in SYSTEM_HEADERS
+                    (name in SYSTEM_HEADERS and name not in FORBIDDEN_STL_HEADERS)
+                    or name in file_allowed
                     or name == "asio.hpp"
                     or name.startswith("asio/")
                     or name.startswith("loia/")

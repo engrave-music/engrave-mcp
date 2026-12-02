@@ -10,12 +10,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
-#include <limits>
 #include <memory>
 #include <stdexcept>
-#include <string>
 #include <variant>
 
 #include <ankerl/unordered_dense.h>
-#include <gtl/btree.hpp>
 #include <loia/loia.h>

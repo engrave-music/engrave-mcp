@@ -16,9 +16,6 @@
 #include <loia/vec.h>
 
 #ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
 #include <windows.h>
 #include <aclapi.h>
 #include <engrave/fs_win32.h>
@@ -137,12 +134,22 @@ loia::String current_executable_path() {
 #endif
 }
 
-loia::String create_private_directory(loia::StrView parent) {
+loia::String unique_child_name(loia::StrView parent, loia::StrView prefix) {
     std::random_device random;
+    static constexpr char hex[] = "0123456789abcdef";
+    loia::String name(prefix);
+    for (int word = 0; word < 4; ++word) {
+        const auto bits = static_cast<u32>(random());
+        for (int digit = 0; digit < 8; ++digit) name.push_back(hex[(bits >> (digit * 4)) & 15]);
+    }
+    return engrave::fs::join(parent, name);
+}
+
+loia::String create_private_directory(loia::StrView parent) {
 #ifdef _WIN32
     PrivateDirectorySecurity security;
-    for (int i = 0; i != 16; ++i) {
-        auto path = engrave::fs::join(parent, loia::format(".engrave-stage-{}-{}", random(), random()));
+    for (int i = 0; i != unique_name_attempts; ++i) {
+        auto path = unique_child_name(parent, ".engrave-stage-");
         auto wpath = engrave::fs::to_native_wide(path);
         if (!wpath) throw std::system_error(wpath.error().code, wpath.error().message.c_str());
         if (CreateDirectoryW(wpath->c_str(), &security.attributes)) return path;
@@ -151,10 +158,10 @@ loia::String create_private_directory(loia::StrView parent) {
         throw std::system_error(static_cast<int>(error), std::system_category(), "Cannot create staging directory");
     }
 #else
-    for (int i = 0; i != 16; ++i) {
-        auto path = engrave::fs::join(parent, loia::format(".engrave-stage-{}-{}", random(), random()));
-        // Create at the final mode atomically; a create-then-chmod window would
-        // let another local process enter the staging directory.
+    for (int i = 0; i != unique_name_attempts; ++i) {
+        auto path = unique_child_name(parent, ".engrave-stage-");
+        // mkdir(0700) never grants group or other access, even under a permissive
+        // umask; chmod only restores owner bits that a restrictive umask removed.
         if (::mkdir(path.c_str(), 0700) == 0) {
             if (::chmod(path.c_str(), 0700) != 0) {
                 const auto error = errno;
@@ -365,10 +372,9 @@ void publish_output(loia::StrView staged, loia::StrView destination, loia::Optio
         }
         auto parent = loia::String(engrave::fs::parent_path(destination));
         if (parent.empty()) parent = ".";
-        std::random_device random;
         bool created = false;
-        for (int attempt = 0; attempt != 16 && !created; ++attempt) {
-            const auto probe = to_wide_or_throw(engrave::fs::join(parent, loia::format(".engrave-acl-{}-{}", random(), random())));
+        for (int attempt = 0; attempt != unique_name_attempts && !created; ++attempt) {
+            const auto probe = to_wide_or_throw(unique_child_name(parent, ".engrave-acl-"));
             Handle handle(CreateFileW(probe.c_str(), READ_CONTROL | DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
                                       CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr));
             if (handle.value == INVALID_HANDLE_VALUE) {

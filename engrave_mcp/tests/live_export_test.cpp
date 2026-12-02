@@ -88,7 +88,9 @@ int main(int argc, char **argv) {
                 denied_request.destination.path = engrave::fs::join(out, svg ? "cancel-dir" : "cancel-file");
                 if (svg) value_fs(engrave::fs::create_directories(denied_request.destination.path));
                 auto cancelled = live_export(*doc, denied_request, ExportLimits{}, [] { return true; }, ExportTiming::Clock::now(), timing);
-                if (cancelled || cancelled.error().code != "Cancelled") throw std::runtime_error("cancellation failed");
+                if (cancelled || cancelled.error().code != music::api::HostErrorCode::CANCELLED) {
+                    throw std::runtime_error("cancellation failed");
+                }
                 if (svg ? !value_fs(engrave::fs::is_empty_directory(denied_request.destination.path)) :
                           engrave::fs::exists(denied_request.destination.path)) {
                     throw std::runtime_error("cancel published an artifact");
@@ -96,7 +98,9 @@ int main(int argc, char **argv) {
                 ExportLimits tiny;
                 tiny.output_bytes = 1;
                 auto limited = live_export(*doc, denied_request, tiny, [] { return false; }, ExportTiming::Clock::now(), timing);
-                if (limited || limited.error().code != "ResourceLimit") throw std::runtime_error("output limit failed");
+                if (limited || limited.error().code != music::api::HostErrorCode::RESOURCE_LIMIT) {
+                    throw std::runtime_error("output limit failed");
+                }
                 const auto path = music::json_string((*actual)["artifacts"][0]["path"]);
                 if (fmt_sv == "mscz" || pdf) {
                     // PDF has volatile Cairo metadata, including compressed streams.

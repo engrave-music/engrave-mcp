@@ -15,6 +15,12 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+
+from _bazel_common import find_bazel as _find_bazel  # noqa: E402
+
 PROFILES = ("release", "dist", "debug", "releasedbg", "asan", "tsan")
 MIB = 1024 * 1024
 
@@ -63,22 +69,10 @@ def engine_git_revision(engine_dir: Path) -> str:
 
 
 def find_bazel(pixi_prefix: Path) -> str:
-    found_bazel = shutil.which("bazel")
-    if found_bazel:
-        return found_bazel
-    candidates = [
-        pixi_prefix / "Library/bin/bazelisk.exe",
-        pixi_prefix / "bin/bazelisk",
-        pixi_prefix / "Library/bin/bazel.exe",
-        pixi_prefix / "bin/bazel",
-    ]
-    for cand in candidates:
-        if cand.is_file():
-            return str(cand)
-    found_bazelisk = shutil.which("bazelisk")
-    if found_bazelisk:
-        return found_bazelisk
-    raise SystemExit("bazelisk/bazel not found; run `pixi install`")
+    try:
+        return _find_bazel(pixi_prefix)
+    except FileNotFoundError as exc:
+        raise SystemExit(str(exc)) from exc
 
 
 def _uri_to_path(uri: str) -> Path | None:

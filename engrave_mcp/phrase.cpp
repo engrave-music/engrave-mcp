@@ -1,10 +1,6 @@
 #include "phrase.h"
 
-#include <cstdint>
-#include <initializer_list>
-
 #include <loia/algo.h>
-#include <loia/charconv.h>
 #include <loia/fmt.h>
 #include <loia/optional.h>
 #include <loia/span.h>
@@ -14,6 +10,7 @@
 #include <loia/vec.h>
 
 #include "api_json_internal.h"
+#include "arguments.h"
 #include "types.h"
 #include "utf8_text.h"
 
@@ -22,63 +19,19 @@ namespace {
 using namespace engrave;
 using loia::StrView;
 
-loia::Unexpected<HostError> reject(const loia::String &path, StrView expected) {
-    auto message = loia::format("{}: invalid phrase input; expected {}", path, expected);
-    // Unknown field names may contain NUL. Preserve the original diagnostic prefix.
-    if (const auto nul = message.find('\0')) message.resize(*nul);
-    return loia::Unexpected(detail::invalid_error(loia::move(message)));
+loia::Unexpected<HostError> reject(StrView path, StrView expected) {
+    return loia::Unexpected(detail::field_error(path, "invalid phrase input", expected));
 }
 
-loia::String indexed(const loia::String &path, usize i) { return loia::format("{}[{}]", path, i); }
+loia::Optional<int> decimal(StrView token) { return detail::canonical_decimal<int>(token); }
 
-Result<void> fields(const Json &j, const loia::String &path, std::initializer_list<StrView> keys) {
-    const auto *obj = j.try_object();
-    if (!obj) return reject(path, "an object");
-    for (const auto &[key, value] : *obj) {
-        loia::ignore = value;
-        if (loia::find(keys.begin(), keys.end(), key.view()) == keys.end()) return reject(path + "." + key.view(), "a supported field");
-    }
-    return {};
-}
-
-Result<const Json *> required(const Json &j, const char *key, const loia::String &path) {
-    if (const Json *found = j.find(key)) return found;
-    return reject(path + "." + key, "a required field");
-}
-
-Result<loia::Span<const Json>> items(const Json &j, const loia::String &path) {
-    const auto *arr = j.try_array();
-    if (!arr) return reject(path, "an array");
-    return loia::Span<const Json>{arr->data(), arr->size()};
-}
-
-Result<StrView> string(const Json &j, const loia::String &path, usize limit = 4096) {
-    const auto value = j.try_str();
-    if (!value) return reject(path, "a string");
-    if (utf8_exceeds_length(*value, limit)) return reject(path, loia::format("at most {} Unicode characters", limit));
-    return *value;
-}
-
-Result<int> number(const Json &j, const loia::String &path, int low, int high) {
-    const auto value = j.try_int<int>();
-    if (!value || *value < low || *value > high) return reject(path, "an integer in range");
-    return *value;
-}
-
-loia::Optional<int> decimal(StrView token) {
-    if (token.empty() || (token.starts_with('0') && token.size() > 1) || token.starts_with("-0")) return loia::nullopt;
-    const auto value = loia::from_chars<int>(token);
-    if (!value) return loia::nullopt;
-    return *value;
-}
+// Phrase positions and durations are nonnegative and keep both terms within the engine's i32 tick arithmetic.
+bool phrase_terms(Fraction f) noexcept { return f.num >= 0 && f.num <= max_i32 && f.den <= max_i32; }
 
 loia::Optional<Fraction> fraction(StrView token) {
-    const auto slash = token.find('/');
-    if (!slash) return loia::nullopt;
-    const auto numerator = decimal(token.substr(0, *slash));
-    const auto denominator = decimal(token.substr(*slash + 1));
-    if (!numerator || !denominator || *numerator < 0 || *denominator <= 0) return loia::nullopt;
-    return Fraction{*numerator, *denominator};
+    const auto value = detail::parse_fraction(token);
+    if (!value || !phrase_terms(*value)) return loia::nullopt;
+    return value;
 }
 
 int grace_denominator(GraceKind kind) {
@@ -221,7 +174,7 @@ private:
         const auto numerator = value->num * ((2 << dots) - 1);
         const auto denominator = value->den * (1 << dots);
         const auto divisor = loia::gcd(numerator, denominator);
-        if (numerator / divisor > INT32_MAX || denominator / divisor > INT32_MAX) {
+        if (numerator / divisor > max_i32 || denominator / divisor > max_i32) {
             return fail(token, "invalid duration", "a duration representable in engine ticks");
         }
         return Fraction{numerator / divisor, denominator / divisor};
@@ -268,7 +221,7 @@ private:
         loia::Vec<PhraseGrace> result;
         for (;;) {
             const auto token = peek();
-            const auto kind = detail::grace_kind(token);
+            const auto kind = json_enum_find<GraceKind>(token);
             if (!kind || after != token.starts_with("after")) return result;
             next();
             if (auto open = expect('('); !open) return loia::Unexpected(loia::move(open.error()));
@@ -319,74 +272,36 @@ private:
 };
 
 Result<PhraseLane> lane(const Json &j, const loia::String &path, const Outline &outline) {
-    if (auto checked = fields(j, path, {"measure", "offset", "staff", "voice", "pitch_mode", "content"}); !checked) {
-        return loia::Unexpected(loia::move(checked.error()));
-    }
-    auto measure_field = required(j, "measure", path);
-    if (!measure_field) return loia::Unexpected(loia::move(measure_field.error()));
-    auto measure = number(**measure_field, path + ".measure", 1, outline.measure_count);
-    if (!measure) return loia::Unexpected(loia::move(measure.error()));
+    auto wire = detail::decode_phrase_lane(j, path);
+    if (!wire) return loia::Unexpected(loia::move(wire.error()));
+    if (wire->measure > outline.measure_count) return reject(path + ".measure", "an integer in range");
     PhraseLane result;
-    result.start.measure = outline.measures[static_cast<usize>(*measure - 1)].id;
-    if (j.contains("offset")) {
-        const auto at = path + ".offset";
-        auto token = string(json_at(j, "offset"), at);
-        if (!token) return loia::Unexpected(loia::move(token.error()));
-        if (*token != "0") {
-            const auto value = fraction(*token);
-            if (!value) return reject(at, "a nonnegative fraction such as 3/8 with canonical decimal terms");
-            result.start.offset = *value;
+    result.start.measure = outline.measures[static_cast<usize>(wire->measure - 1)].id;
+    if (wire->offset) {
+        if (!phrase_terms(*wire->offset)) {
+            return reject(path + ".offset", "a nonnegative fraction such as 3/8 with canonical decimal terms");
         }
+        result.start.offset = *wire->offset;
     }
-    if (j.contains("staff")) {
-        auto staff = number(json_at(j, "staff"), path + ".staff", 1, INT32_MAX);
-        if (!staff) return loia::Unexpected(loia::move(staff.error()));
-        result.start.staff = *staff - 1;
-    }
-    if (j.contains("voice")) {
-        auto voice = number(json_at(j, "voice"), path + ".voice", 1, 4);
-        if (!voice) return loia::Unexpected(loia::move(voice.error()));
-        result.start.voice = *voice - 1;
-    }
-    if (j.contains("pitch_mode")) {
-        auto mode = string(json_at(j, "pitch_mode"), path + ".pitch_mode");
-        if (!mode) return loia::Unexpected(loia::move(mode.error()));
-        if (*mode == "written") {
-            result.domain = PitchDomain::Written;
-        } else if (*mode != "concert") {
-            return reject(path + ".pitch_mode", "concert or written");
-        }
-    }
-    auto content_field = required(j, "content", path);
-    if (!content_field) return loia::Unexpected(loia::move(content_field.error()));
-    auto content_path = path + ".content";
-    auto content = string(**content_field, content_path, 65536);
-    if (!content) return loia::Unexpected(loia::move(content.error()));
-    auto parsed = Dsl(*content, loia::move(content_path)).parse();
+    if (wire->staff) result.start.staff = *wire->staff - 1;
+    if (wire->voice) result.start.voice = *wire->voice - 1;
+    if (wire->pitch_mode == detail::args_wire::PitchModeWire::WRITTEN) result.domain = PitchDomain::Written;
+    auto parsed = Dsl(wire->content, path + ".content").parse();
     if (!parsed) return loia::Unexpected(loia::move(parsed.error()));
     result.items = loia::move(*parsed);
     return result;
 }
 } // namespace
 
-namespace detail {
-
 Result<engrave::Phrase> decode_phrase(loia::Span<const Json> lanes, const engrave::Outline &outline, engrave::ScoreSel score) {
     engrave::Phrase phrase{score, {}};
     if (lanes.empty()) return reject("lanes", "at least one lane");
     for (usize i = 0; i < lanes.size(); ++i) {
-        auto parsed = lane(lanes[i], indexed("lanes", i), outline);
+        auto parsed = lane(lanes[i], loia::format("lanes[{}]", i), outline);
         if (!parsed) return loia::Unexpected(loia::move(parsed.error()));
         phrase.lanes.push_back(loia::move(*parsed));
     }
     return phrase;
 }
 
-} // namespace detail
-
-Result<engrave::Phrase> decode_phrase(const Json &lanes, const engrave::Outline &outline, engrave::ScoreSel score) {
-    auto array = items(lanes, "lanes");
-    if (!array) return loia::Unexpected(loia::move(array.error()));
-    return detail::decode_phrase(*array, outline, score);
-}
 } // namespace music::api

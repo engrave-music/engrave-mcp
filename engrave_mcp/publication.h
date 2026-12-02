@@ -50,4 +50,10 @@ void publish_output(loia::StrView staged, loia::StrView destination, loia::Optio
 // owner-only permissions on POSIX).
 loia::String create_private_directory(loia::StrView parent);
 
+// parent joined with prefix and 32 random hex digits. Callers create the path
+// exclusively and retry on a name collision.
+loia::String unique_child_name(loia::StrView parent, loia::StrView prefix);
+
+inline constexpr int unique_name_attempts = 16;
+
 } // namespace music

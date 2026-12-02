@@ -19,9 +19,9 @@ class IncludeBoundaryTest(unittest.TestCase):
             (native / "local.h").touch()
             source = native / "test.cpp"
             source.write_text(
-                '#include "local.h"\n#include <engrave/engine.h>\n#include <vector>\n'
-                "#include <asio/awaitable.hpp>\n#include <loia/fn.h>\n#include <dyn/dyn.h>\n"
-                "#include <gtl/btree.hpp>\n#include <ankerl/unordered_dense.h>\n"
+                '#include "local.h"\n#include <engrave/engine.h>\n#include <variant>\n'
+                "#include <asio/awaitable.hpp>\n#include <loia/fn.h>\n#include <loia/vec.h>\n"
+                "#include <dyn/dyn.h>\n#include <gtl/btree.hpp>\n#include <ankerl/unordered_dense.h>\n"
             )
             self.assertEqual(audit(native, public), [])
             for include in (
@@ -31,12 +31,50 @@ class IncludeBoundaryTest(unittest.TestCase):
                 '"../internal.h"',
                 "<engrave/../internal.h>",
                 "<global/types.h>",
-                "<unordered_map>",
+                "<map>",
                 "<set>",
+                "<unordered_map>",
+                "<unordered_set>",
+                "<functional>",
+                "<filesystem>",
+                "<vector>",
+                "<string_view>",
+                "<optional>",
+                "<expected>",
+                "<format>",
+                "<thread>",
+                "<mutex>",
+                "<condition_variable>",
+                "<chrono>",
+                "<sstream>",
+                "<iostream>",
                 "HEADER_MACRO",
             ):
                 source.write_text(f"#include {include}\n")
                 self.assertEqual(len(audit(native, public)), 1, include)
+
+    def test_boundary_allowlist_is_scoped_to_named_file(self):
+        from unittest import mock
+
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            mock.patch.dict(
+                "engrave_mcp_testing.native_includes.ALLOWED_FILE_SYSTEM_HEADERS",
+                {"bridge.h": frozenset({"string_view"})},
+                clear=True,
+            ),
+        ):
+            root = Path(directory)
+            native = root / "native"
+            public = root / "public"
+            native.mkdir()
+            public.mkdir()
+            bridge_h = native / "bridge.h"
+            bridge_h.write_text("#include <string_view>\n", encoding="utf-8")
+            self.assertEqual(audit(native, public), [])
+
+            bridge_h.write_text("#include <vector>\n", encoding="utf-8")
+            self.assertEqual(len(audit(native, public)), 1)
 
 
 if __name__ == "__main__":

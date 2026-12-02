@@ -8,7 +8,7 @@ import subprocess
 from collections import Counter
 from pathlib import Path
 
-from engrave_mcp_testing.paths import REPO_ROOT
+from engrave_mcp_testing.paths import REPO_ROOT, load_tools_by_name
 from jsonschema import Draft202012Validator
 
 
@@ -46,7 +46,7 @@ def main() -> int:
         print(result.stderr[-10000:])
         print(f"host_api_test exited {result.returncode}")
         return 1
-    tools = {t["name"]: t for t in json.loads((root / "engrave_mcp/tools.json").read_text(encoding="utf-8"))}
+    tools = load_tools_by_name(root)
     inputs = {name: Draft202012Validator(t["inputSchema"]) for name, t in tools.items()}
 
     counts: Counter[str] = Counter()

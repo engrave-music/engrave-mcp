@@ -235,62 +235,102 @@ async def scenarios(args, out):
     return evidence
 
 
-def write_failure(args, out):
-    """7b. A failed stdout write (exit 74) cancels the held render within the 500 ms cleanup window."""
-    out.mkdir(parents=True, exist_ok=True)
-    command = [str(args.binary.resolve()), "--resources", str(args.resources.resolve())]
-    command += ["--soundfont", str(args.soundfont.resolve())]
-    # terminal_diagnostic writes only to a pipe.
-    proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
-    log = bytearray()
+class _RawPipeSession:
+    """Raw pipe stdio session for tests that close stdout to trigger exit 74."""
 
-    def drain():
-        while data := proc.stderr.readline():
-            log.extend(data)
+    def __init__(self, args, out: Path):
+        self.args = args
+        self.out = out
+        self.log = bytearray()
+        self.proc: subprocess.Popen[bytes] | None = None
+        self._reader: threading.Thread | None = None
 
-    reader = threading.Thread(target=drain, daemon=True)
-    reader.start()
+    def __enter__(self) -> _RawPipeSession:
+        self.out.mkdir(parents=True, exist_ok=True)
+        command = [
+            str(self.args.binary.resolve()),
+            "--resources",
+            str(self.args.resources.resolve()),
+            "--soundfont",
+            str(self.args.soundfont.resolve()),
+        ]
+        # terminal_diagnostic writes only to a pipe.
+        self.proc = subprocess.Popen(
+            command,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            bufsize=0,
+        )
 
-    def send(method, params, identity=None):
-        message = {"jsonrpc": "2.0", "method": method, "params": params}
+        def drain() -> None:
+            assert self.proc is not None and self.proc.stderr is not None
+            while data := self.proc.stderr.readline():
+                self.log.extend(data)
+
+        self._reader = threading.Thread(target=drain, daemon=True)
+        self._reader.start()
+        return self
+
+    def send(self, method: str, params: dict, identity: int | None = None) -> None:
+        assert self.proc is not None and self.proc.stdin is not None
+        message: dict = {"jsonrpc": "2.0", "method": method, "params": params}
         if identity is not None:
             message["id"] = identity
-        proc.stdin.write((json.dumps(message) + "\n").encode())
-        proc.stdin.flush()
+        self.proc.stdin.write((json.dumps(message) + "\n").encode())
+        self.proc.stdin.flush()
 
-    def read():
-        lines = queue.Queue()
-        threading.Thread(target=lambda: lines.put(proc.stdout.readline()), daemon=True).start()
+    def read(self) -> dict:
+        assert self.proc is not None and self.proc.stdout is not None
+        lines: queue.Queue[bytes] = queue.Queue()
+        threading.Thread(target=lambda: lines.put(self.proc.stdout.readline()), daemon=True).start()
         return json.loads(lines.get(timeout=30))
 
-    path = out / "exit74.test-audio-hold.wav"
-    path.unlink(missing_ok=True)
-    Path(str(path) + ".release").unlink(missing_ok=True)
-    try:
-        send(
+    def wait_marker(self, marker: str, timeout: float = 30.0) -> None:
+        assert self.proc is not None
+        needle = marker.encode()
+        deadline = time.monotonic() + timeout
+        while needle not in self.log:
+            assert self.proc.poll() is None and time.monotonic() < deadline, bytes(self.log)
+            time.sleep(0.005)
+
+    def init_and_open(self) -> str:
+        self.send(
             "initialize",
             {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "lane", "version": "1"}},
             1,
         )
-        assert read()["id"] == 1
-        send("notifications/initialized", {})
-        send("tools/call", {"name": "score_open", "arguments": {"path": str(SOURCE)}}, 2)
-        doc = read()["result"]["structuredContent"]["document"]
-        send("tools/call", {"name": "score_export", "arguments": wav(doc, path)}, 3)
-        deadline = time.monotonic() + 30
-        while f"AUDIO_LANE_HOLD {path.name}".encode() not in log:
-            assert proc.poll() is None and time.monotonic() < deadline, bytes(log)
-            time.sleep(0.005)
-        proc.stdout.close()
-        send("tools/list", {}, 4)
-        assert proc.wait(timeout=10) == 74
-        reader.join(timeout=5)
-    finally:
-        if proc.poll() is None:
-            proc.kill()
-            proc.wait()
-        (out / "stderr.log").write_bytes(log)
-    assert b"exit 74" in log and b"owners cleaned" in log, bytes(log)
+        assert self.read()["id"] == 1
+        self.send("notifications/initialized", {})
+        self.send("tools/call", {"name": "score_open", "arguments": {"path": str(SOURCE)}}, 2)
+        return self.read()["result"]["structuredContent"]["document"]
+
+    def finish_reader(self, timeout: float = 5.0) -> None:
+        if self._reader is not None:
+            self._reader.join(timeout=timeout)
+
+    def __exit__(self, *_exc) -> None:
+        if self.proc is not None and self.proc.poll() is None:
+            self.proc.kill()
+            self.proc.wait()
+        (self.out / "stderr.log").write_bytes(self.log)
+
+
+def write_failure(args, out):
+    """7b. A failed stdout write (exit 74) cancels the held render within the 500 ms cleanup window."""
+    path = out / "exit74.test-audio-hold.wav"
+    path.unlink(missing_ok=True)
+    Path(str(path) + ".release").unlink(missing_ok=True)
+    with _RawPipeSession(args, out) as session:
+        doc = session.init_and_open()
+        session.send("tools/call", {"name": "score_export", "arguments": wav(doc, path)}, 3)
+        session.wait_marker(f"AUDIO_LANE_HOLD {path.name}")
+        assert session.proc is not None and session.proc.stdout is not None
+        session.proc.stdout.close()
+        session.send("tools/list", {}, 4)
+        assert session.proc.wait(timeout=10) == 74
+        session.finish_reader()
+    assert b"exit 74" in session.log and b"owners cleaned" in session.log, bytes(session.log)
     assert not path.exists() and not staging_left(out)
     return {"exit": 74, "owners_cleaned": True}
 
@@ -406,65 +446,25 @@ async def deadline_at_gate(args, out):
 
 def sync_report_failure_with_audio_active(args, out):
     """Synchronous publish_report failure on the owner must still give the active audio lane its 500 ms cleanup."""
-    out.mkdir(parents=True, exist_ok=True)
-    command = [str(args.binary.resolve()), "--resources", str(args.resources.resolve())]
-    command += ["--soundfont", str(args.soundfont.resolve())]
-    proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
-    log = bytearray()
-
-    def drain():
-        while data := proc.stderr.readline():
-            log.extend(data)
-
-    reader = threading.Thread(target=drain, daemon=True)
-    reader.start()
-
-    def send(method, params, identity=None):
-        message = {"jsonrpc": "2.0", "method": method, "params": params}
-        if identity is not None:
-            message["id"] = identity
-        proc.stdin.write((json.dumps(message) + "\n").encode())
-        proc.stdin.flush()
-
-    def read():
-        lines = queue.Queue()
-        threading.Thread(target=lambda: lines.put(proc.stdout.readline()), daemon=True).start()
-        return json.loads(lines.get(timeout=30))
-
     audio_path = out / "sync-fail.test-audio-hold.wav"
     pdf_path = out / "owner-sync-fail.pdf"
     for p in (audio_path, Path(str(audio_path) + ".release"), pdf_path):
         p.unlink(missing_ok=True)
-    try:
-        send(
-            "initialize",
-            {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "lane", "version": "1"}},
-            1,
-        )
-        assert read()["id"] == 1
-        send("notifications/initialized", {})
-        send("tools/call", {"name": "score_open", "arguments": {"path": str(SOURCE)}}, 2)
-        doc = read()["result"]["structuredContent"]["document"]
-        send("tools/call", {"name": "score_export", "arguments": wav(doc, audio_path)}, 3)
-        deadline = time.monotonic() + 30
-        while f"AUDIO_LANE_HOLD {audio_path.name}".encode() not in log:
-            assert proc.poll() is None and time.monotonic() < deadline, bytes(log)
-            time.sleep(0.005)
+    with _RawPipeSession(args, out) as session:
+        doc = session.init_and_open()
+        session.send("tools/call", {"name": "score_export", "arguments": wav(doc, audio_path)}, 3)
+        session.wait_marker(f"AUDIO_LANE_HOLD {audio_path.name}")
         # Close stdout, then trigger a synchronous owner publish_report write failure while audio is active.
-        proc.stdout.close()
-        send(
+        assert session.proc is not None and session.proc.stdout is not None
+        session.proc.stdout.close()
+        session.send(
             "tools/call",
             {"name": "score_export", "arguments": {"document": doc, "format": "pdf", "path": str(pdf_path)}},
             4,
         )
-        assert proc.wait(timeout=10) == 74
-        reader.join(timeout=5)
-    finally:
-        if proc.poll() is None:
-            proc.kill()
-            proc.wait()
-        (out / "stderr.log").write_bytes(log)
-    assert b"exit 74" in log and b"owners cleaned" in log, bytes(log)
+        assert session.proc.wait(timeout=10) == 74
+        session.finish_reader()
+    assert b"exit 74" in session.log and b"owners cleaned" in session.log, bytes(session.log)
     assert not audio_path.exists() and not staging_left(out)
     return {"exit": 74, "owners_cleaned": True}
 

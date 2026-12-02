@@ -183,7 +183,7 @@ jobs:
 
           & $py scripts/release_archive.py check-tag --binary $binary --clean-env
           & $py vendor/engrave/tools/install_assets.py "$bundle/assets" --verify
-          foreach ($notice in @('freetype/FTL.TXT', 'engine-THIRD_PARTY_NOTICES.md', 'deps/base/LICENSE', 'deps/cairo/COPYING', 'deps/fluidsynth/LICENSE', 'deps/libpng/LICENSE', 'deps/pixman/COPYING', 'deps/stb_vorbis/LICENSE', 'deps/zlib/LICENSE')) {
+          foreach ($notice in @('freetype/FTL.TXT', 'engine-THIRD_PARTY_NOTICES.md', 'deps/cairo/COPYING', 'deps/fluidsynth/LICENSE', 'deps/libpng/LICENSE', 'deps/loia/LICENSE', 'deps/pixman/COPYING', 'deps/stb_vorbis/LICENSE', 'deps/zlib/LICENSE')) {
             if (!(Test-Path -LiteralPath "$bundle/licenses/$notice" -PathType Leaf)) {
               throw "Missing packaged license notice: $notice"
             }
@@ -277,7 +277,7 @@ jobs:
             engrave-mcp is licensed under GPL-3.0-only and bundles FluidR3Mono_GM.sf3 (MIT).
 
             Builds are available for Windows x86_64 and Linux x86_64 (Ubuntu 24.04 glibc baseline).
-            Windows users without the system runtime installed need the [Microsoft Visual C++ Redistributable (x64)](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist).
+            On Windows 10/11, all third-party C/C++ libraries and the C++ runtime are statically linked, so no Visual C++ Redistributable installation is required.
         run: |
           set -euo pipefail
           args=(--verify-tag --title "engrave-mcp $RELEASE_TAG" --notes "$RELEASE_NOTES" --generate-notes)

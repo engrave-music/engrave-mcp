@@ -1,10 +1,8 @@
 // Direct regression for the private staging and publication ACL contract.
-#include <random>
 #include <system_error>
 
 #include <engrave/fs.h>
 #include <gtest/gtest.h>
-#include <loia/fmt.h>
 #include <loia/str_view.h>
 #include <loia/string.h>
 #include <loia/utility.h>
@@ -13,9 +11,6 @@
 #ifdef _WIN32
 #include <string>
 
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
 #include <windows.h>
 #include <aclapi.h>
 #include <engrave/fs_win32.h>
@@ -204,10 +199,9 @@ TEST(Staging, WindowsPathGrammar) {
 #endif
 
 TEST(Staging, PrivateDirectoryAndPublicationAcl) {
-    std::random_device random;
     const auto temp = engrave::fs::temp_directory_path();
     ASSERT_TRUE(temp);
-    const auto parent = engrave::fs::join(*temp, loia::format("engrave-staging-test-{}-{}", random(), random()));
+    const auto parent = music::unique_child_name(*temp, "engrave-staging-test-");
     ASSERT_TRUE(engrave::fs::create_directories(parent).is_ok());
 
     struct Cleanup {

@@ -1,11 +1,10 @@
 #include "api_json.h"
 
-#include <cassert>
+#include <variant>
 
 #include <engrave/fs.h>
 #include <loia/algo.h>
 #include <loia/array.h>
-#include <loia/charconv.h>
 #include <loia/fmt.h>
 #include <loia/json_reflect.h>
 #include <loia/traits.h>
@@ -127,7 +126,7 @@ struct CapabilitiesWire {
 };
 
 struct ErrorBodyWire {
-    loia::String code{};
+    HostErrorCode code{};
     loia::String message{};
     loia::Optional<usize> op_index{};
     loia::Optional<u64> applied{};
@@ -222,105 +221,18 @@ struct JsonMeta<music::api::json_wire::ErrorBodyWire> {
 
 namespace music::api {
 
-namespace {
-using detail::invalid_error;
-
-loia::StrView value_kind_name(engrave::ValueKind k) noexcept {
-    for (const auto &[name, val] : loia::JsonEnum<engrave::ValueKind>::table) {
-        if (val == k) return name;
-    }
-    assert(false);
-    loia::unreachable();
-}
-} // namespace
+static_assert(query_max_results == engrave::max_query_results);
 
 namespace detail {
 
-loia::StrView grace_kind_name(engrave::GraceKind kind) {
-    using enum engrave::GraceKind;
-    switch (kind) {
-        case Appoggiatura: return "appog";
-        case Acciaccatura: return "acciac";
-        case Grace4: return "grace4";
-        case Grace8After: return "after8";
-        case Grace16: return "grace16";
-        case Grace16After: return "after16";
-        case Grace32: return "grace32";
-        case Grace32After: return "after32";
-    }
-    assert(false);
-    loia::unreachable();
+engrave::SegmentAddress segment_from_wire(SegmentAddressWire &&w) {
+    return engrave::SegmentAddress{w.measure, w.staff - 1, w.voice - 1, w.tick, loia::move(w.segment_kind)};
 }
 
-loia::Optional<engrave::GraceKind> grace_kind(loia::StrView name) {
-    using enum engrave::GraceKind;
-    for (const auto kind : {Appoggiatura, Acciaccatura, Grace4, Grace8After, Grace16, Grace16After, Grace32, Grace32After}) {
-        if (name == grace_kind_name(kind)) return kind;
-    }
-    return loia::nullopt;
-}
-
-Result<i64> signed_decimal(loia::StrView s) {
-    const auto n = loia::from_chars<i64>(s);
-    if (!n || loia::format("{}", *n) != s) {
-        return loia::Unexpected(invalid_error("integer is not a canonical int64 decimal"));
-    }
-    return *n;
-}
-
-Result<engrave::ElementId> eid(const Json &j) {
-    const auto s = j.try_str();
-    if (!s) return loia::Unexpected(invalid_error("invalid canonical element id"));
-    auto id = engrave::element_id_from_string(*s);
-    if (!id || engrave::to_string(*id) != *s) return loia::Unexpected(invalid_error("invalid canonical element id"));
-    return *id;
-}
-
-Result<engrave::Fraction> fraction(const Json &j) {
-    const auto s = j.try_str();
-    if (!s) return loia::Unexpected(invalid_error("expected an exact fraction string"));
-    if (*s == "0") return engrave::Fraction{0, 1};
-    const auto slash = s->find('/');
-    if (!slash) return loia::Unexpected(invalid_error("expected numerator/denominator"));
-    auto n = signed_decimal(s->substr(0, *slash));
-    if (!n) return loia::Unexpected(loia::move(n.error()));
-    auto d = signed_decimal(s->substr(*slash + 1));
-    if (!d) return loia::Unexpected(loia::move(d.error()));
-    if (*d <= 0) return loia::Unexpected(invalid_error("fraction denominator must be positive"));
-    return engrave::Fraction{*n, *d};
-}
-
-Result<engrave::ScoreSel> score(const Json &j) {
-    const Json *excerpt = j.find("excerpt");
-    if (!excerpt) return engrave::ScoreSel{loia::nullopt};
-    auto ex = eid(*excerpt);
-    if (!ex) return loia::Unexpected(loia::move(ex.error()));
-    return engrave::ScoreSel{*ex};
-}
-
-bool is_relative_position(const Json &j) { return j.is_object() && !j.contains("kind") && !j.contains("from_op"); }
-
-Result<engrave::RelativePosition> relative_position(const Json &j) {
-    if (!is_relative_position(j)) {
-        return loia::Unexpected(invalid_error("expected {measure, staff?, voice?, offset?}"));
-    }
-    auto parsed = loia::from_json_dom<RelativePositionWire>(j);
-    if (!parsed) return loia::Unexpected(decode_error(parsed.error()));
-    const auto &w = *parsed;
-    // The wire ordinals are 1-based and validated positive; the engine counts from 0.
+// The wire ordinals are 1-based and validated positive; the engine counts from 0.
+engrave::RelativePosition relative_from_wire(const RelativePositionWire &w) {
     return engrave::RelativePosition{
         {w.measure - 1}, w.staff.value_or(1) - 1, w.voice.value_or(1) - 1, w.offset.value_or(engrave::Fraction{0, 1})};
-}
-
-Result<engrave::EditAddress> edit_address(const Json &j) {
-    if (is_relative_position(j)) {
-        auto position = relative_position(j);
-        if (!position) return loia::Unexpected(loia::move(position.error()));
-        return *position;
-    }
-    auto explicit_address = address(j);
-    if (!explicit_address) return loia::Unexpected(loia::move(explicit_address.error()));
-    return *explicit_address;
 }
 
 engrave::Address address_from_wire(AddressWire &&wire) {
@@ -328,7 +240,7 @@ engrave::Address address_from_wire(AddressWire &&wire) {
         [](auto &&w) -> engrave::Address {
             using T = loia::decay_t<decltype(w)>;
             if constexpr (loia::SameAs<T, SegmentAddressWire>) {
-                return engrave::SegmentAddress{w.measure, w.staff - 1, w.voice - 1, w.tick, loia::move(w.segment_kind)};
+                return segment_from_wire(loia::move(w));
             } else if constexpr (loia::SameAs<T, PageAddressWire>) {
                 return engrave::PageAddress{engrave::ScoreSel{w.excerpt}, w.index};
             } else if constexpr (loia::SameAs<T, SystemAddressWire>) {
@@ -376,35 +288,7 @@ engrave::Query query_from_wire(QueryFilterWire &&w) {
     return q;
 }
 
-Result<engrave::Address> address(const Json &j) {
-    if (!j.is_object() || !j.contains("kind")) return loia::Unexpected(invalid_error("missing address kind"));
-    auto parsed = loia::from_json_dom<AddressWire>(j);
-    if (!parsed) return loia::Unexpected(decode_error(parsed.error()));
-    return address_from_wire(loia::move(*parsed));
-}
-
-Result<engrave::Ref> ref(const Json &j, bool allow_op, usize before) {
-    if (j.is_string()) {
-        auto id = eid(j);
-        if (!id) return loia::Unexpected(loia::move(id.error()));
-        return *id;
-    }
-    if (j.is_object() && j.contains("kind")) {
-        auto addr = address(j);
-        if (!addr) return loia::Unexpected(loia::move(addr.error()));
-        return *addr;
-    }
-    if (j.is_object() && j.contains("from_op") && allow_op) {
-        auto parsed = loia::from_json_dom<OpRefWire>(j);
-        if (!parsed) return loia::Unexpected(decode_error(parsed.error()));
-        const auto op = static_cast<usize>(parsed->from_op);
-        if (op >= before) return loia::Unexpected(invalid_error("OpRef must refer to an earlier operation"));
-        return engrave::OpRef{op, static_cast<usize>(parsed->item)};
-    }
-    return loia::Unexpected(invalid_error("OpRef is only valid in an edit batch"));
-}
-
-Result<engrave::Value> value(const Json &j, engrave::ValueKind type, loia::StrView path) {
+Result<engrave::Value> value(loia::JsonRef j, engrave::ValueKind type, loia::StrView path) {
     using namespace engrave;
     if (j.is_null()) return Value{std::monostate{}};
     switch (type) {
@@ -425,7 +309,9 @@ Result<engrave::Value> value(const Json &j, engrave::ValueKind type, loia::StrVi
             }
             break;
         case ValueKind::FRACTION:
-            if (auto f = fraction(j)) return Value{*f};
+            if (const auto s = j.try_str()) {
+                if (const auto f = parse_fraction(*s)) return Value{*f};
+            }
             break;
         case ValueKind::POINT:
             if (auto p = loia::from_json_dom<Point>(j)) return Value{*p};
@@ -455,7 +341,7 @@ Result<engrave::Value> value(const Json &j, engrave::ValueKind type, loia::StrVi
             break;
         case ValueKind::OPAQUE: break;
     }
-    return loia::Unexpected(invalid_error(loia::format("{}: incompatible value; expected {}", path, value_kind_name(type))));
+    return loia::Unexpected(invalid_error(loia::format("{}: incompatible value; expected {}", path, json_enum_name(type))));
 }
 
 loia::String path_text(loia::StrView p) { return engrave::fs::to_generic(p); }
@@ -464,22 +350,16 @@ loia::String path_text(loia::StrView p) { return engrave::fs::to_generic(p); }
 
 Result<u64> decode_revision(const Json &j) {
     const auto s = j.try_str();
-    if (!s) return loia::Unexpected(invalid_error("revision must be a decimal string"));
-    const auto n = loia::from_chars<u64>(*s);
-    if (!n || loia::format("{}", *n) != *s) {
-        return loia::Unexpected(invalid_error("revision is not a canonical uint64 decimal"));
-    }
+    if (!s) return loia::Unexpected(detail::invalid_error("revision must be a decimal string"));
+    const auto n = detail::canonical_decimal<u64>(*s);
+    if (!n) return loia::Unexpected(detail::invalid_error("revision is not a canonical uint64 decimal"));
     return *n;
 }
 
-Result<engrave::ScoreSel> decode_score(const Json &j) { return detail::score(j); }
-
-Result<engrave::Ref> decode_ref(const Json &j) { return detail::ref(j, false, ~usize(0)); }
-
-Result<engrave::Query> decode_query(const Json &j) {
-    auto parsed = loia::from_json_dom<detail::QueryFilterWire>(j);
-    if (!parsed) return loia::Unexpected(detail::decode_error(parsed.error(), "query"));
-    return detail::query_from_wire(loia::move(*parsed));
+Result<engrave::Ref> decode_ref(const Json &j) {
+    auto wire = detail::decode_as<detail::QueryTargetWire>(j);
+    if (!wire) return loia::Unexpected(loia::move(wire.error()));
+    return detail::query_target_from_wire(loia::move(*wire));
 }
 
 Json encode(const engrave::Value &v) {
@@ -534,7 +414,7 @@ Json encode(const engrave::Outline &o) {
             .type = s.type,
             .tick = s.tick,
             .staff = detail::one_based_opt(s.staff),
-            .timesig = s.timesig ? loia::Optional(loia::format("{}/{}", s.timesig->num, s.timesig->den)) : loia::nullopt,
+            .timesig = s.timesig ? loia::Optional(detail::format_fraction(*s.timesig, false)) : loia::nullopt,
             .key = s.key,
             .bpm = s.bpm,
             .text = s.text,
@@ -611,6 +491,29 @@ Json encode(const engrave::Capabilities &c) {
 
 Json encode(const loia::Vec<engrave::ExportWarning> &warnings) { return loia::to_json_dom(warnings); }
 
+namespace {
+
+HostErrorCode host_code(engrave::ErrorCode code) noexcept {
+    using enum engrave::ErrorCode;
+    switch (code) {
+        case INVALID_ARGUMENT: return HostErrorCode::INVALID_ARGUMENT;
+        case INVALID_INPUT: return HostErrorCode::INVALID_INPUT;
+        case UNSUPPORTED_FORMAT: return HostErrorCode::UNSUPPORTED_FORMAT;
+        case NOT_FOUND: return HostErrorCode::NOT_FOUND;
+        case STALE_HANDLE: return HostErrorCode::STALE_HANDLE;
+        case RESOURCE_LIMIT: return HostErrorCode::RESOURCE_LIMIT;
+        case UNSUPPORTED: return HostErrorCode::UNSUPPORTED;
+        case IO: return HostErrorCode::IO;
+        case REVISION_CONFLICT: return HostErrorCode::REVISION_CONFLICT;
+        case EDIT_REJECTED: return HostErrorCode::EDIT_REJECTED;
+        case POISONED: return HostErrorCode::POISONED;
+        case CANCELLED: return HostErrorCode::CANCELLED;
+    }
+    return HostErrorCode::ENGINE_FAILURE;
+}
+
+} // namespace
+
 HostError api_error(const engrave::Error &e) {
     loia::String message = e.message;
     if (const auto &p = e.position) {
@@ -627,7 +530,7 @@ HostError api_error(const engrave::Error &e) {
         if (!message.empty()) message += "; ";
         message += "document is poisoned: restore_checkpoint or reopen the file";
     }
-    HostError result{loia::String(engrave::to_string(e.code)), loia::move(message), e.op_index};
+    HostError result{.code = host_code(e.code), .message = loia::move(message), .op_index = e.op_index};
     result.export_warnings = e.export_warnings;
     if (e.poisoned) result.poisoned = true;
     return result;

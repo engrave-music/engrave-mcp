@@ -434,19 +434,30 @@ inline constexpr auto wire_op_specs = detail::build_wire_op_specs(static_cast<Wi
 
 constexpr loia::Span<const OpSpec> op_specs() noexcept { return wire_op_specs; }
 
-consteval loia::usize max_op_fields() noexcept {
-    loia::usize max_count = 0;
-    for (const auto &spec : wire_op_specs) {
-        if (spec.fields.size() > max_count) max_count = spec.fields.size();
-    }
-    return max_count;
+namespace detail {
+
+template <loia::usize... I>
+consteval auto variant_op_names(loia::IndexSeq<I...>) {
+    return loia::Array{OpTraits<std::variant_alternative_t<I, engrave::Op>>::name...};
 }
 
-constexpr const OpSpec *find_op_spec(loia::StrView name) noexcept {
-    for (const auto &spec : wire_op_specs) {
-        if (spec.name == name) return &spec;
+} // namespace detail
+
+// Operation names indexed like the engrave::Op variant (not the published wire order).
+inline constexpr auto operation_names = detail::variant_op_names(loia::MakeIndexSeq<std::variant_size_v<engrave::Op>>{});
+
+// Inclusive range of an integer field, or of each element of an integer list field.
+constexpr loia::Pair<loia::i32, loia::i32> op_int_range(OpFieldKind kind) noexcept {
+    switch (kind) {
+        case OpFieldKind::KEY_INT: return {-7, 7};
+        case OpFieldKind::PITCH_INT:
+        case OpFieldKind::DRUM_KEY_LIST: return {0, 127};
+        case OpFieldKind::TPC_INT: return {-8, 40};
+        case OpFieldKind::INT_1_1024:
+        case OpFieldKind::INT_1_1024_LIST: return {1, 1024};
+        case OpFieldKind::INT_2_1024: return {2, 1024};
+        default: return {0, 0};
     }
-    return nullptr;
 }
 
 } // namespace music::api

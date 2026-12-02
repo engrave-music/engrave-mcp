@@ -19,6 +19,15 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from _clice_common import (
+    clice_database,
+    clice_project_root,
+    find_clice,
+    is_within,
+    worker_count,
+)
+from _clice_common import project_files as _project_files
+from _clice_common import should_ignore as _should_ignore
 from engine_style import ENGINE_ROOT
 
 FORMATTERS = {
@@ -49,15 +58,6 @@ LANGUAGES = {
     "python": "ruff",
     "toml": "taplo",
 }
-
-IGNORED_PREFIXES = (
-    "vendor/",
-    ".upstream/",
-    "tests/data/",
-    ".pixi/",
-    "build/",
-    ".runtime/",
-)
 
 IGNORED_FILENAMES = {
     "compile_commands.json",
@@ -121,32 +121,11 @@ def parse_args() -> argparse.Namespace:
 
 
 def should_ignore(path: Path) -> bool:
-    posix_path = path.as_posix()
-    if any(posix_path.startswith(prefix) for prefix in IGNORED_PREFIXES):
-        return True
-    if path.name in IGNORED_FILENAMES:
-        return True
-    return False
+    return _should_ignore(path, IGNORED_FILENAMES)
 
 
 def project_files(paths: list[Path]) -> list[Path]:
-    for path in paths:
-        if not path.exists():
-            raise FileNotFoundError(path)
-    command = [
-        "git",
-        "ls-files",
-        "-z",
-        "--cached",
-        "--others",
-        "--exclude-standard",
-        "--",
-        *map(str, paths),
-    ]
-
-    output = subprocess.check_output(command)
-    files = [Path(path.decode()) for path in output.split(b"\0") if path]
-    return [path for path in files if path.is_file() and not should_ignore(path)]
+    return _project_files(paths, ignored_filenames=IGNORED_FILENAMES)
 
 
 def select_formatters(paths: list[Path], language: str | None) -> dict[str, list[Path]]:
@@ -179,97 +158,12 @@ def language_arguments(language: str | None, files: list[Path]) -> list[str]:
     return []
 
 
-def is_within(path: Path, root: Path) -> bool:
-    try:
-        path.resolve().relative_to(root.resolve())
-    except ValueError:
-        return False
-    return True
-
-
-def clice_project_root(files: list[Path]) -> Path | None:
-    """The nearest directory at or above the files that holds clice's config."""
-    for directory in files[0].resolve().parents:
-        if (directory / "clice.toml").is_file() or (directory / ".clice" / "config.toml").is_file():
-            return directory
-    return None
-
-
-def find_clice() -> Path | None:
-    """A standalone clice: CLICE_BIN, else PATH. clice.toml needs clice 1.0+,
-    newer than the servers editor extensions bundle, so those are not searched."""
-    configured = os.environ.get("CLICE_BIN")
-    if configured:
-        binary = Path(configured).expanduser()
-        if binary.is_file():
-            return binary
-        print(f"format: CLICE_BIN={configured} is not a file", file=sys.stderr)
-    on_path = shutil.which("clice")
-    return Path(on_path) if on_path else None
-
-
-def declared_databases(workspace: Path) -> list[Path] | None:
-    """The compilation databases the active clice configuration declares.
-
-    `None` means the configuration cannot be read here, leaving clice itself
-    to decide whether it can run.
-    """
-    config = workspace / "clice.toml"
-    if not config.is_file():
-        config = workspace / ".clice" / "config.toml"
-    try:
-        import tomllib
-    except ImportError:  # pragma: no cover - Python earlier than 3.11
-        return None
-    try:
-        settings = tomllib.loads(config.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-
-    default = settings.get("default_configuration") or ""
-    rules = [rule for rule in settings.get("rules", []) if isinstance(rule, dict)]
-    tags = [rule["configuration"] for rule in rules if rule.get("configuration")]
-    if not default and tags:
-        # clice falls back to the first declared tag.
-        default = tags[0]
-    entries: list[str] = []
-    for rule in rules:
-        tag = rule.get("configuration") or ""
-        if tag and tag != default:
-            continue
-        entries += [entry for entry in rule.get("compile_commands", []) if isinstance(entry, str)]
-    if not entries:
-        entries = ["compile_commands.json"]
-
-    resolved = []
-    for entry in entries:
-        path = Path(entry.replace("${workspace}", str(workspace)))
-        if not path.is_absolute():
-            path = workspace / path
-        resolved.append(path if path.suffix.lower() == ".json" else path / "compile_commands.json")
-    return resolved
-
-
-def clice_database(workspace: Path) -> Path | None:
-    """A compilation database clice loads for its active configuration."""
-    databases = declared_databases(workspace)
-    if databases is None:
-        return None
-    for database in databases:
-        if database.is_file():
-            return database
-    for database in (workspace / "compile_commands.json", *workspace.glob("*/compile_commands.json")):
-        if database.is_file():
-            return database
-    return None
-
-
 def resolve_backend(requested: str, files: list[Path]) -> tuple[str, Path | None, Path | None]:
     """Pick the C++ formatter: the backend, its binary and clice's project root."""
     if requested == "clang-format":
         return "clang-format", None, None
 
-    binary = find_clice()
+    binary = find_clice("format")
     workspace = clice_project_root(files)
     if binary is None:
         if requested == "clice":
@@ -326,11 +220,6 @@ def report(outcomes: list[tuple[int, str, str]]) -> int:
     sys.stdout.flush()
     sys.stderr.flush()
     return returncode
-
-
-def worker_count(jobs: int) -> int:
-    """Processes to run at once; a non-positive count means the CPU count."""
-    return jobs if jobs > 0 else max(1, os.cpu_count() or 1)
 
 
 def run_clang_format(executable: str | None, files: list[Path], check: bool, jobs: int) -> int:

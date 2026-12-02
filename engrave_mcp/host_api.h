@@ -7,6 +7,7 @@
 #include <loia/str_view.h>
 
 #include "api_output.h"
+#include "registry.h"
 #include "runtime_limits.h"
 #include "types.h"
 
@@ -29,6 +30,10 @@ public:
     ~HostApi();
     HostApi(const HostApi &) = delete;
     HostApi &operator=(const HostApi &) = delete;
+
+    // Routes a registered tool to its handler. score_export runs through live_export
+    // on the session's owner queue instead, so HandlerId::EXPORT throws std::logic_error.
+    Json call(HandlerId, const Json &arguments, const std::atomic<bool> *cancelled = nullptr);
 
     Json open(const Json &); // Engine::open rejects native scores with mscVersion < 460
     Json create_document(const Json &);

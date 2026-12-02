@@ -11,12 +11,12 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 from engrave_mcp_testing.musicxml_notes import canonical_notes
-from engrave_mcp_testing.paths import REPO_ROOT
+from engrave_mcp_testing.paths import REPO_ROOT, load_tools_by_name
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 OUT = Path(os.environ.get("ENGRAVE_MCP_OUTPUT", REPO_ROOT / "artifacts/mcp-smoke")).resolve()
-TOOLS = {tool["name"]: tool for tool in json.loads((REPO_ROOT / "engrave_mcp/tools.json").read_text(encoding="utf-8"))}
+TOOLS = load_tools_by_name()
 
 
 async def main():

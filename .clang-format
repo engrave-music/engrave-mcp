@@ -58,7 +58,7 @@ ColumnLimit: 140
 # Include grouping order:
 # 1. Own interface header of the current .cpp file
 # 2. Standard C/C++ library headers (<vector>, <string>, <cstdint>, etc.)
-# 3. Third-party and OS/system headers (<asio/...>, <base/...>, <engrave/...>, <cairo.h>, <fluidsynth.h>, <windows.h>, <gtest/...>, etc.)
+# 3. Third-party and OS/system headers (<asio/...>, <loia/...>, <engrave/...>, <cairo.h>, <fluidsynth.h>, <windows.h>, <gtest/...>, etc.)
 #    Note: From the host's perspective, <engrave/...> is a third-party dependency.
 # 4. Project headers ("host_api.h", "api_json_internal.h", "schema_defs.h", etc.)
 

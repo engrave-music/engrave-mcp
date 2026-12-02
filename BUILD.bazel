@@ -17,9 +17,6 @@ HOST_DEFINES = select({
         "_WIN32_WINNT=0x0A00",
     ],
     "//conditions:default": [],
-}) + select({
-    "@engrave//bazel:windows_msvc": ["_MT"],
-    "//conditions:default": [],
 })
 
 # Additive x86-64-v2 ISA baseline (SSE3/SSSE3/SSE4.1/SSE4.2/POPCNT/CX16/SAHF).
@@ -52,12 +49,6 @@ HOST_COPTS = [
         "-mllvm",
         "-asan-stack-dynamic-alloca=0",
     ],
-    "//conditions:default": [],
-}) + select({
-    # Under MSVC ABI, empty secondary base std::codecvt_base sits at the end of
-    # libc++'s std::codecvt with zero tail bytes, tripping UBSan object-size in
-    # third-party/test locale/stream users (e.g. GTest).
-    "@engrave//bazel:ubsan_msvc": ["-fno-sanitize=object-size"],
     "//conditions:default": [],
 }) + select({
     "@platforms//os:windows": [],
@@ -112,7 +103,7 @@ cc_library(
         ":host_defines",
         "@loia",
         "@engrave//:public_headers",
-        "@gtl",
+        "@unordered_dense",
     ],
 )
 
@@ -123,7 +114,6 @@ cc_pch(
     deps = [
         ":host_defines",
         "@loia",
-        "@gtl",
         "@unordered_dense",
     ],
 )
@@ -139,7 +129,6 @@ cc_library(
     copts = HOST_PCH_COPTS,
     deps = [
         ":host_headers",
-        "@amc",
         "@loia",
         "@engrave//:public_headers",
         "@unordered_dense",
@@ -150,18 +139,18 @@ cc_library(
     name = "document_store",
     srcs = [
         "engrave_mcp/api_edit_json.cpp",
-        "engrave_mcp/arguments.cpp",
-        "engrave_mcp/phrase.cpp",
-        "engrave_mcp/music_window.cpp",
         "engrave_mcp/api_json.cpp",
+        "engrave_mcp/arguments.cpp",
         "engrave_mcp/host_api.cpp",
+        "engrave_mcp/music_window.cpp",
+        "engrave_mcp/phrase.cpp",
     ],
     additional_compiler_inputs = HOST_PCH_INPUTS,
     copts = HOST_PCH_COPTS,
     deps = [
         ":host_headers",
+        ":host_publication",
         ":tool_registry",
-        "@amc",
         "@loia",
         "@engrave",
         "@unordered_dense",
@@ -200,10 +189,8 @@ cc_library(
     }),
     deps = [
         ":host_headers",
-        "@amc",
         "@loia",
         "@engrave//:engrave_fs",
-        "@unordered_dense",
     ],
 )
 
@@ -228,7 +215,6 @@ cc_library(
         ":document_store",
         ":host_headers",
         ":host_publication",
-        "@amc",
         "@asio",
         "@loia",
         "@dyn",

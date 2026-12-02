@@ -189,10 +189,9 @@ pixi run python tests/engine_gate.py --engine-source vendor/engrave \
 
 - `--quick` skips the `engine-audio` corpus check for faster per-step
   verification; omit `--quick` at milestones and engine bumps.
-- With an engine checkout that includes the SoundFont-free lane, `--no-audio`
-  runs GTest, asset and MNX checks, and compares 226 outputs across 25 fixtures.
-  Add `--goldens-only` to run just the asset manifest and golden checks. Before
-  the submodule pin advances, pass the updated checkout with `--engine-source`.
+- `--no-audio` runs GTest, asset and MNX checks, and compares 226 outputs across
+  25 fixtures. Add `--goldens-only` to run just the asset manifest and golden
+  checks.
 - Always pass a fresh `--output` directory under `notes/runs/<name>`; existing
   capture directories are rejected.
 - The gate executes `engrave_core_tests` (API, handles, describe, read, ops,
@@ -237,14 +236,17 @@ Both CI workflows run on pushes to `main`, pull requests, and manual dispatch.
   `--profile tsan` and runs `host_api_test`, `transport`, `audio_lane`, and two
   shards of `engrave_output_test` (with the two sine SoundFonts) under
   ThreadSanitizer.
-- The **fork workflow** at `vendor/engrave/.github/workflows/ci.yml` runs release unit tests
-  (including `engrave_output_test` with the two sine SoundFonts) and the
-  SoundFont-free golden comparison on Windows and Linux. Its Linux **`asan`**
-  job runs four core shards, two `engrave_output_test` shards, both upstream
-  GTest suites, and the SoundFont-free golden probes with ASan, LSan, and UBSan;
-  its Linux **`tsan`** job runs two `engrave_output_test` shards with
-  ThreadSanitizer. Each sanitizer job uses a disk cache key distinct from its
-  release job.
+- The **fork workflow** at `vendor/engrave/.github/workflows/ci.yml` includes a
+  Linux **`python-checks`** job (asset installer, PID generator, Bazel MCP, cache
+  pruning, golden inventory, MNX codegen, and playback witness checks), plus
+  Windows and Linux **`build-test`** jobs running release unit tests (including
+  `engrave_output_test` with the two sine SoundFonts), MNX schema validation of
+  exported fixtures, and the SoundFont-free golden comparison. Its Linux
+  **`asan`** job runs four core shards, two `engrave_output_test` shards, MNX
+  schema validation, both upstream GTest suites, and the SoundFont-free golden
+  probes with ASan, LSan, and UBSan; its Linux **`tsan`** job runs two
+  `engrave_output_test` shards with ThreadSanitizer. Each sanitizer job uses a
+  disk cache key distinct from its release job.
 - The [release workflow](../../.github/workflows/release.yml) validates the host
   version and runs the 20-cycle MCP and audio smoke test against each unpacked
   Windows and Linux release binary with a clean runtime environment. A manual

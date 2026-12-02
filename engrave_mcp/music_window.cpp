@@ -1,3 +1,5 @@
+#include "music_window.h"
+
 #include <cctype>
 #include <cstdlib>
 
@@ -11,7 +13,6 @@
 
 #include "api_json_internal.h"
 #include "containers.h"
-#include "phrase.h"
 #include "types.h"
 #include "utf8_text.h"
 
@@ -19,15 +20,7 @@ namespace music::api {
 namespace {
 using namespace engrave;
 
-loia::String fraction(Fraction f, bool meter = false) {
-    if (!meter) {
-        if (!f.num) return "0";
-        auto divisor = loia::gcd(f.num, f.den);
-        f.num /= divisor;
-        f.den /= divisor;
-    }
-    return loia::format("{}/{}", f.num, f.den);
-}
+using detail::format_fraction;
 
 loia::String spelling(SpelledPitch p) {
     loia::String s = loia::String::repeated("CDEFGAB"[static_cast<int>(p.step)], 1);
@@ -100,7 +93,7 @@ struct Bars {
     Json position(const Position &p) const {
         loia::JsonObject j = loia::JsonObject::sorted();
         j.set("measure", detail::one_based(p.measure_index));
-        j.set("offset", fraction(p.offset));
+        j.set("offset", format_fraction(p.offset));
         j.set("staff", detail::one_based(p.staff));
         j.set("voice", detail::one_based(p.voice));
         if (ids) j.set("measure_id", to_string(p.measure));
@@ -110,7 +103,7 @@ struct Bars {
     loia::String label(const Position &p) const {
         const auto where = track(p.staff, p.voice);
         const auto bar = p.measure_index >= 0 ? loia::format("{}", static_cast<i64>(p.measure_index) + 1) : loia::String("?");
-        return loia::format("{}@{}{}", bar, fraction(p.offset), where.empty() ? loia::String{} : "(" + where + ")");
+        return loia::format("{}@{}{}", bar, format_fraction(p.offset), where.empty() ? loia::String{} : "(" + where + ")");
     }
 
     bool ids = false;
@@ -165,8 +158,8 @@ Json graces(const loia::Vec<GraceMusic> &group, bool ids, loia::String &label) {
     result.reserve(group.size());
     for (const auto &g : group) {
         loia::String chord;
-        const auto duration = fraction(g.written_duration);
-        const auto kind = detail::grace_kind_name(g.kind);
+        const auto duration = format_fraction(g.written_duration);
+        const auto kind = json_enum_name(g.kind);
         loia::JsonObject j = loia::JsonObject::sorted();
         j.set("kind", kind);
         j.set("duration", duration);
@@ -229,7 +222,7 @@ void payload(const LyricMark &mark, loia::JsonObject &j, loia::String &label, co
         label += " " + mark.syllabic;
     }
     if (mark.melisma_ticks) {
-        const auto m = fraction(*mark.melisma_ticks);
+        const auto m = format_fraction(*mark.melisma_ticks);
         j.set("melisma", m);
         label += " melisma=" + m;
     }
@@ -271,7 +264,7 @@ void payload(const BarlineMark &mark, loia::JsonObject &j, loia::String &label, 
 Json marking(const MarkMusic &mark, const Bars &bars, loia::String &label) {
     const bool ids = bars.ids;
     loia::JsonObject j = loia::JsonObject::sorted();
-    j.set("offset", fraction(mark.offset));
+    j.set("offset", format_fraction(mark.offset));
     loia::String prefix;
     switch (mark.scope) {
         case MarkScope::SYSTEM: j.set("scope", "system"); break;
@@ -312,7 +305,7 @@ Json marking(const MarkMusic &mark, const Bars &bars, loia::String &label) {
     }
     loia::String body;
     std::visit([&](const auto &value) { payload(value, j, body, bars); }, mark.payload);
-    label = loia::format("{}@{} {}{}{}", prefix, fraction(mark.offset), grace, body, id_tag(mark.id, ids));
+    label = loia::format("{}@{} {}{}{}", prefix, format_fraction(mark.offset), grace, body, id_tag(mark.id, ids));
     return Json(loia::move(j));
 }
 
@@ -360,13 +353,13 @@ Json music_result(const engrave::MusicWindow &w, bool ids) {
     HashMap<loia::String, int> tuplets;
     for (const auto &s : w.staves) {
         const auto clef = s.clef.empty() ? loia::String{} : " clef=" + s.clef;
-        summary.append(
-            loia::format("Staff {} {}{} time={} key={}\n", s.staff + 1, escape_text(s.part_name), clef, fraction(s.time_sig, true), s.key));
+        summary.append(loia::format("Staff {} {}{} time={} key={}\n", s.staff + 1, escape_text(s.part_name), clef,
+                                    format_fraction(s.time_sig, false), s.key));
         loia::JsonObject staff = loia::JsonObject::sorted();
         staff.set("staff", s.staff + 1);
         staff.set("part_name", s.part_name);
         staff.set("instrument_id", s.instrument_id);
-        staff.set("time_sig", fraction(s.time_sig, true));
+        staff.set("time_sig", format_fraction(s.time_sig, false));
         staff.set("key", s.key);
         staff.set("uses_drumset", s.uses_drumset);
         loia::JsonObject transpose = loia::JsonObject::sorted();
@@ -384,37 +377,38 @@ Json music_result(const engrave::MusicWindow &w, bool ids) {
         j.set("group", number);
         j.set("actual", t.actual);
         j.set("normal", t.normal);
-        j.set("base_duration", fraction(t.base_duration));
+        j.set("base_duration", format_fraction(t.base_duration));
         if (ids) j.set("id", tid);
         tuplets_arr.emplace_back(loia::move(j));
     }
     for (const auto &m : w.measures) {
         loia::JsonObject bar = loia::JsonObject::sorted();
         bar.set("measure", m.measure.index + 1);
-        bar.set("tick", fraction(m.measure.tick));
-        bar.set("duration", fraction(m.measure.duration));
+        bar.set("tick", format_fraction(m.measure.tick));
+        bar.set("duration", format_fraction(m.measure.duration));
         bar.set("repeat_start", m.repeat_start);
         bar.set("repeat_end", m.repeat_end);
         bar.set("repeat_count", m.repeat_count);
         if (ids) bar.set("id", to_string(m.measure.id));
 
-        summary.append(loia::format("Bar {}{} len={}", m.measure.index + 1, id_tag(m.measure.id, ids), fraction(m.measure.duration)));
+        summary.append(
+            loia::format("Bar {}{} len={}", m.measure.index + 1, id_tag(m.measure.id, ids), format_fraction(m.measure.duration)));
         if (m.repeat_start) summary.append(" |:");
         loia::JsonArray sig_changes_arr;
         sig_changes_arr.reserve(m.signature_changes.size());
         for (const auto &s : m.signature_changes) {
             loia::JsonObject j = loia::JsonObject::sorted();
             j.set("type", s.type);
-            j.set("tick", fraction(s.tick));
+            j.set("tick", format_fraction(s.tick));
             j.set("staff", detail::one_based(s.staff));
             j.set("key", s.key);
             j.set("bpm", s.bpm);
             j.set("text", s.text);
             if (ids && s.id) j.set("id", to_string(*s.id));
-            const auto offset = fraction(add(s.tick, {-m.measure.tick.num, m.measure.tick.den}));
+            const auto offset = format_fraction(add(s.tick, {-m.measure.tick.num, m.measure.tick.den}));
             const auto tag = id_tag(s.id, ids);
             if (s.timesig) {
-                const auto ts = fraction(*s.timesig, true);
+                const auto ts = format_fraction(*s.timesig, false);
                 j.set("timesig", ts);
                 summary.append(loia::format(" time(s{})={}@{}{}", s.staff + 1, ts, offset, tag));
             } else if (s.type == "KeySig") {
@@ -452,9 +446,9 @@ Json music_result(const engrave::MusicWindow &w, bool ids) {
             Fraction end;
             loia::Vec<ElementId> open_tuplets;
             for (const auto &e : v.events) {
-                const auto offset_str = fraction(e.offset);
-                const auto written_str = fraction(e.written_duration);
-                const auto elapsed_str = fraction(e.elapsed_duration);
+                const auto offset_str = format_fraction(e.offset);
+                const auto written_str = format_fraction(e.written_duration);
+                const auto elapsed_str = format_fraction(e.elapsed_duration);
                 loia::JsonObject j = loia::JsonObject::sorted();
                 j.set("offset", offset_str);
                 j.set("duration", written_str);

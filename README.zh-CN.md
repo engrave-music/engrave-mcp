@@ -49,7 +49,7 @@ MuseScore 的乐谱也要能被 Agent 打开并继续编辑。读取器接受 Mu
 ## 能力
 
 - 通过 stdio JSON-RPC 同时支持现代无状态 MCP（`2026-07-28`）与旧版会话 MCP（`2025-11-25` / `2025-06-18`）。
-- 打开 MSCZ/MSCX、MusicXML/MXL、MIDI、Guitar Pro（GP3–GP7/GPX/PTB）与 MNX。
+- 打开 MSCZ/MSCX、MusicXML/MXL、MIDI、Guitar Pro（GP1–GP7/GPX/PTB）与 MNX。
 - 从引擎模板创建乐谱。
 - 读取大纲，按小节窗口读回乐谱内容（`score_read_music`），查询元素/属性/页数/音轨（`score_query`），并查询模板、乐器、元素类型、样式与编辑操作目录（`runtime_info`）。
 - 使用紧凑记谱语法写入乐句（`score_write_phrase`），或执行编辑批次（28 种操作）并校验严格版本号（`score_edit`）。编辑批次默认原子执行（传 `atomic: false` 可改为前缀提交）。需要回滚时使用命名检查点。

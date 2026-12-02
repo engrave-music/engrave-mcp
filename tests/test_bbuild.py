@@ -402,6 +402,22 @@ class BBuildTests(unittest.TestCase):
                 bbuild.main(bad_args)
             self.assertNotEqual(ctx.exception.code, 0)
 
+    def test_find_bazel_prefers_pixi_bazelisk_over_path(self):
+        with tempfile.TemporaryDirectory() as directory:
+            pixi_prefix = Path(directory) / ".pixi/envs/default"
+            pixi_bazelisk = pixi_prefix / "bin/bazelisk"
+            pixi_bazelisk.parent.mkdir(parents=True)
+            pixi_bazelisk.write_text("", encoding="utf-8")
+
+            with patch("shutil.which", return_value="/usr/local/bin/bazel"):
+                self.assertEqual(bbuild.find_bazel(pixi_prefix), str(pixi_bazelisk))
+
+            pixi_bazelisk.unlink()
+            with patch(
+                "shutil.which", side_effect=lambda name: "/usr/bin/bazelisk" if name == "bazelisk" else "/usr/bin/bazel"
+            ):
+                self.assertEqual(bbuild.find_bazel(pixi_prefix), "/usr/bin/bazelisk")
+
     def test_prune_disk_cache_rejects_symlink_root(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

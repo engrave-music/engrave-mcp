@@ -16,12 +16,17 @@ import argparse
 import ctypes
 import json
 import os
-import shutil
 import subprocess
 import sys
 import threading
 from pathlib import Path
 from typing import Any
+
+_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+
+from _bazel_common import find_bazel as _find_bazel  # noqa: E402
 
 PROTOCOL_VERSION = "2024-11-05"
 SERVER_INFO = {"name": "bazel-server-mcp", "version": "0.1.0"}
@@ -60,21 +65,10 @@ def load_projects(
 
 
 def find_bazel(workspace: Path) -> str:
-    pixi_prefix = workspace / ".pixi/envs/default"
-    candidates = [
-        pixi_prefix / "Library/bin/bazelisk.exe",
-        pixi_prefix / "bin/bazelisk",
-        pixi_prefix / "Library/bin/bazel.exe",
-        pixi_prefix / "bin/bazel",
-    ]
-    for cand in candidates:
-        if cand.is_file():
-            return str(cand)
-    for exe in ("bazel", "bazelisk"):
-        found = shutil.which(exe)
-        if found:
-            return found
-    raise RuntimeError(f"bazelisk/bazel not found for workspace {workspace}")
+    try:
+        return _find_bazel(workspace)
+    except FileNotFoundError as exc:
+        raise RuntimeError(str(exc)) from exc
 
 
 def pid_alive(pid: int) -> bool:
