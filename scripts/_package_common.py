@@ -37,7 +37,6 @@ REQUIRED_HOST_NOTICES = (
     "deps/pixman/COPYING",
     "deps/pugixml/LICENSE.md",
     "deps/stb_vorbis/LICENSE",
-    "deps/utfcpp/LICENSE",
     "deps/zlib/LICENSE",
     "engine/kors_logger-LICENSE",
     "engine/mnxdom-LICENSE",

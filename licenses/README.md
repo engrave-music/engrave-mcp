@@ -14,11 +14,10 @@
   - `fluidsynth/` for FluidSynth 2.3.3 (`2.3.3.engrave.2`, LGPL-2.1-or-later)
   - `harfbuzz/` for HarfBuzz 12.3.0, including `hb-ucd.cc` (ISC, generated from Unicode 17.0.0 character data under `Unicode-3.0`) and its Microsoft Universal Shaping Engine tables
   - `libpng/` for libpng 1.6.59
-  - `loia/` for `engrave-music/loia` 0.11.0 (MIT; core vocabulary, fat-pointer traits, formatting/JSON, and OS/path/FS/env/IO utilities; attribution for its bundled `vitaut/zmij` MIT-licensed floating-point serializer is recorded in `engine-THIRD_PARTY_NOTICES.md`)
+  - `loia/` for `engrave-music/loia` 0.12.0 (MIT; core vocabulary, UTF-8 utilities, fat-pointer traits, formatting/JSON, and OS/path/FS/env/IO utilities; attribution for its bundled `vitaut/zmij` MIT-licensed floating-point serializer is recorded in `engine-THIRD_PARTY_NOTICES.md`)
   - `pixman/` for pixman 0.46.4 (`0.46.4.engrave.1`, MIT)
   - `pugixml/` for pugixml 1.15 (`1.15.bcr.1`)
   - `stb_vorbis/` for `stb_vorbis` 1.22 (MIT / Unlicense)
-  - `utfcpp/` for utfcpp 4.1.1
   - `zlib/` for zlib 1.3.2
 - `engine/kors_logger-LICENSE` contains the MIT notice from the engine's
   internalized `kors_logger` logging code.
