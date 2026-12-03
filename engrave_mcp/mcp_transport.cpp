@@ -11,7 +11,6 @@
 #if !defined(ASIO_HAS_THREADS)
 #error "Asio thread support (ASIO_HAS_THREADS) must be enabled; ensure _MT is defined on Windows MSVC"
 #endif
-#include <dyn/dyn.h>
 #include <engrave/fs.h>
 #include <loia/algo.h>
 #include <loia/arc.h>
@@ -28,6 +27,7 @@
 #include <loia/sync.h>
 #include <loia/thread.h>
 #include <loia/time.h>
+#include <loia/unique_fn.h>
 #include <loia/utility.h>
 #include <loia/vec.h>
 
@@ -180,25 +180,31 @@ struct OutputMessage {
     loia::String wire;
 };
 
-using OutputWaiter = dyn::SmallBox<dyn::FnOnce<void() noexcept>, 32>;
+using OutputWaiter = loia::UniqueFn<void() && noexcept, 32>;
 
 struct ArmedWaiter {
     OutputWaiter waiter;
     bool invoked = false;
 
-    explicit ArmedWaiter(OutputWaiter w) noexcept : waiter(loia::move(w)) {}
+    static ArmedWaiter arm(OutputWaiter w) noexcept {
+        ArmedWaiter armed;
+        armed.waiter = loia::move(w);
+        return armed;
+    }
+
+    ArmedWaiter() noexcept = default;
 
     ArmedWaiter(ArmedWaiter &&other) noexcept : waiter(loia::move(other.waiter)), invoked(loia::exchange(other.invoked, true)) {}
 
     ArmedWaiter &operator=(ArmedWaiter &&) = delete;
 
     ~ArmedWaiter() {
-        if (!invoked && waiter.has_value()) (*loia::move(waiter))();
+        if (!invoked && waiter) loia::move(waiter)();
     }
 
     void operator()() noexcept {
         invoked = true;
-        if (waiter.has_value()) (*loia::move(waiter))();
+        if (waiter) loia::move(waiter)();
     }
 };
 
@@ -1004,7 +1010,7 @@ private:
         auto token = asio::use_awaitable;
         co_await asio::async_initiate<decltype(token), void()>(
             [this](auto handler) {
-                output_waiters_.push_back(OutputWaiter::from([h = loia::move(handler)]() mutable noexcept {
+                output_waiters_.push_back(OutputWaiter([h = loia::move(handler)]() mutable noexcept {
                     try {
                         auto fn = loia::move(h);
                         fn();
@@ -1016,7 +1022,7 @@ private:
 
     void resume_output_waiters() noexcept {
         while (!output_waiters_.empty()) {
-            ArmedWaiter armed(loia::move(output_waiters_.front()));
+            ArmedWaiter armed = ArmedWaiter::arm(loia::move(output_waiters_.front()));
             output_waiters_.pop_front();
             try {
                 asio::post(ioc_.get_executor(), loia::move(armed));

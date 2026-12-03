@@ -203,7 +203,6 @@ def audit(native: Path, public: Path) -> list[str]:
                     or name.startswith("asio/")
                     or name.startswith("loia/")
                     or name.startswith("gtest/")
-                    or name.startswith("dyn/")
                 )
             if not allowed:
                 errors.append(f"{source}:{number}: forbidden or unknown include {name!r}")

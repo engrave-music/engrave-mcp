@@ -21,7 +21,7 @@ class IncludeBoundaryTest(unittest.TestCase):
             source.write_text(
                 '#include "local.h"\n#include <engrave/engine.h>\n'
                 "#include <asio/awaitable.hpp>\n#include <loia/fn.h>\n#include <loia/vec.h>\n"
-                "#include <loia/hash_map.h>\n#include <loia/variant.h>\n#include <dyn/dyn.h>\n"
+                "#include <loia/hash_map.h>\n#include <loia/variant.h>\n#include <loia/dyn.h>\n"
             )
             self.assertEqual(audit(native, public), [])
             for include in (
@@ -62,6 +62,7 @@ class IncludeBoundaryTest(unittest.TestCase):
                 "<gtl/btree.hpp>",
                 "<ankerl/unordered_dense.h>",
                 "<amc/flatset.hpp>",
+                "<dyn/dyn.h>",
                 "HEADER_MACRO",
             ):
                 source.write_text(f"#include {include}\n")

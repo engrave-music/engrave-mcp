@@ -61,19 +61,19 @@ Always use `struct`, do not use `class` for custom types. This avoids `public:` 
 
 - **Separate data from behavior**: Keep data as plain `struct` definitions with free functions or focused systems rather than monolithic stateful OOP hierarchies.
 - **Owned value semantics**: Value types own their data. Do not add copy-on-write wrappers, reference-counted buffers, or `std::shared_ptr` ownership graphs where single ownership (`loia::Box<T>`) or flat storage works. Avoid copies on hot paths by passing views (`loia::StrView`, `loia::Span`) or references.
-- **Data-oriented layout, relocatability, and typed pools**: Prefer homogeneous contiguous typed pools (`loia::Vec<T>`, `loia::SmallVec<T, N>`, or `muse::SlabPool` when pointer stability is required) referenced by compact integer indices, spans, or tagged handles — over both pointer-chasing node graphs and heterogeneous polymorphic arrays (`loia::Vec<loia::Variant<...>>` or `loia::Vec<dyn::Box<...>>`). Plain Rule-of-Zero aggregates automatically propagate `loia::TriviallyRelocatable<T>` from their fields; custom non-self-referential owning types can opt in safely via `using trivially_relocatable_self = MyType;` or specializing `loia::IsTriviallyRelocatable<MyType>`.
+- **Data-oriented layout, relocatability, and typed pools**: Prefer homogeneous contiguous typed pools (`loia::Vec<T>`, `loia::SmallVec<T, N>`, or `muse::SlabPool` when pointer stability is required) referenced by compact integer indices, spans, or tagged handles — over both pointer-chasing node graphs and heterogeneous polymorphic arrays (`loia::Vec<loia::Variant<...>>` or `loia::Vec<loia::Box<loia::Dyn<...>>>`). Plain Rule-of-Zero aggregates automatically propagate `loia::TriviallyRelocatable<T>` from their fields; custom non-self-referential owning types can opt in safely via `using trivially_relocatable_self = MyType;` or specializing `loia::IsTriviallyRelocatable<MyType>`.
 
 ## Polymorphism and Callables
 
 Never introduce `virtual` functions, abstract base classes, or vtable hierarchies. Pick the mechanism that matches how the code varies and keep compile-time coupling bounded:
 
 - **Typed pools + handles (default for domain entities)**: When the type set is small and known and objects live in collections, store each concrete type in its own pool and reference heterogeneous sequences via compact handles rather than storing type-erased objects.
-- **Behavioral polymorphism via `dyn`**: Use `dyn::Box<Trait>` or `dyn::SmallBox<Trait, N>` from `<dyn/dyn.h>` only for open behavioral seams where the trait contract is stable and adding new implementations should keep consumers decoupled (such as `AudioEncoder` codecs or a move-once waiter like `OutputWaiter`). Do not store owning `dyn::Box` objects in heterogeneous data arrays, and isolate `<dyn/dyn.h>` to seam headers rather than pulling it into ubiquitous core headers.
+- **Behavioral polymorphism via `<loia/dyn.h>`**: Use macro-free fat-pointer traits (`loia::DynRef<[const] Trait>`, `loia::Box<loia::Dyn<Trait>>`, and their 16-byte niche `loia::Optional<...>` specializations) only for open behavioral seams where the trait contract is stable and adding new implementations should keep consumers decoupled (such as `AudioEncoder` codecs). Do not store owning `loia::Box<loia::Dyn<...>>` objects in heterogeneous data arrays, and isolate `<loia/dyn.h>` to seam headers rather than pulling it into ubiquitous core headers.
 - **Closed sum types via `loia::Variant`**: Use `loia::Variant` only for genuine sum-type payloads where the set of alternatives is small and closed and callers mainly add new operations (such as wire DTOs, command/AST nodes, or small cold metadata unions). Avoid `loia::Vec<loia::Variant<...>>` for hot-path or large domain stores, and avoid pulling wide variants into widely included headers because every consumer inherits all alternative definitions.
 - **Single-signature callables**:
   - **Non-storing inline callbacks**: When a callback does not cross a compilation boundary and is not stored, prefer a template parameter (`template <class Fn>`).
-  - **Non-owning synchronous callbacks**: Use non-null `music::FnRef<Sig>` (`"types.h"` in the host) or `muse::FnRef<Sig>` (`"global/fn.h"` in the engine) for required callbacks, and 16-byte niche-optimized `loia::Optional<FnRef<Sig>>` for optional callbacks — trivially copyable views with zero heap allocation and no `<dyn/dyn.h>` include.
-  - **Owning stored callbacks**: Use `loia::UniqueFn<Sig>` (`<loia/unique_fn.h>`, also aliased as `music::UniqueFn<Sig>` in `"unique_fn.h"` and `muse::UniqueFn<Sig>` in `"global/unique_fn.h"`) instead of `std::function` — self-contained with 32-byte SBO and no `<dyn/dyn.h>` include. Public `<engrave/...>` headers rely only on `@loia` (including `<engrave/fn.h>` and `<engrave/fs.h>`, which re-exports `<loia/fs.h>`, `<loia/path.h>`, and `<loia/io_error.h>` with Windows UTF-16 `WideString` helpers under `#if defined(_WIN32)`) — never `std::function`, `<filesystem>`, `<system_error>`, JSON, or third-party container headers.
+  - **Non-owning synchronous callbacks**: Use non-null `music::FnRef<Sig>` (`"types.h"` in the host) or `muse::FnRef<Sig>` (`"global/fn.h"` in the engine) for required callbacks, and 16-byte niche-optimized `loia::Optional<FnRef<Sig>>` for optional callbacks — trivially copyable views with zero heap allocation.
+  - **Owning stored callbacks**: Use `loia::UniqueFn<Sig, InlineBytes>` (`<loia/unique_fn.h>`, supporting `R(Args...) [const | &&] [noexcept]` with configurable inline SBO, e.g. `loia::UniqueFn<void() && noexcept, 32>` for move-once waiters; also aliased as `music::UniqueFn<Sig>` in `"unique_fn.h"` and `muse::UniqueFn<Sig>` in `"global/unique_fn.h"`) instead of `std::function`. Public `<engrave/...>` headers rely only on `@loia` (including `<engrave/fn.h>` and `<engrave/fs.h>`, which re-exports `<loia/fs.h>`, `<loia/path.h>`, and `<loia/io_error.h>` with Windows UTF-16 `WideString` helpers under `#if defined(_WIN32)`) — never `std::function`, `<filesystem>`, `<system_error>`, JSON, or third-party container headers.
 
 ## Containers and JSON
 
@@ -97,10 +97,10 @@ Use `#pragma once` (never `#ifndef` include guards). Group includes in the follo
 #include <cassert>
 
 // 3. Third-party headers (including <engrave/...> in host code)
-#include <dyn/dyn.h>
 #include <engrave/engrave.h>
 #include <engrave/fs.h>
 #include <loia/algo.h>
+#include <loia/dyn.h>
 #include <loia/rng.h>
 #include <loia/str_view.h>
 #include <loia/variant.h>

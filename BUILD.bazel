@@ -213,7 +213,6 @@ cc_library(
         ":host_publication",
         "@asio",
         "@loia",
-        "@dyn",
     ],
 )
 

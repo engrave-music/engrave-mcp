@@ -21,7 +21,6 @@ SHARED_BAZEL_DEPS = (
     "xclang",
     "loia",
     "cairo",
-    "dyn",
     "fluidsynth",
     "freetype",
     "gtest",

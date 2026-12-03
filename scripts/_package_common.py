@@ -29,7 +29,6 @@ REQUIRED_HOST_NOTICES = (
     "deps/cairo/COPYING",
     "deps/cairo/COPYING-LGPL-2.1",
     "deps/cairo/COPYING-MPL-1.1",
-    "deps/dyn/LICENSE",
     "deps/fluidsynth/LICENSE",
     "deps/harfbuzz/COPYING",
     "deps/harfbuzz/hb-ucd-COPYING",
