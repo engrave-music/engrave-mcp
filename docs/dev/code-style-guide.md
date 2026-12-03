@@ -1,8 +1,8 @@
 # Code Style Guide
 
-This is a concise code style guide shared by `engrave-mcp` and new/refactored code in `vendor/engrave`. Contributors and agents should follow these guidelines unless there is a compelling reason to deviate.
+This is a concise code style guide shared by `engrave-mcp` and `vendor/engrave`. Contributors and agents should follow these guidelines across the entire codebase unless there is a compelling reason to deviate.
 
-If not specified here, follow the style of modern refactored code nearby. Build, formatting, linting, and test commands live in [build.md](build.md) and [validation.md](validation.md), not in this guide.
+If not specified here, follow the style of clean `@loia`/data-oriented code nearby (not inherited MuseScore patterns). Build, formatting, linting, and test commands live in [build.md](build.md) and [validation.md](validation.md), not in this guide.
 
 ## Naming
 
@@ -27,6 +27,7 @@ Use `engrave-music/loia` (`@loia`, `<loia/...>`) across headers and implementati
 - Owned containers & pointers: `loia::Vec<T>` (1.5× growth, `realloc`/`memmove` fast paths via `loia::TriviallyRelocatable<T>`, `Vec::filled(count, val)` for fill construction), `loia::SmallVec<T, N>` (non-self-referential inline storage, `SmallVec::filled(count, val)`), `loia::Ring<T>` (circular deque), `npos`-free `loia::String` (24-byte non-self-referential SSO; `String::repeated(ch, count)` / `append_repeated` / `assign_repeated`), non-null deep-`const` `loia::Box<T>` (use 8-byte niche `loia::Optional<loia::Box<T>>` for nullable ownership, and `loia::move(box).into_raw()` to detach raw pointers), and `loia::Arc<T>`/`loia::Weak<T>`, all backed by the centralized link-time allocator seam (`<loia/alloc.h>`).
 - Formatting, numeric conversion & concurrency: `loia::format` / `loia::format_to` / `loia::StrBuf` (`consteval` format-spec-vs-type checked `<loia/fmt.h>`), `loia::from_chars` / `loia::from_chars_prefix` / `loia::to_chars` / `loia::append_chars` (`<loia/charconv.h>`), `loia::Atomic<T>`, data-owning `loia::Mutex<T>` (and lock-only `loia::Mutex<void>`) with `loia::MutexGuard<T>`, predicate-required `loia::CondVar`, `loia::OnceFlag`/`loia::call_once`, auto-joining `loia::Thread` (with built-in `loia::StopSource`/`loia::StopToken` and explicit `loia::Thread::spawn_detached`), and `loia::Duration`/`loia::TimePoint`/`loia::SteadyClock` alongside wall-clock `loia::SystemTime`/`loia::SystemClock`.
 - OS, filesystem, path, env & I/O: `<loia/path.h>`, `<loia/fs.h>`, `<loia/env.h>`, `<loia/io.h>`, and `<loia/io_error.h>` (`loia::IoError`, `loia::IoErrorCode`, `loia::IoResult`) — UTF-8 everywhere, with Win32 UTF-16 `loia::fs::WideString` helpers isolated inside `<loia/fs.h>` without `<string>`. Prefer `loia::env::get`/`has`/`exe_path` over `std::getenv` and `loia::print`/`println`/`eprint`/`eprintln`/`loia::io::write_stdout`/`write_stderr` over `<cstdio>`.
+- **UTF-8 everywhere**: Use UTF-8 `loia::String` and `loia::StrView` across host and engine internals; never add new UTF-16 `muse::String` / `std::u16string` usage. External UTF-16 belongs strictly at Win32 OS boundaries (already isolated in `<loia/fs.h>`) and XML/legacy-importer ingress decoding.
 - Public `<engrave/...>` headers use `@loia` (`loia::String`, `loia::StrView`, `loia::Vec`, `loia::Span`, `loia::u8`, `loia::Optional`, `loia::Expected`, `loia::Variant`, `loia::Tuple`, `loia::Box`, `<engrave/fn.h>`, `<engrave/fs.h>`) with no JSON, third-party container, or engine-internal leaks.
 
 ### `loia` Contracts
@@ -118,7 +119,7 @@ Host code in `engrave_mcp/` must include only public engine headers under `<engr
 - **Assertions and panic**: Use `<cassert>` `assert(...)` for internal preconditions checked in debug builds, `loia::unreachable()` (`<loia/utility.h>`) for impossible branches, and small local `check(condition, message)` / `panic(message)` helpers for invariants that must stay checked in release builds.
 - **Error handling**: Distinguish the 3 kinds of failures by asking who can act on the failure:
   - **Expected failures** (invalid arguments, malformed score/JSON input, unknown IDs, resource limits, and OS/filesystem/publication failures on caller-supplied paths or runtime caches): the immediate caller acts on it — return `loia::Expected` (`Result<T>` / `loia::IoResult<T>`), never throw.
-  - **Rare failures** (`@asio` coroutine cancellation, legacy engine internals, or store limits where no result channel exists and only a distant recovery boundary can handle the failure): throw a runtime exception.
+  - **Rare failures** (`@asio` coroutine cancellation, unmigrated deep engine internals, or store limits where no result channel exists and only a distant recovery boundary can handle the failure): throw a runtime exception.
   - **Fatal failures** (broken transport stdout, watchdog expiry, owner-thread or global-invariant corruption): no caller can recover — terminate or panic.
 
 ## Redundancy and Comments
@@ -146,6 +147,11 @@ feat(export): add svg vector rendering support
 - Enforces atomic file rename and durable publication at destination.
 ```
 
-## Upstream Engine Code (`vendor/engrave`)
+## Legacy Code Modernization (`vendor/engrave` — One Engine)
 
-Legacy MuseScore code under `vendor/engrave/src/` and `vendor/engrave/muse/` still contains inherited classes and virtual hierarchies until refactored, not because it is off-limits. Structural, ownership, and data-oriented cleanup of legacy engine subsystems is encouraged as long as observable behavior is preserved and verified against the engine gate (`tests/engine_gate.py`) and playback identity harness (`test_playback_dod.py`); newly written or refactored engine code follows [vendor/engrave/docs/code-style-guide.md](../../vendor/engrave/docs/code-style-guide.md).
+`engrave/`, `src/`, and `muse/` in `vendor/engrave` are one owned codebase with zero upstream MuseScore cherry-pickability constraint. Inherited MuseScore classes, virtual hierarchies, UTF-16 `muse::String` usage, and `std::` containers still exist in `src/` and `muse/` only as technical debt awaiting cleanup — never treat them as an off-limits "old engine" layer to wrap around.
+
+- Fix, replace, or delete legacy code directly in place instead of adding adapter layers in `engrave/`.
+- Strip desktop/UI/interactive leftovers (`UndoStack`/`UndoCommand`, cursor/selection/palette, accessibility, messageboxes, UI-only properties, single-implementation DI interfaces, dead compat paths).
+- Dissolve `muse/framework/global` shims into `@loia`, retire UTF-16 `muse::String`/`ByteArray` and `std::` containers in favor of UTF-8 `@loia`, and incrementally replace `EngravingObject`/`EngravingItem` virtual hierarchies and pointer-chasing DOM graphs with typed pools/handles and data-oriented passes.
+- **Tiered parity**: Pure structural/container/ownership refactors must keep all golden artifacts identical (`tests/engine_gate.py` and `test_playback_dod.py`); intentional trims, simplifications, or bugfixes may update goldens when musical fidelity, audio quality, and MuseScore 4.6–5.0 interop are verified and justified. See [vendor/engrave/docs/code-style-guide.md](../../vendor/engrave/docs/code-style-guide.md) and [vendor/engrave/AGENTS.md](../../vendor/engrave/AGENTS.md).

@@ -1,28 +1,36 @@
 # engrave-mcp
 
-Native C++ MCP host for the `engrave` engine, a pinned hard fork of MuseScore
-core (`github.com/engrave-music/engrave`, consumed as the submodule
-`vendor/engrave`).
+Native C++ MCP host for the `engrave` engine, an independent headless engraving
+and playback engine originally forked from MuseScore core
+(`github.com/engrave-music/engrave`, consumed as the submodule `vendor/engrave`).
 
 ## Goal & Scope
 
-- Give LLM agents a tool to compose music, with enough MuseScore interop that
-  agent made scores can be edited by humans in MuseScore and vice versa.
+- Give LLM agents a tool to compose music, with enough MuseScore 4.6–5.0
+  interop that agent-made scores can be edited by humans in MuseScore and vice
+  versa.
 - Full MuseScore compatibility and legacy formats are non-goals: only MuseScore
   4.6+ scores open, and nothing is kept or validated solely because MuseScore
   has it.
+- Keep all supported input/export formats (`.mscz`/`.mscx` 4.6–5.0, MusicXML,
+  MIDI, MNX, Guitar Pro/PowerTab, PDF/PNG/SVG, WAV/FLAC/Opus/MP3) and all
+  music-notation domains, while actively stripping desktop/UI/interactive
+  leftovers (`UndoStack`/`UndoCommand`, interactive cursor/selection/palette,
+  accessibility, messageboxes, UI-only properties, dead compat/DI layers).
 - Native compilation only: no Node.js, WASM, desktop MuseScore install,
   computer use, screenshots, or simulated input.
 
-## Repository & Engine Fork
+## Repository & Engine Independence
 
 - Keep `main` as the only long-lived branch in both repositories; merge and
   delete topic branches, and reserve tags for formal releases (`docs/dev/fork.md`).
-- The engine operates as a hard fork (cherry-picks only, no bulk upstream
-  merges; never force-push fork branches). Pin commits on fork `main` by SHA
-  with no pin tags; push fork `main` before pushing a host commit that bumps
-  `vendor/engrave`, and record the commit range and validation evidence in the
-  host bump commit message.
+- `vendor/engrave` is an **independent engine** with **zero upstream
+  cherry-pickability constraint** (no bulk upstream merges; never force-push
+  `main`). Upstream MuseScore is only a historical origin and occasional
+  behavior/spec reference to re-implement idiomatically in our architecture.
+- Pin commits on `vendor/engrave` `main` by SHA with no pin tags; push engine
+  `main` before pushing a host commit that bumps `vendor/engrave`, and record
+  the commit range and validation evidence in the host bump commit message.
 - Move commits between machines by pushing and fetching branches, never git
   bundles or copied worktrees.
 
@@ -41,16 +49,25 @@ core (`github.com/engrave-music/engrave`, consumed as the submodule
 - Build with `scripts/bbuild.py --profile <release|dist|debug|releasedbg|asan|tsan>` into
   `build/<profile>`. Do not bypass `scripts/bbuild.py`'s shared Bazel caches
   (`build/.bazel_repo_cache` and `build/.bazel_disk_cache`).
-- Legacy engine code is fair game for structural, ownership, and data-oriented
-  refactoring as long as observable behavior does not drift. Preserve subtle
-  music-engraving and playback semantics against an executable baseline rather
-  than rewriting music heuristics blindly. Verify engine changes against the
-  engine gate (`vendor/engrave/tests/gate.py`, wrapped by
-  `tests/engine_gate.py`: `--quick` per step, full gate at milestones and
-  engine bumps) and, for playback changes, the 4-dump identity harness
-  (`vendor/engrave/tests/integration/test_playback_dod.py`). Goldens live in
-  `vendor/engrave/tests/data/golden` with the hash-pinned allow-list in
-  `vendor/engrave/tests/data/golden/allow.json`.
+- **One unified engine (no "old vs. modern" split)**: `engrave/`, `src/`, and
+  `muse/` in `vendor/engrave` are all first-class owned code. Fix, replace, or
+  delete legacy code directly in place instead of building adapter layers
+  around it. Actively dissolve `muse/framework/global` into `@loia`, retire
+  UTF-16 `muse::String`/`ByteArray` and `std::` containers in favor of UTF-8
+  `@loia` everywhere (isolating UTF-16 strictly at Win32 OS and XML/legacy
+  importer ingress seams), strip desktop/UI leftovers, and incrementally
+  replace `EngravingObject`/`EngravingItem` virtual hierarchies and
+  pointer-chasing DOM graphs with typed pools/handles and data-oriented passes.
+- **Tiered parity & validation**: Pure structural, container, and ownership
+  refactors must preserve all 251 golden artifacts identically via the engine
+  gate (`vendor/engrave/tests/gate.py`, wrapped by `tests/engine_gate.py`:
+  `--quick` per step, full gate at milestones and engine bumps) and, for
+  playback changes, the 4-dump identity harness
+  (`vendor/engrave/tests/integration/test_playback_dod.py`). Intentional
+  feature trims, simplifications, or bugfixes may update goldens when musical
+  fidelity, audio quality, and MuseScore 4.6–5.0 interop are verified and the
+  delta is justified. Goldens live in `vendor/engrave/tests/data/golden` with
+  the hash-pinned allow-list in `vendor/engrave/tests/data/golden/allow.json`.
 - Directory hygiene:
   - Pin upstream revisions; keep downloads in ignored `.upstream/` and runtime
     assets in `.runtime/`.

@@ -1,9 +1,10 @@
-# Engine Fork and Branching
+# Engine Repository and Branching
 
 Development spans two repositories: the host (`engrave-mcp`) and the engine
-submodule (`vendor/engrave`, maintained as a hard fork of MuseScore core at
-`https://github.com/engrave-music/engrave`). Both use `main` as the single long-lived
-integration branch and reserve tags for formal releases.
+submodule (`vendor/engrave`, maintained as an independent engine at
+`https://github.com/engrave-music/engrave`, originally forked from MuseScore
+core). Both use `main` as the single long-lived integration branch and reserve
+tags for formal releases.
 
 ## Host Repository (`engrave-mcp`)
 
@@ -17,60 +18,41 @@ integration branch and reserve tags for formal releases.
   topic branch, verify its commits are contained in `main`; preserve unmerged
   work and frozen `upstream/*` reference branches.
 
-## Engine Fork (`vendor/engrave`)
+## Engine Repository (`vendor/engrave`)
 
-`engrave` is a native, headless C++ score engraving and audio playback engine
+`engrave` is a native, headless C++23 score engraving and audio playback engine
 library, free of GUI and desktop dependencies, consumed by the host as a
 shallow submodule.
 
-### Upstream Provenance
+### Historical Provenance & Independence
 
-The fork starts from upstream MuseScore commit `32f0a26e5b`, with the MuseScore
-framework (commit `da3885cb`) absorbed into `muse/`. Development moves forward
-independently; upstream fixes arrive only by cherry-pick and adaptation with the
-upstream SHA, framework origin (if applicable), rationale, and focused test
-evidence.
+`engrave` originated from upstream MuseScore commit `32f0a26e5b`, with the
+MuseScore framework (commit `da3885cb`) absorbed into `muse/`, and later ported
+a bounded set of 5.0 engraving items (`6ddac86873..392fee41ae`, covering
+read/write and layout fixes, user-authored stave-sharing maps, and Jianpu
+numbered notation from `32f0a26e5b..08d70c1a6a`).
 
-### Upstream 5.0 Ports
+Going forward, `engrave` evolves as a **fully independent engine**:
 
-The 44 fork commits in `6ddac86873..392fee41ae` port these items from upstream MuseScore
-`32f0a26e5b..08d70c1a6a`:
-
-1. **Read/write and layout fixes**: `d923bdfee6` (skip duplicate tuplet
-   elements), `5471ed55d1` (#35281, nested tuplet brackets on shared staves),
-   `651875562b` (tuplet tick at construction), `6eb74953a6` (derived
-   `ends_note_anchored_line`), `72360d181f` (chords take no glissandos), and
-   `959c852dab` (Guitar Pro slide glissandos on their start note). The fork
-   adds its own safety for note spanners, excerpts, and grace chords across
-   range and meter rewrites.
-2. **User-authored stave-sharing maps**: PR #35239 (`521a4951d5` through merge
-   `9c58704883`) with the typed parent handling of `3da2b2351b`. Authored maps
-   (`StaveSharingState`) persist on `SharedPart`. Resolved maps, the map
-   indicators (`StaveSharingChange`), and gap rests are layout output in
-   `LayoutDataStore`. Multi-measure rest detection checks authored music and
-   annotations on sharing origins when the shared part has a visible staff,
-   before layout resolves the shared staff's content. Local signatures and
-   breaths can split these rests. Generated shared rests follow the displayed
-   measures, including multi-measure rest overlays.
-   `write470` drops the authored maps, any serialized
-   indicators, and the `staveSharingChangeMinDistance` style, which 4.7.6 does
-   not read.
-3. **Jianpu numbered notation**: `82ba7e5736` (#31626) and `e93f1e4aae`
-   (#35681, missing Jianpu text styles). Digits, octave dots, and duration
-   lines are layout output in `LayoutDataStore`. On a shared Jianpu staff,
-   origins share a voice or a unison only where their keys number the digits
-   alike at the chord, including keys set before the map's range. Authored
-   maps use the destination staff type, and equivalent mode aliases count the
-   digits alike. The 24
-   `jianpu*` styles are in the 4.70 style catalog. `write470` strips them from
-   scores without Jianpu and refuses Jianpu staff types, custom Jianpu key
-   numbering, and `jianpu_number` text-style references
-   (`B470_UNSUPPORTED_FEATURE`). Under the default numbering, which follows the
-   score key, it drops the inactive tonic.
-
-Not ported: `bendAlign` (`a9eb9927`, `457c8a5c`) and the legacy chord-line
-offset conversion of `daa0e5f3`, which the fork does not need because it
-already reads and writes the 5.0 `<o1>`–`<o4>` offsets.
+- **Zero upstream cherry-pickability constraint**: Do not preserve upstream
+  MuseScore file layouts, class hierarchies, container types, UTF-16 strings,
+  or desktop abstractions for merge/cherry-pick ease. If an upstream MuseScore
+  bugfix or engraving behavior is ever desired, read it as a specification and
+  re-implement it idiomatically in our architecture.
+- **One owned codebase**: `engrave/`, `src/`, and `muse/` are all first-class
+  owned code — never treat `src/` or `muse/` as an untouchable upstream layer
+  to wrap around. Actively dissolve `muse/framework/global` into `@loia`,
+  unify on UTF-8 `loia::String`/`StrView`, strip desktop/UI/interactive
+  leftovers (`UndoStack`, cursor/selection/palette/accessibility/messagebox),
+  and incrementally modernize `src/engraving/dom` and `rendering` toward
+  data-oriented pools, handles, and passes.
+- **Tiered parity**: Keep all supported formats (`.mscz`/`.mscx` 4.6–5.0,
+  MusicXML, MIDI, MNX, Guitar Pro/PowerTab, PDF/PNG/SVG, WAV/FLAC/Opus/MP3)
+  and notation domains working cleanly. Pure structural refactors must keep
+  all golden artifacts identical (`tests/gate.py` / `test_playback_dod.py`);
+  intentional trims, simplifications, or bugfixes may update goldens when
+  musical fidelity and MuseScore 4.6–5.0 roundtrip interop are verified and
+  justified.
 
 ### Engine Structure
 
@@ -94,18 +76,18 @@ already reads and writes the 5.0 `<o1>`–`<o4>` offsets.
 - `docs/`: Engine design and contract documentation (`code-style-guide.md`,
   `playback.md`, `playback-harness.md`, `mnx.md`, `write470.md`, `assets.md`).
 
-### Hard-Fork Rules
+### Repository Rules
 
 - **Forward-only history**: `main` tracks `origin/main`
   (`https://github.com/engrave-music/engrave.git`) and moves forward strictly through
   reviewed commits and merges. Force-pushes and rebases of published history are
   prohibited.
-- **Cherry-picks only**: Upstream changes are never merged in bulk. Reference
-  branches `upstream/musescore` and `upstream/muse-framework` are frozen.
+- **No bulk upstream merges**: Reference branches `upstream/musescore` and
+  `upstream/muse-framework` are frozen historical snapshots; never merge them.
 - **Pin by SHA**: Every `vendor/engrave` pin in the host points to a commit on
-  fork `main`. Submodule pins are never tagged.
-- **Branch hygiene**: Topic branches (`feat/...`, `fix/...`) merge into `main`
-  and are deleted.
+  engine `main`. Submodule pins are never tagged.
+- **Branch hygiene**: Topic branches (`feat/...`, `fix/...`, `refactor/...`)
+  merge into `main` and are deleted.
 
 To inspect deeper history in the shallow submodule checkout without altering the
 pin:
