@@ -1,8 +1,14 @@
 # Build and Test
 
 The host and engine are built with **Bazel** (pinned in `.bazelversion`) and a
-hermetic Clang 23 / `libc++` (**xclang**) C++23 toolchain on both Windows and
-Linux (targeting the MSVC ABI on Windows via `@xclang//platforms:x86_64-pc-windows-msvc`).
+hermetic Clang 23 / bundled `libc++` / `compiler-rt` / `lld` (**xclang**) C++23
+toolchain on both Windows (targeting the MSVC ABI via
+`@xclang//platforms:x86_64-pc-windows-msvc`) and Linux (glibc sysroot via
+`x86_64-unknown-linux-gnu`). **Neither MSVC STL nor GCC `libstdc++` is used
+anywhere** — do not analyze or probe code against system MSVC STL or `libstdc++`
+headers (always use Bazel's hermetic `xclang` configuration). Across both host
+and engine, we are actively migrating away from `libc++` to our own zero-STL
+`loia` library (`@loia`, `<loia/...>`).
 Third-party C/C++ modules and `xclang` are resolved via Bzlmod from
 `https://raw.githubusercontent.com/engrave-music/bazel-registry/main` ahead of
 the Bazel Central Registry (`https://bcr.bazel.build/`), configured in

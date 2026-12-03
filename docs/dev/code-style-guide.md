@@ -29,6 +29,31 @@ Use `engrave-music/loia` (`@loia`, `<loia/...>`) across headers and implementati
 - OS, filesystem, path, env & I/O: `<loia/path.h>`, `<loia/fs.h>`, `<loia/env.h>`, `<loia/io.h>`, and `<loia/io_error.h>` (`loia::IoError`, `loia::IoErrorCode`, `loia::IoResult`) — UTF-8 everywhere, with Win32 UTF-16 `loia::fs::WideString` helpers isolated inside `<loia/fs.h>` without `<string>`. Prefer `loia::env::get`/`has`/`exe_path` over `std::getenv` and `loia::print`/`println`/`eprint`/`eprintln`/`loia::io::write_stdout`/`write_stderr` over `<cstdio>`.
 - Public `<engrave/...>` headers use `@loia` (`loia::String`, `loia::StrView`, `loia::Vec`, `loia::Span`, `loia::u8`, `loia::Optional`, `loia::Expected`, `loia::Variant`, `loia::Tuple`, `loia::Box`, `<engrave/fn.h>`, `<engrave/fs.h>`) with no JSON, third-party container, or engine-internal leaks.
 
+### `loia` Contracts
+
+Code in `engrave_mcp/` and `vendor/engrave` using `@loia` types, containers, or algorithms must follow `loia`'s compile-time value and callable contracts (see `docs/contracts.md` in `engrave-music/loia`):
+
+- **Nothrow destructors & moves**: Stored types must have `noexcept` destructors and `noexcept` move operations (`NothrowMoveOrImmovable` / `NothrowRelocatable`). When declaring a copy constructor or copy assignment operator, explicitly `= default` (or mark `noexcept`) the move constructor and move assignment so implicit moves are not suppressed.
+- **Nothrow comparisons, comparators, hashers, and equality**: All `==`/`<` operators on elements or keys, custom `Compare`/`Hash`/`KeyEqual` functors (including transparent overloads), function-pointer comparators (`bool (*)(K, K) noexcept`), and comparator/equality lambdas passed to `loia::sort`, `loia::stable_sort`, `loia::lower_bound`, `loia::upper_bound`, `loia::equal`, `loia::unique`, `BTree*`, `Flat*`, or `Hash*` must be `noexcept`:
+
+```cpp
+loia::sort(items.begin(), items.end(), [](const Item &a, const Item &b) noexcept {
+    return a.id < b.id;
+});
+```
+
+Unary predicates (`find_if`, `erase_if`, `retain`, etc.), visitors, monadic callbacks, constructors, and copies may still throw. Where a comparison itself must throw (e.g., cooperative write-budget polling), use an explicit loop or local helper instead of `loia::equal`/`loia::sort`.
+
+- **Recursive types**: Spell `noexcept` explicitly on defaulted comparison operators (`bool operator==(const Node &) const noexcept = default;`) so `= default` does not probe incomplete self-referential constraints.
+- **Explicit-category `operator<=>`**: `loia` types provide `==`, `!=`, `<`, `<=`, `>`, `>=` and intentionally omit `operator<=>` / `<compare>`. Never write `auto operator<=>(...) = default;` on structs holding `loia::` members; specify the ordering category and `noexcept` explicitly:
+
+```cpp
+friend bool operator==(const Key &, const Key &) noexcept = default;
+friend std::strong_ordering operator<=>(const Key &, const Key &) noexcept = default;
+```
+
+- **Composite associative keys**: Prefer `loia::Pair<A, B>` (or a struct with `noexcept` comparisons) over `std::pair<A, B>` as keys in `BTree*`/`Flat*`/`Hash*` containers.
+
 ## Structs and Data Layout
 
 Always use `struct`, do not use `class` for custom types. This avoids `public:` boilerplate in struct definitions and inheritance lists.

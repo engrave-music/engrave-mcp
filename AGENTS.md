@@ -28,10 +28,16 @@ core (`github.com/engrave-music/engrave`, consumed as the submodule
 
 ## Build, Validation & Workspace
 
-- Build system: Bazel + hermetic `xclang` (C++23). The engine build lives
-  in `vendor/engrave` (`MODULE.bazel`, `BUILD.bazel`, `bazel/`); the host build
-  consumes `@engrave`. Validate on both native Windows (PowerShell, `pixi run`)
-  and native Linux — never use WSL.
+- Build system: Bazel + hermetic `xclang` (Clang 23 + bundled `libc++` +
+  `compiler-rt` + `lld`, C++23) on both Windows (targeting the MSVC ABI via
+  `x86_64-pc-windows-msvc`) and Linux (glibc sysroot via
+  `x86_64-unknown-linux-gnu`). Neither MSVC STL nor GCC `libstdc++` is used
+  anywhere — never analyze, probe, or compile-check against host MSVC STL or
+  `libstdc++` headers. The codebase is actively migrating away from `libc++` to
+  our own zero-STL `loia` library (`@loia`, `<loia/...>`). The engine build
+  lives in `vendor/engrave` (`MODULE.bazel`, `BUILD.bazel`, `bazel/`); the host
+  build consumes `@engrave`. Validate on both native Windows (PowerShell,
+  `pixi run`) and native Linux — never use WSL.
 - Build with `scripts/bbuild.py --profile <release|dist|debug|releasedbg|asan|tsan>` into
   `build/<profile>`. Do not bypass `scripts/bbuild.py`'s shared Bazel caches
   (`build/.bazel_repo_cache` and `build/.bazel_disk_cache`).
@@ -67,6 +73,7 @@ core (`github.com/engrave-music/engrave`, consumed as the submodule
 - Filesystem scope and triage: [docs/dev/scope.md](docs/dev/scope.md)
 - Open defects and limitations: [docs/dev/defects.md](docs/dev/defects.md)
 - Code style guide: [docs/dev/code-style-guide.md](docs/dev/code-style-guide.md)
+- `loia` contracts: `docs/contracts.md` in `github.com/engrave-music/loia` (summary in [code-style-guide.md](docs/dev/code-style-guide.md#loia-contracts))
 
 ## Engineering Discipline
 
@@ -86,6 +93,12 @@ core (`github.com/engrave-music/engrave`, consumed as the submodule
   defects — outdated architecture claims, obsolete quotas, or wrong commands
   poison future agents' assumptions. Update affected docs in the same milestone
   as behavior changes, and fix stale docs whenever spotted.
+- **`loia` contracts**: Types stored in `loia::` sum types and containers must
+  have `noexcept` destructors and `noexcept` move operations; binary `==`/`<`
+  operators, custom comparators, key-equality predicates, and hashers (including
+  lambdas) invoked by `loia::` containers or algorithms must be `noexcept`. See
+  `docs/contracts.md` in `engrave-music/loia` and
+  [docs/dev/code-style-guide.md](docs/dev/code-style-guide.md#loia-contracts).
 - **Commits**: Commit each verified milestone as it is reached. Keep review
   fixes in small follow-up commits; do not defer all commits to the end.
 
