@@ -52,12 +52,13 @@ and playback engine originally forked from MuseScore core
 - **One unified engine (no "old vs. modern" split)**: `engrave/`, `src/`, and
   `muse/` in `vendor/engrave` are all first-class owned code. Fix, replace, or
   delete legacy code directly in place instead of building adapter layers
-  around it. Actively dissolve `muse/framework/global` into `@loia`, retire
-  legacy `muse::String` (now UTF-8 `loia::String`-backed, awaiting dissolution)
-  / `ByteArray` and `std::` containers in favor of direct UTF-8 `@loia`
-  everywhere (isolating UTF-16 strictly at Win32 OS and XML/legacy importer
-  ingress seams), strip desktop/UI leftovers, and incrementally replace
-  `EngravingObject`/`EngravingItem` virtual hierarchies and
+  around it. Actively dissolve remaining `muse/framework/global` shims into
+  `@loia`, keep production code on direct UTF-8 `@loia` + `muse::text_ops`
+  (`muse::String`, `ByteArray`, `AsciiStringView`, `StringList`, and all prod
+  `std::` containers are retired, leaving only polymorphic smart pointers for
+  later phases; UTF-16 stays isolated strictly at Win32 OS and XML/legacy
+  importer ingress seams), strip desktop/UI leftovers, and incrementally
+  replace `EngravingObject`/`EngravingItem` virtual hierarchies and
   pointer-chasing DOM graphs with typed pools/handles and data-oriented passes.
 - **Tiered parity & validation**: Pure structural, container, and ownership
   refactors must preserve all 251 golden artifacts identically via the engine
