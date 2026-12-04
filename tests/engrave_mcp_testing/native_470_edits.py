@@ -230,8 +230,14 @@ async def live_edits(args, root, output, binary, assets, oracle_env):
                                     ok=False,
                                 )
                                 require(
-                                    bad["error"]["op_index"] == 1 and bad["error"]["applied"] == 1,
-                                    "batch failed at wrong operation or reported wrong applied count",
+                                    bad["error"]["op_index"] == 1 and bad["error"]["applied"] == 0,
+                                    "atomic batch failed at wrong operation or reported non-zero applied count",
+                                )
+                                after_failed = await notes()
+                                require(
+                                    after_failed["elements"] == clean["elements"]
+                                    and after_failed["revision"] == revision,
+                                    "failed atomic batch mutated the score",
                                 )
                                 restored = await call(
                                     "restore_checkpoint",
@@ -241,7 +247,7 @@ async def live_edits(args, root, output, binary, assets, oracle_env):
                                 after = await notes()
                                 require(
                                     after["elements"] == clean["elements"],
-                                    "restore_checkpoint did not revert failed batch edits",
+                                    "restore_checkpoint did not preserve clean state after failed atomic batch",
                                 )
                                 record["failed_batch_unchanged"] = True
                             warning_ids = {e.findtext("eid") for e in tree.findall(".//Tie")}

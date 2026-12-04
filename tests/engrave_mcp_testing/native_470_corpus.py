@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 from decimal import Decimal
@@ -27,6 +28,79 @@ FERMATA_RESTORE = {
     "repeat72.mscx": (1, 3840),
     "repeat_with_2_voltas.mscx": (1, 3840),
 }
+
+# Frozen MuseScore 4.7.6 oracle emits legacy English UI labels for subtypes,
+# whereas Phase 3 canonicalized current semantic_dump subtypes to XML/SMuFL tokens.
+LEGACY_ORACLE_SUBTYPES: dict[tuple[str, str], str] = {
+    ("BarLine", "Single barline"): "normal",
+    ("BarLine", "Double barline"): "double",
+    ("BarLine", "Final barline"): "end",
+    ("Breath", "Breath mark (tick-like)"): "breathMarkTick",
+    ("Expression", "Expression"): "expression",
+    ("Fermata", "Fermata above"): "fermataAbove",
+    ("FiguredBass", "Default"): "default",
+    ("HairPin", "Crescendo hairpin"): "crescendo",
+    ("Harmony", "Chord symbol"): "standard",
+    ("InstrumentChange", "Instrument change"): "instrument_change",
+    ("Jump", "Da Capo al Fine"): "dcalfine",
+    ("LayoutBreak", "System break"): "line",
+    ("Marker", "Fine"): "fine",
+    ("Marker", "Segno"): "segno",
+    ("Ottava", "8va alta"): "8va",
+    ("RehearsalMark", "Rehearsal mark"): "rehearsal_mark",
+    ("Slur", "Solid"): "solid",
+    ("StaffText", "Staff"): "staff",
+    (
+        "Symbol",
+        "Right hand, 3 ranks, 8' stop + upper tremolo 8' stop + 16' stop (accordion)",
+    ): "accdnRH3RanksAccordion",
+    ("SystemText", "System"): "system",
+    ("Tempo", "Tempo"): "tempo",
+}
+
+LEGACY_ORACLE_CHORD_ELEMENTS: dict[str, str] = {
+    "Arpeggio:Arpeggio": "Arpeggio:0",
+    "Arpeggio:Up arpeggio": "Arpeggio:1",
+    "ChordLine:Fall": "ChordLine:1",
+    "TremoloSingleChord:Eighth through stem": "TremoloSingleChord:r8",
+}
+
+
+def _normalize_item_subtype(item: dict) -> None:
+    item_type = item.get("type")
+    subtype = item.get("subtype")
+    if isinstance(item_type, str) and isinstance(subtype, str):
+        mapped = LEGACY_ORACLE_SUBTYPES.get((item_type, subtype))
+        if mapped is not None:
+            item["subtype"] = mapped
+
+
+def _normalize_score_body(body: dict) -> None:
+    for key in ("annotations", "segmentElements", "spanners"):
+        for item in body.get(key, ()):
+            _normalize_item_subtype(item)
+    for measure in body.get("measures", ()):
+        for item in measure.get("elements", ()):
+            _normalize_item_subtype(item)
+    for staff in body.get("events", ()):
+        for voice in staff:
+            for event in voice:
+                if "elements" in event:
+                    event["elements"] = [LEGACY_ORACLE_CHORD_ELEMENTS.get(elem, elem) for elem in event["elements"]]
+                for note in event.get("notes", ()):
+                    for item in note.get("elements", ()):
+                        _normalize_item_subtype(item)
+
+
+def normalize_oracle_legacy_subtypes(actual: dict) -> dict:
+    """Map exact legacy 4.7.6 UI subtype labels to Phase 3 canonical tokens."""
+    normalized = copy.deepcopy(actual)
+    _normalize_score_body(normalized)
+    for excerpt in normalized.get("excerpts", ()):
+        score = excerpt.get("score")
+        if isinstance(score, dict):
+            _normalize_score_body(score)
+    return normalized
 
 
 def read_semantics(data):
@@ -119,7 +193,7 @@ async def corpus_parity(args, session, output, binary, assets, oracle_env):
                     require(proc.returncode == 0, f"oracle exited {proc.returncode}")
                     require(not diagnostics, f"unexpected oracle diagnostics: {diagnostics}")
                     actual = read_semantics(proc.stdout)
-                    compare_semantics(expected, actual)
+                    compare_semantics(expected, normalize_oracle_legacy_subtypes(actual))
                     if name == BLANK_PIANO:
                         check_blank_piano(path, actual)
                     result["oracle_matched"] = True
