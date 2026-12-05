@@ -61,11 +61,14 @@ and playback engine originally forked from MuseScore core
   seams), strip desktop/UI leftovers, and build on the retired DOM vtable layer
   (`!__is_polymorphic(EngravingObject)` at 72 B, `EngravingItem` at 160 B,
   `ItemLayoutData` <= 144 B, static `ElementType` dispatch tables + C++20
-  destroying delete) and retired layout-owned artifact DOM layer (38 classes
+  destroying delete), retired layout-owned artifact DOM layer (38 classes
   replaced by value structs on owner `LayoutData`, 48 B tagged `ShapeElement`,
   `PaintSortEntry` paint pipeline, `RetireScope`/`shape_borrowers_` deleted;
-  105 concrete DOM types remaining) toward a dense score backbone, typed
-  generational pools/handles, and pool checkpointing rollback.
+  105 concrete DOM types remaining), and completed dense score backbone (value
+  `Measure::mstaves_`, dense `MeasureBaseList` + 4 B `ticks_`, dense
+  `SegmentList` + `SegmentKey`, compact bitmask + `SmallVec` `Segment::elist_`
+  - lazy `pre_appended_items_`) toward typed generational DOM pools/handles and
+    pool checkpointing rollback.
 - **Tiered parity & validation**: Pure structural, container, and ownership
   refactors must preserve all 251 golden artifacts identically via the engine
   gate (`vendor/engrave/tests/gate.py`, wrapped by `tests/engine_gate.py`:
