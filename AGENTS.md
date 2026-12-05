@@ -59,10 +59,13 @@ and playback engine originally forked from MuseScore core
   are retired in favor of `loia::Box`/`loia::Arc` and transitional `OwnedPtr<T>`;
   UTF-16 stays isolated strictly at Win32 OS and XML/legacy importer ingress
   seams), strip desktop/UI leftovers, and build on the retired DOM vtable layer
-  (`!__is_polymorphic(EngravingObject)` at 72 B with static `ElementType`
-  dispatch tables + C++20 destroying delete) toward layout-owned DOM
-  elimination, a dense score backbone, and typed generational pools/handles
-  with data-oriented passes.
+  (`!__is_polymorphic(EngravingObject)` at 72 B, `EngravingItem` at 160 B,
+  `ItemLayoutData` <= 144 B, static `ElementType` dispatch tables + C++20
+  destroying delete) and retired layout-owned artifact DOM layer (38 classes
+  replaced by value structs on owner `LayoutData`, 48 B tagged `ShapeElement`,
+  `PaintSortEntry` paint pipeline, `RetireScope`/`shape_borrowers_` deleted;
+  105 concrete DOM types remaining) toward a dense score backbone, typed
+  generational pools/handles, and pool checkpointing rollback.
 - **Tiered parity & validation**: Pure structural, container, and ownership
   refactors must preserve all 251 golden artifacts identically via the engine
   gate (`vendor/engrave/tests/gate.py`, wrapped by `tests/engine_gate.py`:
