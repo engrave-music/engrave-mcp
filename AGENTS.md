@@ -59,16 +59,21 @@ and playback engine originally forked from MuseScore core
   are retired in favor of `loia::Box`/`loia::Arc` and transitional `OwnedPtr<T>`;
   UTF-16 stays isolated strictly at Win32 OS and XML/legacy importer ingress
   seams), strip desktop/UI leftovers, and build on the retired DOM vtable layer
-  (`!__is_polymorphic(EngravingObject)` at 72 B, `EngravingItem` at 160 B,
-  `ItemLayoutData` <= 144 B, static `ElementType` dispatch tables + C++20
+  (`!__is_polymorphic(EngravingObject)` at 48 B, `EngravingItem` at 136 B,
+  `Segment` at 360 B, `ItemLayoutData` <= 144 B, `SourceHandle` at 16 B,
+  `DomId` at 8 B, static `ElementType` dispatch tables + pool-aware C++20
   destroying delete), retired layout-owned artifact DOM layer (38 classes
   replaced by value structs on owner `LayoutData`, 48 B tagged `ShapeElement`,
   `PaintSortEntry` paint pipeline, `RetireScope`/`shape_borrowers_` deleted;
-  105 concrete DOM types remaining), and completed dense score backbone (value
+  105 concrete DOM types remaining), completed dense score backbone (value
   `Measure::mstaves_`, dense `MeasureBaseList` + 4 B `ticks_`, dense
   `SegmentList` + `SegmentKey`, compact bitmask + `SmallVec` `Segment::elist_`
-  - lazy `pre_appended_items_`) toward typed generational DOM pools/handles and
-    pool checkpointing rollback.
+  - lazy `pre_appended_items_`), and completed typed generational DOM
+    pools/handles (all 105 concrete DOM types in `TypedDomPool<T>` via
+    `DomPoolStore` + `LayoutDomPool`, `EIDRegister` & `LinkGroupPool` unified on
+    8 B `DomId`, 0 raw stored authored DOM pointers across all 105 concrete DOM
+    classes) toward Phase 6E engine-level `ScoreCheckpoint` rollback retiring
+    `EditDeltaLog` + `RollbackSnapshot`.
 - **Tiered parity & validation**: Pure structural, container, and ownership
   refactors must preserve all 251 golden artifacts identically via the engine
   gate (`vendor/engrave/tests/gate.py`, wrapped by `tests/engine_gate.py`:
