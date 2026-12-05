@@ -54,12 +54,15 @@ and playback engine originally forked from MuseScore core
   delete legacy code directly in place instead of building adapter layers
   around it. Actively dissolve remaining `muse/framework/global` shims into
   `@loia`, keep production code on direct UTF-8 `@loia` + `muse::text_ops`
-  (`muse::String`, `ByteArray`, `AsciiStringView`, `StringList`, and all prod
-  `std::` containers are retired, leaving only polymorphic smart pointers for
-  later phases; UTF-16 stays isolated strictly at Win32 OS and XML/legacy
-  importer ingress seams), strip desktop/UI leftovers, and incrementally
-  replace `EngravingObject`/`EngravingItem` virtual hierarchies and
-  pointer-chasing DOM graphs with typed pools/handles and data-oriented passes.
+  (`muse::String`, `ByteArray`, `AsciiStringView`, `StringList`, all prod
+  `std::` containers, and prod `std::unique_ptr`/`std::shared_ptr`/`std::weak_ptr`
+  are retired in favor of `loia::Box`/`loia::Arc` and transitional `OwnedPtr<T>`;
+  UTF-16 stays isolated strictly at Win32 OS and XML/legacy importer ingress
+  seams), strip desktop/UI leftovers, and build on the retired DOM vtable layer
+  (`!__is_polymorphic(EngravingObject)` at 72 B with static `ElementType`
+  dispatch tables + C++20 destroying delete) toward layout-owned DOM
+  elimination, a dense score backbone, and typed generational pools/handles
+  with data-oriented passes.
 - **Tiered parity & validation**: Pure structural, container, and ownership
   refactors must preserve all 251 golden artifacts identically via the engine
   gate (`vendor/engrave/tests/gate.py`, wrapped by `tests/engine_gate.py`:
