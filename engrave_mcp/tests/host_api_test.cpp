@@ -2815,7 +2815,7 @@ TEST(HostApi, ToolContractLiveExportAndCancellation) {
     const auto selected_path = retained->soundfonts[0].copy;
     const Json phrase_lane = json_obj({{"measure", 1}, {"content", "Eb4"}});
 
-    const auto export_doc = json_at(ok(host, "score_create", music::make_object()), "document");
+    const auto export_doc = json_at(ok(host, "score_create", json_obj({{"measures", 1}})), "document");
     ASSERT_TRUE(
         json_as<bool>(json_at(host.write_phrase(json_obj({{"document", export_doc}, {"lanes", music::json_array({phrase_lane})}})), "ok")));
     loia::Vec<loia::String> selectors = loia::Vec<loia::String>::of(
