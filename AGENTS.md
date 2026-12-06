@@ -68,12 +68,13 @@ and playback engine originally forked from MuseScore core
   105 concrete DOM types remaining), completed dense score backbone (value
   `Measure::mstaves_`, dense `MeasureBaseList` + 4 B `ticks_`, dense
   `SegmentList` + `SegmentKey`, compact bitmask + `SmallVec` `Segment::elist_`
-  - lazy `pre_appended_items_`), and completed typed generational DOM
+  - lazy `pre_appended_items_`), completed typed generational DOM
     pools/handles (all 105 concrete DOM types in `TypedDomPool<T>` via
     `DomPoolStore` + `LayoutDomPool`, `EIDRegister` & `LinkGroupPool` unified on
     8 B `DomId`, 0 raw stored authored DOM pointers across all 105 concrete DOM
-    classes) toward Phase 6E engine-level `ScoreCheckpoint` rollback retiring
-    `EditDeltaLog` + `RollbackSnapshot`.
+    classes), and completed Phase 6E engine-level `ScoreCheckpoint` rollback
+    (universal shallow pool snapshots with COW `meta_tags_`/`automation_data_`,
+    retiring `EditDeltaLog`, `RollbackSnapshot`, and `MscMemoryArchive`).
 - **Tiered parity & validation**: Pure structural, container, and ownership
   refactors must preserve all 251 golden artifacts identically via the engine
   gate (`vendor/engrave/tests/gate.py`, wrapped by `tests/engine_gate.py`:
