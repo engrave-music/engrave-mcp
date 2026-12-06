@@ -333,20 +333,26 @@ jobs:
           "$py" tests/integration/test_transport.py "$build/engrave-mcp" "$RUNNER_TEMP/transport.json"
           "$py" tests/integration/test_audio_lane.py --binary "$build/engrave-mcp-test" --resources "$assets" \
             --soundfont "$sine" --output "$RUNNER_TEMP/audio-lane"
+          pids=()
           for shard in 0 1 2 3; do
             work="$RUNNER_TEMP/core-$shard"
             mkdir -p "$work/tmp"
             (cd "$work" && TMPDIR="$work/tmp" GTEST_TOTAL_SHARDS=4 GTEST_SHARD_INDEX="$shard" \
               "$build/engrave_core_tests" --assets="$assets" --golden-corpus="$data/golden" \
-              --inputs-corpus="$data" --python="$py" --mnx-out="$RUNNER_TEMP/mnx-export")
+              --inputs-corpus="$data" --mnx-out="$RUNNER_TEMP/mnx-export") &
+            pids+=($!)
           done
+          for pid in "${pids[@]}"; do wait "$pid"; done
+          pids=()
           for shard in 0 1; do
             work="$RUNNER_TEMP/output-$shard"
             mkdir -p "$work/tmp"
             (cd "$work" && TMPDIR="$work/tmp" GTEST_TOTAL_SHARDS=2 GTEST_SHARD_INDEX="$shard" \
               "$build/engrave_output_test" --assets="$assets" --corpus="$data/golden" \
-              --corpus="$data/audio" --soundfont="$sine" --soundfont="$sine_alt" --native-fonts="$fonts")
+              --corpus="$data/audio" --soundfont="$sine" --soundfont="$sine_alt" --native-fonts="$fonts") &
+            pids+=($!)
           done
+          for pid in "${pids[@]}"; do wait "$pid"; done
 
       - name: Check sanitizer reports from child processes
         if: ${{ !cancelled() }}
@@ -450,13 +456,17 @@ jobs:
           "$py" tests/integration/test_transport.py "$build/engrave-mcp" "$RUNNER_TEMP/transport.json"
           "$py" tests/integration/test_audio_lane.py --binary "$build/engrave-mcp-test" --resources "$assets" \
             --soundfont "$sine" --output "$RUNNER_TEMP/audio-lane"
+          pids=()
           for shard in 0 1; do
             work="$RUNNER_TEMP/tsan-output-$shard"
             mkdir -p "$work/tmp"
             (cd "$work" && TMPDIR="$work/tmp" GTEST_TOTAL_SHARDS=2 GTEST_SHARD_INDEX="$shard" \
-              "$build/engrave_output_test" --assets="$assets" --corpus="$data/golden" \
-              --corpus="$data/audio" --soundfont="$sine" --soundfont="$sine_alt" --native-fonts="$fonts")
+              "$build/engrave_output_test" --gtest_filter="AudioInternal.*:Output.ParallelPng*:RuntimeAssets.*" \
+              --assets="$assets" --corpus="$data/golden" \
+              --corpus="$data/audio" --soundfont="$sine" --soundfont="$sine_alt" --native-fonts="$fonts") &
+            pids+=($!)
           done
+          for pid in "${pids[@]}"; do wait "$pid"; done
 
       - name: Check sanitizer reports from child processes
         if: ${{ !cancelled() }}
