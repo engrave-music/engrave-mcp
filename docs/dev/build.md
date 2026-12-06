@@ -238,11 +238,10 @@ build/release/engrave-mcp.exe --resources .runtime/assets `
 build any needed targets with `scripts/bbuild.py`:
 
 ```powershell
-pixi run --locked python scripts/bbuild.py --profile release -j 12 build live_export_test staging_test semantic_dump
+pixi run --locked python scripts/bbuild.py --profile release -j 12 build staging_test semantic_dump
 # On Linux, add publication_test; for the full engine test closure, build engine_tests.
 ```
 
-- `live_export_test`: direct engine live export oracle
 - `staging_test`: staging folder permissions and DACL tests
 - `publication_test`: Linux fsync ordering and failure injection tests
 - `semantic_dump`: engine dump tool used by golden and semantic checks

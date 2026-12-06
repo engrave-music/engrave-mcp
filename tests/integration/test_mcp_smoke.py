@@ -10,8 +10,8 @@ from pathlib import Path
 
 import numpy as np
 import soundfile as sf
-from engrave_mcp_testing.musicxml_notes import canonical_notes
 from engrave_mcp_testing.paths import REPO_ROOT, load_tools_by_name
+from engrave_testing.export_formats import canonical_notes
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 

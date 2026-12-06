@@ -19,6 +19,7 @@ SPEC.loader.exec_module(bbuild)
 
 class BBuildTests(unittest.TestCase):
     def test_resolve_targets_maps_host_engine_and_registry_check(self):
+        self.assertNotIn("live_export_test", bbuild.HOST_TARGETS)
         labels = bbuild.resolve_targets(["engrave_mcp", "registry_check", "semantic_dump", "//:staging_test"])
         self.assertEqual(
             labels,
@@ -187,6 +188,7 @@ class BBuildTests(unittest.TestCase):
                 else "+runtime_dynamic_libraries"
             )
             self.assertIn(f"--output_groups={expected_groups}", cmd)
+            self.assertIn("--nobuild_event_json_file_path_conversion", cmd)
 
         for rc_path in (
             REPO_ROOT / "bazel/engrave_mcp.bazelrc",
@@ -434,6 +436,35 @@ class BBuildTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 bbuild.prune_disk_cache(link, max_bytes=1)
             self.assertTrue(victim.is_file())
+
+    def test_cache_dir_env_overrides(self):
+        with tempfile.TemporaryDirectory() as directory:
+            custom_repo = Path(directory) / "shared-repo-cache"
+            custom_disk = Path(directory) / "shared-disk-cache"
+            seen: list[list[str]] = []
+
+            def fake_call(cmd, **kwargs):
+                seen.append(cmd)
+                return 0
+
+            with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "ENGRAVE_BAZEL_REPO_CACHE": str(custom_repo),
+                        "ENGRAVE_BAZEL_DISK_CACHE": str(custom_disk),
+                    },
+                    clear=False,
+                ),
+                patch.object(bbuild, "find_bazel", return_value="fake-bazel"),
+                patch.object(bbuild.subprocess, "call", side_effect=fake_call),
+            ):
+                rc = bbuild.main(["--profile", "release", "fetch", "engrave_mcp"])
+
+            self.assertEqual(rc, 0)
+            self.assertEqual(len(seen), 1)
+            self.assertIn(f"--repository_cache={custom_repo.resolve()}", seen[0])
+            self.assertIn(f"--disk_cache={custom_disk.resolve()}", seen[0])
 
 
 if __name__ == "__main__":

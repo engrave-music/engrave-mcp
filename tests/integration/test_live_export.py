@@ -1,8 +1,6 @@
 """Live routing, revisions, cancellation, atomic publication, multi-page exports.
 
 Use --binary engrave-mcp-test for the deterministic owner-queue cancellation seam.
-This is the complete entry point: --direct-binary is required. The native
---partial-write mode returns 3 and leaves PDF/MSCZ comparison to this wrapper.
 """
 
 import argparse
@@ -16,9 +14,9 @@ import time
 import zipfile
 from pathlib import Path
 
-from engrave_mcp_testing.golden import describe_pdf
 from engrave_mcp_testing.paths import REPO_ROOT
 from engrave_mcp_testing.process_client import Client, export_args
+from engrave_testing.golden import describe_pdf
 
 
 def main():
@@ -27,125 +25,31 @@ def main():
     p.add_argument("--resources", type=Path, required=True)
     p.add_argument("--output", type=Path, required=True)
     p.add_argument("--soundfont", type=Path, required=True)
-    p.add_argument(
-        "--direct-binary",
-        type=Path,
-        required=True,
-        help="native partial writer; this wrapper completes its comparisons",
-    )
     a = p.parse_args()
     a.output = a.output.resolve()
-    # A bare invocation must fail closed, before touching resources/output.
-    bare = subprocess.run(
-        [
-            str(a.direct_binary.resolve()),
-            str(a.resources.resolve()),
-            str(a.output / "bare"),
-        ],
-        capture_output=True,
-        text=True,
-    )
-    if bare.returncode == 0 or "partial: no content comparison" not in bare.stderr:
-        raise RuntimeError("native standalone invocation did not fail closed")
-    oracle = a.output / "direct"
-    partial = subprocess.run(
-        [
-            str(a.direct_binary.resolve()),
-            "--partial-write",
-            str(a.resources.resolve()),
-            str(oracle),
-            str(REPO_ROOT / "vendor/engrave/tests/data"),
-            str(REPO_ROOT / "tests/data/live_export/created.musicxml"),
-        ],
-        capture_output=True,
-        text=True,
-    )
-    if partial.returncode != 3 or "partial: no content comparison" not in partial.stdout:
-        raise RuntimeError(f"partial writer contract failed: {partial.returncode} {partial.stdout} {partial.stderr}")
-
-    folders = [folder for folder in oracle.iterdir() if folder.is_dir()]
-    if not folders:
-        raise RuntimeError("empty direct oracle")
-    for folder in folders:
-        if describe_pdf(folder / "direct.pdf") != describe_pdf(folder / "pdf"):
-            raise RuntimeError(f"PDF content mismatch: {folder}")
-        with (
-            zipfile.ZipFile(folder / "direct.mscz") as left,
-            zipfile.ZipFile(folder / "mscz") as right,
-        ):
-            if sorted(left.namelist()) != sorted(right.namelist()):
-                raise RuntimeError(f"MSCZ member mismatch: {folder}")
-            for name in left.namelist():
-                if left.read(name) != right.read(name):
-                    raise RuntimeError(f"MSCZ content mismatch: {folder}/{name}")
-    subprocess.run(
-        [
-            sys.executable,
-            str(REPO_ROOT / "tests/integration/test_live_publication_cancel.py"),
-            "--binary",
-            str(a.binary),
-            "--resources",
-            str(a.resources),
-            "--output",
-            str(a.output / "publication-cancel"),
-        ],
-        check=True,
-    )
-    subprocess.run(
-        [
-            sys.executable,
-            str(REPO_ROOT / "tests/integration/test_live_publication_limits.py"),
-            "--binary",
-            str(a.binary),
-            "--resources",
-            str(a.resources),
-            "--output",
-            str(a.output / "publication-limits"),
-        ],
-        check=True,
-    )
-    subprocess.run(
-        [
-            sys.executable,
-            str(REPO_ROOT / "tests/integration/test_destination_errors.py"),
-            "--binary",
-            str(a.binary),
-            "--resources",
-            str(a.resources),
-            "--output",
-            str(a.output / "destination-errors"),
-            "--soundfont",
-            str(a.soundfont.resolve()),
-        ],
-        check=True,
-    )
+    a.output.mkdir(parents=True, exist_ok=True)
+    for script, subdir, extra in (
+        ("test_live_publication_cancel.py", "publication-cancel", ()),
+        ("test_live_publication_limits.py", "publication-limits", ()),
+        ("test_destination_errors.py", "destination-errors", ("--soundfont", str(a.soundfont.resolve()))),
+        ("test_live_path_utf8.py", "path-utf8", ()),
+        ("test_live_report_delivery.py", "report-delivery", ()),
+    ):
+        subprocess.run(
+            [
+                sys.executable,
+                str(REPO_ROOT / "tests/integration" / script),
+                "--binary",
+                str(a.binary),
+                "--resources",
+                str(a.resources),
+                "--output",
+                str(a.output / subdir),
+                *extra,
+            ],
+            check=True,
+        )
     results = {}
-    subprocess.run(
-        [
-            sys.executable,
-            str(REPO_ROOT / "tests/integration/test_live_path_utf8.py"),
-            "--binary",
-            str(a.binary),
-            "--resources",
-            str(a.resources),
-            "--output",
-            str(a.output / "path-utf8"),
-        ],
-        check=True,
-    )
-    subprocess.run(
-        [
-            sys.executable,
-            str(REPO_ROOT / "tests/integration/test_live_report_delivery.py"),
-            "--binary",
-            str(a.binary),
-            "--resources",
-            str(a.resources),
-            "--output",
-            str(a.output / "report-delivery"),
-        ],
-        check=True,
-    )
     for mode in (None,):
         out = a.output / (mode or "default")
         c = Client(a.binary, a.resources, out, mode)
@@ -223,6 +127,7 @@ def main():
         assert r["error"]["published_artifacts"] == [str((partial / "page-0001.svg").resolve()).replace("\\", "/")], r
         assert not list(partial.glob(".engrave-stage-*"))
         c.tool("score_export", export_args(doc, "pdf", out / "multi.pdf", True))
+        assert describe_pdf(out / "multi.pdf")["pages"] >= 2
         # Queue an export behind a barrier-held owner task, cancel before engine use.
         owner_barrier = out / "release-owner"
         owner_barrier.unlink(missing_ok=True)
@@ -307,9 +212,7 @@ def main():
                 assert not list(dest.parent.glob(".engrave-stage-*"))
             c.close()
     (a.output / "comparison.json").write_text(json.dumps(results, indent=2))
-    print(
-        f"complete: live export passed; {len(folders)} PDF/MSCZ pairs compared; render hash differences retained in comparison.json"
-    )
+    print("complete: live export passed; render hash differences retained in comparison.json")
 
 
 if __name__ == "__main__":

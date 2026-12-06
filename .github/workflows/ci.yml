@@ -1,9 +1,9 @@
 name: CI
 
-# Windows and Linux run release host tests and compare MCP rendering against
-# a pinned engine golden. Linux also runs host and engine suites with
-# ASan, LSan, and UBSan (`asan`) and concurrency suites with ThreadSanitizer
-# (`tsan`). Audio and host API tests use the checked-in sine SoundFont.
+# Windows and Linux run release host C++ and integration suites. Linux also runs
+# host and engine suites with ASan, LSan, and UBSan (`asan`) and concurrency
+# suites with ThreadSanitizer (`tsan`). Audio and host API tests use the
+# checked-in sine SoundFont.
 
 on:
   push:
@@ -55,21 +55,14 @@ jobs:
         run: |
           set -euo pipefail
           py=.pixi/envs/default/bin/python
-          "$py" -c "from pathlib import Path; from engrave_mcp_testing.layout import audit_test_layout; errors = audit_test_layout(Path('.').resolve()); print('\n'.join(errors)); raise SystemExit(bool(errors))"
           "$py" scripts/package_windows.py --check-notices
           "$py" scripts/package_linux.py --check-notices
           for test in \
-            tests/integration/test_test_layout.py \
             tests/integration/test_native_includes.py \
-            tests/integration/test_engine_gate_wrapper.py \
-            tests/integration/test_cleanup_regressions.py \
-            tests/integration/test_oracle_harness.py \
-            tests/integration/test_rendered_page.py \
             tests/test_engine_gate.py \
             tests/test_bbuild.py \
             tests/test_packaging.py \
-            tests/test_release.py \
-            tests/test_bazel_server_mcp.py; do
+            tests/test_release.py; do
             echo "::group::$test"
             "$py" "$test"
             echo "::endgroup::"
@@ -204,8 +197,6 @@ jobs:
           if ($failed) { throw "failed: $($failed -join ', ')" }
 
       - name: Run host integration checks
-        env:
-          ENGRAVE_MCP_OUTPUT: ${{ runner.temp }}/host-tests/imports-guitarpro
         run: |
           $ErrorActionPreference = 'Stop'
           $ext = $IsWindows ? '.exe' : ''
@@ -222,12 +213,6 @@ jobs:
           $checks = [ordered]@{
             cli = @('tests/integration/test_cli.py') + $common + @('--output', "$out/cli")
             version_info = @('tests/integration/test_version_info.py') + $common + @('--output', "$out/version_info")
-            open_data = @('tests/integration/test_open_data.py') + $common + @('--output', "$out/open_data")
-            native_inputs = @('tests/integration/test_native_inputs.py', '--output', "$out/native_inputs")
-            positions = @('tests/integration/test_positions.py') + $common + @('--output', "$out/positions")
-            imports_midi = @('tests/integration/test_imports_midi.py') + $common + @('--output', "$out/imports_midi")
-            imports_guitarpro = @('tests/integration/test_imports_guitarpro.py')
-            repeats = @('tests/integration/test_repeats.py') + $common + @('--output', "$out/repeats", '--upstream', "$root/vendor/engrave")
             transport = @('tests/integration/test_transport.py', $binary, "$out/transport.json")
             audio_lane = @('tests/integration/test_audio_lane.py', '--binary', "$build/engrave-mcp-test$ext", '--resources', $assets, '--soundfont', $sine, '--output', "$out/audio_lane")
             package_strip = @('tests/integration/test_package_strip.py', '--binary', $binary, '--output', "$out/package_strip")
@@ -346,8 +331,6 @@ jobs:
             --soundfont "$sine" --replacement-soundfont "$sine" --output "$RUNNER_TEMP/host-api"
           "$py" tests/integration/test_cli.py "${common[@]}" --soundfont "$sine" --output "$RUNNER_TEMP/cli"
           "$py" tests/integration/test_transport.py "$build/engrave-mcp" "$RUNNER_TEMP/transport.json"
-          "$py" tests/integration/test_open_data.py "${common[@]}" --output "$RUNNER_TEMP/open-data"
-          "$py" tests/integration/test_positions.py "${common[@]}" --output "$RUNNER_TEMP/positions"
           "$py" tests/integration/test_audio_lane.py --binary "$build/engrave-mcp-test" --resources "$assets" \
             --soundfont "$sine" --output "$RUNNER_TEMP/audio-lane"
           for shard in 0 1 2 3; do

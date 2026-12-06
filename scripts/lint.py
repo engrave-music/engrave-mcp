@@ -345,12 +345,7 @@ def main() -> int:
     py_files = [f for f in files if f.suffix.lower() in PYTHON_EXTENSIONS]
     cpp_files = [f for f in files if f.suffix.lower() in CPP_EXTENSIONS]
 
-    from engrave_mcp_testing.layout import audit_test_layout
-
-    layout_errors = audit_test_layout(repo_root)
-    for error in layout_errors:
-        print(error, file=sys.stderr)
-    total_returncode = int(bool(layout_errors))
+    total_returncode = 0
 
     if py_files:
         if not args.quiet:

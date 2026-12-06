@@ -30,7 +30,6 @@ HOST_TARGETS: dict[str, list[str]] = {
     "engrave_mcp_test": ["//:engrave-mcp-test"],
     "engrave-mcp-test": ["//:engrave-mcp-test"],
     "host_api_test": ["//:host_api_test"],
-    "live_export_test": ["//:live_export_test"],
     "staging_test": ["//:staging_test"],
     "publication_test": ["//:publication_test"],
     "registry_dump": ["//:registry_dump"],
@@ -442,6 +441,13 @@ def prune_disk_cache(disk_cache: Path, max_bytes: int) -> tuple[int, int, int]:
     return (before_bytes, after_bytes, removed)
 
 
+def resolve_cache_dir(root: Path, env_var: str, default_rel: str) -> Path:
+    override = os.environ.get(env_var, "").strip()
+    if override:
+        return Path(override).expanduser().resolve()
+    return root / default_rel
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile", choices=PROFILES, default="release")
@@ -472,7 +478,7 @@ def main(argv: list[str] | None = None) -> int:
             rc = subprocess.call([bazel, "shutdown"], cwd=root, env=env)
             if rc != 0:
                 return rc
-        disk_cache = root / "build/.bazel_disk_cache"
+        disk_cache = resolve_cache_dir(root, "ENGRAVE_BAZEL_DISK_CACHE", "build/.bazel_disk_cache")
         before_bytes, after_bytes, removed = prune_disk_cache(disk_cache, args.max_disk_cache_mb * MIB)
         print(
             f"Disk cache prune ({disk_cache}): "
@@ -485,8 +491,8 @@ def main(argv: list[str] | None = None) -> int:
     pixi_prefix = root / ".pixi/envs/default"
     bazel = find_bazel(pixi_prefix)
 
-    repo_cache = root / "build/.bazel_repo_cache"
-    disk_cache = root / "build/.bazel_disk_cache"
+    repo_cache = resolve_cache_dir(root, "ENGRAVE_BAZEL_REPO_CACHE", "build/.bazel_repo_cache")
+    disk_cache = resolve_cache_dir(root, "ENGRAVE_BAZEL_DISK_CACHE", "build/.bazel_disk_cache")
     repo_cache.mkdir(parents=True, exist_ok=True)
     disk_cache.mkdir(parents=True, exist_ok=True)
 
@@ -558,6 +564,7 @@ def main(argv: list[str] | None = None) -> int:
                 "build",
                 *build_flags,
                 f"--output_groups={output_groups}",
+                "--nobuild_event_json_file_path_conversion",
                 f"--build_event_json_file={bep_path}",
                 *labels,
             ],

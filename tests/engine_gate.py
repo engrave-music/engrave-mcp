@@ -55,9 +55,21 @@ if __name__ == "__main__":
         prefix += ["--build-dir", str(project / "build" / parsed.profile)]
     else:
         if parsed.repo_cache is None:
-            prefix += ["--repo-cache", str(project / "build/.bazel_repo_cache")]
+            repo_cache = os.environ.get("ENGRAVE_BAZEL_REPO_CACHE", "").strip()
+            prefix += [
+                "--repo-cache",
+                str(Path(repo_cache).expanduser().resolve())
+                if repo_cache
+                else str(project / "build/.bazel_repo_cache"),
+            ]
         if parsed.disk_cache is None:
-            prefix += ["--disk-cache", str(project / "build/.bazel_disk_cache")]
+            disk_cache = os.environ.get("ENGRAVE_BAZEL_DISK_CACHE", "").strip()
+            prefix += [
+                "--disk-cache",
+                str(Path(disk_cache).expanduser().resolve())
+                if disk_cache
+                else str(project / "build/.bazel_disk_cache"),
+            ]
     args = [*prefix, *args]
     os.environ["PYTHONPATH"] = os.pathsep.join(
         (str(root / "tests"), str(root / "tools"), os.environ.get("PYTHONPATH", ""))

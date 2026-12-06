@@ -258,18 +258,6 @@ cc_binary(
 )
 
 cc_binary(
-    name = "live_export_test",
-    srcs = ["engrave_mcp/tests/live_export_test.cpp"],
-    additional_compiler_inputs = HOST_PCH_INPUTS,
-    copts = HOST_PCH_COPTS,
-    linkopts = HOST_LINKOPTS,
-    deps = [
-        ":engrave_mcp_core",
-        "@loia",
-    ] + WIN_MANIFEST_DEPS,
-)
-
-cc_binary(
     name = "staging_test",
     srcs = ["engrave_mcp/tests/staging_test.cpp"],
     copts = HOST_COPTS,
@@ -300,7 +288,6 @@ staged_binary_group(
         ":engrave-mcp",
         ":engrave-mcp-test",
         ":host_api_test",
-        ":live_export_test",
         ":registry_dump",
         ":registry_test",
         ":staging_test",

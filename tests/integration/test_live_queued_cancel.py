@@ -12,8 +12,8 @@ from pathlib import Path
 
 import numpy as np
 import soundfile as sf
-from engrave_mcp_testing.cancel_score import generate_cancel_score
 from engrave_mcp_testing.process_client import Client
+from engrave_testing.cancel_score import generate_cancel_score
 
 
 def _count_marker(log_path: Path, marker: str) -> int:
