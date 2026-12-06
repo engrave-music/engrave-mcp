@@ -466,6 +466,79 @@ class BBuildTests(unittest.TestCase):
             self.assertIn(f"--repository_cache={custom_repo.resolve()}", seen[0])
             self.assertIn(f"--disk_cache={custom_disk.resolve()}", seen[0])
 
+    def test_profile_output_base_startup_flags(self):
+        cmds: dict[str, list[str]] = {}
+        for profile in ("release", "asan", "tsan"):
+            captured: list[list[str]] = []
+
+            def fake_call(cmd, **kwargs):
+                captured.append(cmd)
+                return 0
+
+            with (
+                patch.object(bbuild, "find_bazel", return_value="fake-bazel"),
+                patch.object(bbuild.subprocess, "call", side_effect=fake_call),
+                patch.object(bbuild, "stage_bep_outputs", return_value=0),
+            ):
+                rc = bbuild.main(["--profile", profile, "build", "engrave_mcp"])
+
+            self.assertEqual(rc, 0)
+            bazel_cmds = [cmd for cmd in captured if cmd and cmd[0] == "fake-bazel"]
+            self.assertEqual(len(bazel_cmds), 1)
+            cmds[profile] = bazel_cmds[0]
+
+        self.assertEqual(cmds["release"][1], "build")
+        self.assertFalse(any(arg.startswith("--output_base=") for arg in cmds["release"]))
+
+        for profile in ("asan", "tsan"):
+            self.assertTrue(cmds[profile][1].startswith("--output_base="), cmds[profile])
+            self.assertEqual(cmds[profile][2], "build")
+            self.assertTrue(cmds[profile][1].endswith(f"-{profile}"), cmds[profile])
+        self.assertNotEqual(cmds["asan"][1], cmds["tsan"][1])
+
+        shutdown_cmds: list[list[str]] = []
+        with (
+            patch.object(bbuild, "find_bazel", return_value="fake-bazel"),
+            patch.object(bbuild.subprocess, "call", side_effect=lambda cmd, **kw: shutdown_cmds.append(cmd) or 0),
+            patch.object(bbuild, "prune_disk_cache", return_value=(0, 0, 0)),
+        ):
+            rc = bbuild.main(["--profile", "asan", "--max-disk-cache-mb", "3", "--shutdown", "prune-cache"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(shutdown_cmds, [["fake-bazel", cmds["asan"][1], "shutdown"]])
+
+    def test_profile_output_base_resolution_precedence(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory)
+            fake_home = tmp / "home"
+            fake_home.mkdir()
+            rc_root = tmp / "rc-root"
+            env_root = tmp / "env-root"
+            (fake_home / ".bazelrc").write_text(
+                f"# comment\nstartup --output_user_root={rc_root}\n",
+                encoding="utf-8",
+            )
+
+            self.assertIsNone(bbuild.profile_output_base(REPO_ROOT, "release"))
+
+            with (
+                patch.dict(os.environ, {"ENGRAVE_BAZEL_OUTPUT_BASE_ROOT": str(env_root)}, clear=False),
+                patch.object(Path, "home", return_value=fake_home),
+            ):
+                env_base = bbuild.profile_output_base(REPO_ROOT, "asan")
+            assert env_base is not None
+            self.assertEqual(env_base.parent, env_root.resolve())
+            self.assertTrue(env_base.name.endswith("-asan"))
+
+            env_without = {k: v for k, v in os.environ.items() if k != "ENGRAVE_BAZEL_OUTPUT_BASE_ROOT"}
+            with (
+                patch.dict(os.environ, env_without, clear=True),
+                patch.object(Path, "home", return_value=fake_home),
+            ):
+                rc_base = bbuild.profile_output_base(REPO_ROOT, "tsan")
+            assert rc_base is not None
+            self.assertEqual(rc_base.parent, rc_root.resolve())
+            self.assertTrue(rc_base.name.endswith("-tsan"))
+
 
 if __name__ == "__main__":
     sys.exit(unittest.main())

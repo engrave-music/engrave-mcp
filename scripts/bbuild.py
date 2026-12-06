@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import shlex
@@ -13,6 +14,7 @@ import sys
 import tempfile
 import urllib.parse
 import urllib.request
+from collections.abc import Sequence
 from pathlib import Path
 
 _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
@@ -225,13 +227,14 @@ def generate_compdb(
     common_flags: list[str],
     labels: list[str],
     out_dir: Path,
+    startup_flags: Sequence[str] = (),
 ) -> int:
-    rc = subprocess.call([bazel, "build", "--nobuild", *compdb_flags, *labels], cwd=root, env=env)
+    rc = subprocess.call([bazel, *startup_flags, "build", "--nobuild", *compdb_flags, *labels], cwd=root, env=env)
     if rc != 0:
         return rc
 
     info_res = subprocess.run(
-        [bazel, "info", *common_flags, "execution_root"],
+        [bazel, *startup_flags, "info", *common_flags, "execution_root"],
         cwd=root,
         env=env,
         capture_output=True,
@@ -247,7 +250,7 @@ def generate_compdb(
 
     query = f'mnemonic("CppCompile", deps({" + ".join(labels)}))'
     aq = subprocess.run(
-        [bazel, "aquery", "--output=jsonproto", "--include_artifacts=false", *compdb_flags, query],
+        [bazel, *startup_flags, "aquery", "--output=jsonproto", "--include_artifacts=false", *compdb_flags, query],
         cwd=root,
         env=env,
         capture_output=True,
@@ -448,6 +451,53 @@ def resolve_cache_dir(root: Path, env_var: str, default_rel: str) -> Path:
     return root / default_rel
 
 
+def _bazelrc_output_user_root(bazelrc: Path) -> Path | None:
+    try:
+        lines = bazelrc.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return None
+    result: Path | None = None
+    for raw in lines:
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        try:
+            parts = shlex.split(line, comments=True, posix=(os.name != "nt"))
+        except ValueError:
+            continue
+        if not parts or parts[0] != "startup":
+            continue
+        for idx, tok in enumerate(parts[1:], start=1):
+            unquoted = tok.strip('"').strip("'")
+            if unquoted.startswith("--output_user_root="):
+                val = unquoted[len("--output_user_root=") :].strip('"').strip("'")
+                if val:
+                    result = Path(val).expanduser()
+            elif unquoted == "--output_user_root" and idx + 1 < len(parts):
+                val = parts[idx + 1].strip('"').strip("'")
+                if val:
+                    result = Path(val).expanduser()
+    return result
+
+
+def profile_output_base(root: Path, profile: str) -> Path | None:
+    # Keep release on Bazel's default output_base to preserve warm caches and tooling defaults;
+    # give non-release profiles dedicated bases so switching profiles keeps analysis caches hot.
+    if profile == "release":
+        return None
+    override = os.environ.get("ENGRAVE_BAZEL_OUTPUT_BASE_ROOT", "").strip()
+    if override:
+        base_root = Path(override).expanduser().resolve()
+    elif (user_root := _bazelrc_output_user_root(Path.home() / ".bazelrc")) is not None:
+        base_root = user_root.resolve()
+    elif os.name == "nt":
+        base_root = (root / "build/.bazel-bases").resolve()
+    else:
+        base_root = (Path.home() / ".cache/bazel/engrave-profiles").resolve()
+    digest = hashlib.sha256(str(root.resolve()).encode("utf-8")).hexdigest()[:8]
+    return base_root / f"engrave-{digest}-{profile}"
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile", choices=PROFILES, default="release")
@@ -475,7 +525,9 @@ def main(argv: list[str] | None = None) -> int:
         env["PATH"] = os.pathsep.join(str(p) for p in extra_paths if p.is_dir()) + os.pathsep + env.get("PATH", "")
         if args.shutdown:
             bazel = find_bazel(pixi_prefix)
-            rc = subprocess.call([bazel, "shutdown"], cwd=root, env=env)
+            ob = profile_output_base(root, args.profile)
+            startup_flags = [f"--output_base={ob}"] if ob is not None else []
+            rc = subprocess.call([bazel, *startup_flags, "shutdown"], cwd=root, env=env)
             if rc != 0:
                 return rc
         disk_cache = resolve_cache_dir(root, "ENGRAVE_BAZEL_DISK_CACHE", "build/.bazel_disk_cache")
@@ -490,6 +542,8 @@ def main(argv: list[str] | None = None) -> int:
     root = Path(__file__).resolve().parents[1]
     pixi_prefix = root / ".pixi/envs/default"
     bazel = find_bazel(pixi_prefix)
+    ob = profile_output_base(root, args.profile)
+    startup_flags = [f"--output_base={ob}"] if ob is not None else []
 
     repo_cache = resolve_cache_dir(root, "ENGRAVE_BAZEL_REPO_CACHE", "build/.bazel_repo_cache")
     disk_cache = resolve_cache_dir(root, "ENGRAVE_BAZEL_DISK_CACHE", "build/.bazel_disk_cache")
@@ -529,16 +583,16 @@ def main(argv: list[str] | None = None) -> int:
         build_flags.append(f"--jobs={args.jobs}")
 
     if args.action == "clean":
-        return subprocess.call([bazel, "clean"], cwd=root, env=env)
+        return subprocess.call([bazel, *startup_flags, "clean"], cwd=root, env=env)
 
     requested_targets = args.targets or ["all_binaries"]
     labels = resolve_targets(requested_targets)
 
     if args.action == "fetch":
-        return subprocess.call([bazel, "fetch", *common_flags, *labels], cwd=root, env=env)
+        return subprocess.call([bazel, *startup_flags, "fetch", *common_flags, *labels], cwd=root, env=env)
 
     if args.action == "compdb":
-        return generate_compdb(bazel, root, env, build_flags, common_flags, labels, out_dir)
+        return generate_compdb(bazel, root, env, build_flags, common_flags, labels, out_dir, startup_flags)
 
     py = pixi_prefix / ("python.exe" if os.name == "nt" else "bin/python")
     py_exe = str(py) if py.is_file() else sys.executable
@@ -561,6 +615,7 @@ def main(argv: list[str] | None = None) -> int:
         rc = subprocess.call(
             [
                 bazel,
+                *startup_flags,
                 "build",
                 *build_flags,
                 f"--output_groups={output_groups}",

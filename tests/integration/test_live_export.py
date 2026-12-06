@@ -12,6 +12,7 @@ import subprocess
 import sys
 import time
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from engrave_mcp_testing.paths import REPO_ROOT
@@ -28,27 +29,45 @@ def main():
     a = p.parse_args()
     a.output = a.output.resolve()
     a.output.mkdir(parents=True, exist_ok=True)
-    for script, subdir, extra in (
-        ("test_live_publication_cancel.py", "publication-cancel", ()),
+
+    def subscript_cmd(script: str, subdir: str, extra: tuple[str, ...] = ()) -> list[str]:
+        return [
+            sys.executable,
+            str(REPO_ROOT / "tests/integration" / script),
+            "--binary",
+            str(a.binary),
+            "--resources",
+            str(a.resources),
+            "--output",
+            str(a.output / subdir),
+            *extra,
+        ]
+
+    # Run cancellation timing sub-script alone so its watchdog window stays uncontended.
+    subprocess.run(subscript_cmd("test_live_publication_cancel.py", "publication-cancel"), check=True)
+
+    parallel_scripts = (
         ("test_live_publication_limits.py", "publication-limits", ()),
         ("test_destination_errors.py", "destination-errors", ("--soundfont", str(a.soundfont.resolve()))),
         ("test_live_path_utf8.py", "path-utf8", ()),
         ("test_live_report_delivery.py", "report-delivery", ()),
-    ):
-        subprocess.run(
-            [
-                sys.executable,
-                str(REPO_ROOT / "tests/integration" / script),
-                "--binary",
-                str(a.binary),
-                "--resources",
-                str(a.resources),
-                "--output",
-                str(a.output / subdir),
-                *extra,
-            ],
-            check=True,
-        )
+    )
+
+    def run_subscript(spec: tuple[str, str, tuple[str, ...]]) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(subscript_cmd(*spec), capture_output=True, text=True)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        completed = list(pool.map(run_subscript, parallel_scripts))
+    failed: subprocess.CompletedProcess[str] | None = None
+    for res in completed:
+        if res.stdout:
+            sys.stdout.write(res.stdout)
+        if res.stderr:
+            sys.stderr.write(res.stderr)
+        if res.returncode != 0 and failed is None:
+            failed = res
+    if failed is not None:
+        raise subprocess.CalledProcessError(failed.returncode, failed.args, output=failed.stdout, stderr=failed.stderr)
     results = {}
     for mode in (None,):
         out = a.output / (mode or "default")

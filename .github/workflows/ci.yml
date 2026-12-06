@@ -301,7 +301,7 @@ jobs:
       - name: Prune ASan Bazel disk cache
         id: prune-disk-cache
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.disk-cache.outputs.cache-hit != 'true' }}
-        run: pixi run --locked python scripts/bbuild.py --max-disk-cache-mb 2560 --shutdown prune-cache
+        run: pixi run --locked python scripts/bbuild.py --profile asan --max-disk-cache-mb 2560 --shutdown prune-cache
 
       - name: Save ASan Bazel disk cache
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.prune-disk-cache.outcome == 'success' && steps.disk-cache.outputs.cache-hit != 'true' }}
@@ -430,7 +430,7 @@ jobs:
       - name: Prune TSan Bazel disk cache
         id: prune-disk-cache
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.disk-cache.outputs.cache-hit != 'true' }}
-        run: pixi run --locked python scripts/bbuild.py --max-disk-cache-mb 2560 --shutdown prune-cache
+        run: pixi run --locked python scripts/bbuild.py --profile tsan --max-disk-cache-mb 2560 --shutdown prune-cache
 
       - name: Save TSan Bazel disk cache
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.prune-disk-cache.outcome == 'success' && steps.disk-cache.outputs.cache-hit != 'true' }}

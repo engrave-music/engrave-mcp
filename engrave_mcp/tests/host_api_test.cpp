@@ -9,6 +9,7 @@
 #include <loia/array.h>
 #include <loia/atomic.h>
 #include <loia/charconv.h>
+#include <loia/env.h>
 #include <loia/expected.h>
 #include <loia/fmt.h>
 #include <loia/io.h>
@@ -29,6 +30,7 @@
 #include "music_window.h"
 #include "op_defs.h"
 #include "phrase.h"
+#include "publication.h"
 #include "registry.h"
 
 using music::api::HostApi;
@@ -59,6 +61,60 @@ inline void require_fs(engrave::fs::Result<void> r, loia::StrView context) {
 }
 
 loia::String read(loia::StrView p) { return require_fs(engrave::fs::read_file_string(p), loia::format("cannot read {}", p)); }
+
+loia::u64 next_scratch_id() {
+    static loia::Atomic<loia::u64> counter{0};
+    return counter.fetch_add(1, loia::MemoryOrder::AcqRel) + 1;
+}
+
+struct ScratchDir {
+    loia::String root;
+
+    explicit ScratchDir(loia::StrView prefix) {
+        const auto temp = require_fs(engrave::fs::temp_directory_path(), "temp_directory_path");
+        const auto scoped = loia::format("{}-{}-{}-", prefix, loia::env::current_pid(), next_scratch_id());
+        for (int attempt = 0; attempt < music::unique_name_attempts; ++attempt) {
+            auto candidate = music::unique_child_name(temp, scoped);
+            const auto created = engrave::fs::create_directory(candidate);
+            if (created.is_ok() && *created) {
+                root = loia::move(candidate);
+                return;
+            }
+            if (created.is_err() && created.error().code != engrave::fs::ErrorCode::AlreadyExists) {
+                throw std::runtime_error(loia::format("cannot create test directory: {}", created.error().message).c_str());
+            }
+        }
+        throw std::runtime_error(loia::format("cannot allocate unique test directory for {}", prefix).c_str());
+    }
+
+    ~ScratchDir() {
+        if (!root.empty()) loia::ignore = engrave::fs::remove_all(root);
+    }
+
+    ScratchDir(const ScratchDir &) = delete;
+    ScratchDir &operator=(const ScratchDir &) = delete;
+
+    loia::String child(loia::StrView name) const { return engrave::fs::join(root, name); }
+};
+
+struct ContractPaths {
+    loia::String assets;
+    loia::String original_sf;
+    loia::String replacement_sf;
+    loia::String golden_root;
+    loia::String linked_input;
+    loia::String chordline_input;
+};
+
+ContractPaths contract_paths() {
+    const auto assets = require_fs(engrave::fs::absolute(g_args[0]), "assets");
+    const auto original_sf = require_fs(engrave::fs::absolute(g_args[1]), "original_sf");
+    const auto replacement_sf = require_fs(engrave::fs::absolute(g_args[2]), "replacement_sf");
+    const auto golden_root = engrave::fs::join(require_fs(engrave::fs::absolute(g_args[3]), "data_root"), "inputs/golden");
+    const auto linked_input = engrave::fs::join(golden_root, "linked_parts.mscx");
+    const auto chordline_input = engrave::fs::join(golden_root, "chordline_path.mscx");
+    return {assets, original_sf, replacement_sf, golden_root, linked_input, chordline_input};
+}
 
 Json b64(loia::StrView s) {
     constexpr char chars[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -438,21 +494,14 @@ TEST_F(HostApiTest, OnlyUncompressedScoreFilesMayExceedTheByteInputLimit) {
     auto xml = exported(engrave::Format::MSCX);
     const auto archive = exported(engrave::Format::MSCZ);
 
-    struct Scratch {
-        loia::String root;
-
-        ~Scratch() { loia::ignore = engrave::fs::remove_all(root); }
-    } scratch{engrave::fs::join(require_fs(engrave::fs::temp_directory_path(), "temp_directory_path"),
-                                loia::format("host-api-input-limit-{}", loia::SteadyClock::now().since_epoch().as_ns()))};
-
-    require_fs(engrave::fs::create_directories(scratch.root), "cannot create scratch dir");
+    ScratchDir scratch("host-api-input-limit");
     const auto write = [](loia::StrView p, loia::StrView bytes) {
         require_fs(engrave::fs::write_file_string(p, bytes), loia::format("cannot write {}", p));
     };
 
     // Trailing whitespace after the root element keeps the score readable while passing the byte limit.
     xml.resize((8u * 1024 * 1024) + 1, ' ');
-    const auto large = engrave::fs::join(scratch.root, "large.MSCX");
+    const auto large = scratch.child("large.MSCX");
     write(large, xml);
     const auto opened = ok(api, "score_open", json_obj({{"path", path_text(large)}}));
     EXPECT_EQ(json_at(json_at(opened, "outline"), "measure_count"), json_at(json_at(created, "outline"), "measure_count"));
@@ -462,7 +511,7 @@ TEST_F(HostApiTest, OnlyUncompressedScoreFilesMayExceedTheByteInputLimit) {
     ASSERT_EQ(json_at(inline_data, "ok"), false);
     EXPECT_EQ(json_at(json_at(inline_data, "error"), "code"), "ResourceLimit");
 
-    const auto compressed = engrave::fs::join(scratch.root, "large.mscz");
+    const auto compressed = scratch.child("large.mscz");
     write(compressed, archive);
     require_fs(engrave::fs::resize_file(compressed, (8u * 1024 * 1024) + 1), "resize compressed");
     error(api, "score_open", json_obj({{"path", path_text(compressed)}}), "ResourceLimit");
@@ -2095,45 +2144,19 @@ TEST_F(HostApiTest, PositionalMarkingsEditAndReopenThroughReturnedIds) {
     }
 }
 
-TEST(HostApi, EndToEndToolContract) {
+TEST(HostApi, ToolContractRuntimeAndMetadata) {
     ASSERT_EQ(g_args.size(), 4u) << "usage: host_api_test ASSETS SOUNDFONT REPLACEMENT_SOUNDFONT DATA_ROOT";
-    const auto assets = require_fs(engrave::fs::absolute(g_args[0]), "assets");
-    const auto original_sf = require_fs(engrave::fs::absolute(g_args[1]), "original_sf");
-    const auto replacement_sf = require_fs(engrave::fs::absolute(g_args[2]), "replacement_sf");
-    const auto root = engrave::fs::join(require_fs(engrave::fs::absolute(g_args[3]), "data_root"), "inputs/golden");
-    const auto input = engrave::fs::join(root, "linked_parts.mscx");
-    const auto scratch = engrave::fs::join(require_fs(engrave::fs::temp_directory_path(), "temp_directory_path"),
-                                           loia::format("host-api-test-{}", loia::SteadyClock::now().since_epoch().as_ns()));
-    ASSERT_TRUE(require_fs(engrave::fs::create_directory(scratch), "cannot create test directory")) << "cannot create test directory";
-    const auto font_input = engrave::fs::join(scratch, "font.otf"), add_font_input = engrave::fs::join(scratch, "another.ttf"),
-               sf_input = engrave::fs::join(scratch, "initial.sf3"), invalid_sf = engrave::fs::join(scratch, "invalid.sf2");
-    require_fs(engrave::fs::copy_file(engrave::fs::join(assets, "fonts/petaluma/PetalumaScript.otf"), font_input), "copy font");
-    require_fs(engrave::fs::copy_file(engrave::fs::join(assets, "fonts/FreeSerif.ttf"), add_font_input), "copy add_font");
-    require_fs(engrave::fs::copy_file(original_sf, sf_input), "copy sf");
-    require_fs(engrave::fs::write_file_string(invalid_sf, "not a soundfont"), "write invalid_sf");
+    const auto paths = contract_paths();
     engrave::EngineOptions options;
-    options.resources = assets;
-    options.fonts = loia::Vec<loia::String>::of(font_input);
-    options.soundfonts = loia::Vec<loia::String>::of(sf_input);
+    options.resources = paths.assets;
     music::api::ExportLimits configured;
     configured.output_bytes = 234567;
     configured.deadline = loia::Duration::ms(3456);
     auto made = HostApi::create(options, configured);
     ASSERT_TRUE(made) << made.error().message;
-    loia::Optional<loia::Box<HostApi>> host_slot = loia::move(*made);
-    auto *host = (*host_slot).get();
-    auto initial = host->runtime_options();
-    ASSERT_TRUE(bool(initial)) << "initial capture failed";
-    ASSERT_TRUE(initial->fonts.size() == 1 && initial->soundfonts.size() == 1) << "startup assets absent";
-    const auto initial_font = initial->fonts[0], initial_sf = initial->soundfonts[0].copy;
-    EXPECT_EQ(initial->soundfonts[0].source, sf_input);
-    ASSERT_TRUE(initial_font != font_input && initial_sf != sf_input) << "startup assets were not copied";
-    const auto font_bytes = read(initial_font), sf_bytes = read(initial_sf);
-    require_fs(engrave::fs::write_file_string(font_input, "changed"), "overwrite font_input");
-    require_fs(engrave::fs::write_file_string(sf_input, "changed"), "overwrite sf_input");
-    ASSERT_TRUE(read(initial_font) == font_bytes && read(initial_sf) == sf_bytes) << "startup asset changed with caller input";
+    auto &host = **made;
 
-    auto info = ok(*host, "runtime_info", json_obj({{"scope", "templates"}}));
+    auto info = ok(host, "runtime_info", json_obj({{"scope", "templates"}}));
     ASSERT_TRUE(json_at(info, "tool_revision") == "3" && !json_at(info, "templates").empty()) << "runtime catalogue is empty";
     const auto &limits = json_at(info, "limits");
     ASSERT_TRUE(json_at(limits, "output_bytes") == 234567 && json_at(limits, "deadline_ms") == 3456 &&
@@ -2142,85 +2165,90 @@ TEST(HostApi, EndToEndToolContract) {
     for (const auto *field : {"title", "subtitle", "composer", "lyricist"}) {
         for (const char *text : {"bad\xef\xbf\xbe", "bad\xef\xbf\xbf", "bad\x01"}) {
             Json invalid_create = json_obj({{"template_id", "Treble_Clef"}, {field, text}});
-            error(*host, "score_create", invalid_create, "InvalidArgument");
+            error(host, "score_create", invalid_create, "InvalidArgument");
         }
     }
-    auto created = ok(*host, "score_create", json_obj({{"template_id", "Treble_Clef"}, {"title", "Store test"}}));
+    auto created = ok(host, "score_create", json_obj({{"template_id", "Treble_Clef"}, {"title", "Store test"}}));
     auto doc = json_at(created, "document");
     ASSERT_TRUE(json_at(created, "revision") == "1") << "new revision differs from 1";
-    auto outline = ok(*host, "score_outline", json_obj({{"document", doc}, {"expected_revision", "1"}}));
+    auto outline = ok(host, "score_outline", json_obj({{"document", doc}, {"expected_revision", "1"}}));
     ASSERT_TRUE(json_at(json_at(outline, "outline"), "title") == "Store test") << "template metadata missing";
     auto measure = music::json_string(json_at(json_at(json_at(outline, "outline"), "measures")[0], "id"));
     const Json phrase_lane = json_obj({{"measure", 1}, {"content", "Eb4"}});
     loia::Atomic<bool> cancelled{true};
-    auto interrupted = host->write_phrase(json_obj({{"document", doc}, {"lanes", music::json_array({phrase_lane})}}), &cancelled);
+    auto interrupted = host.write_phrase(json_obj({{"document", doc}, {"lanes", music::json_array({phrase_lane})}}), &cancelled);
     EXPECT_EQ(json_at(json_at(interrupted, "error"), "code"), "Cancelled");
-    auto after_cancel = host->read_music(json_obj({{"document", doc}, {"count", 1}, {"expected_revision", "1"}}));
+    auto after_cancel = host.read_music(json_obj({{"document", doc}, {"count", 1}, {"expected_revision", "1"}}));
     EXPECT_TRUE(json_as<bool>(json_at(after_cancel, "ok")));
     EXPECT_TRUE(json_as<bool>(json_at(json_at(json_at(json_at(after_cancel, "measures")[0], "voices")[0], "events")[0], "rest")));
-    auto foreign = error(*host, "score_outline", json_obj({{"document", "doc-foreign-1"}}), "NotFound");
+    auto foreign = error(host, "score_outline", json_obj({{"document", "doc-foreign-1"}}), "NotFound");
     ASSERT_TRUE(json_at(json_at(foreign, "error"), "document") == "doc-foreign-1") << "foreign document omitted";
-    auto conflict = error(*host, "score_outline", json_obj({{"document", doc}, {"expected_revision", "2"}}), "RevisionConflict");
+    auto conflict = error(host, "score_outline", json_obj({{"document", doc}, {"expected_revision", "2"}}), "RevisionConflict");
     ASSERT_TRUE(json_at(json_at(conflict, "error"), "current_revision") == "1") << "read conflict omitted current revision";
-    error(*host, "score_query", json_obj({{"document", doc}, {"mode", "elements"}, {"expected_revision", "18446744073709551616"}}),
+    error(host, "score_query", json_obj({{"document", doc}, {"mode", "elements"}, {"expected_revision", "18446744073709551616"}}),
           "InvalidArgument");
-    error(*host, "score_query", json_obj({{"document", doc}, {"mode", "elements"}, {"query", json_obj({{"unknown", 1}})}}),
+    error(host, "score_query", json_obj({{"document", doc}, {"mode", "elements"}, {"query", json_obj({{"unknown", 1}})}}),
           "InvalidArgument");
-    auto no_op = ok(*host, "score_edit", json_obj({{"document", doc}, {"expected_revision", "1"}, {"ops", music::make_array()}}));
+    auto no_op = ok(host, "score_edit", json_obj({{"document", doc}, {"expected_revision", "1"}, {"ops", music::make_array()}}));
     ASSERT_TRUE(json_at(no_op, "revision") == "1") << "empty batch changed the revision";
-    error(*host, "score_edit", json_obj({{"document", doc}, {"expected_revision", "0"}, {"ops", music::make_array()}}), "RevisionConflict");
+    error(host, "score_edit", json_obj({{"document", doc}, {"expected_revision", "0"}, {"ops", music::make_array()}}), "RevisionConflict");
 
-    auto elements = ok(*host, "score_query", json_obj({{"document", doc}, {"mode", "elements"}, {"query", json_obj({{"limit", 1}})}}));
+    auto elements = ok(host, "score_query", json_obj({{"document", doc}, {"mode", "elements"}, {"query", json_obj({{"limit", 1}})}}));
     ASSERT_TRUE(!json_at(elements, "elements").empty()) << "element query is empty";
     ASSERT_TRUE(json_as<loia::usize>(json_at(elements, "total")) > 1 && json_at(elements, "next_cursor") == 1)
         << "query did not expose its next page";
     auto next_page =
-        ok(*host, "score_query",
+        ok(host, "score_query",
            json_obj(
                {{"document", doc}, {"mode", "elements"}, {"expected_revision", "1"}, {"query", json_obj({{"limit", 1}, {"cursor", 1}})}}));
     ASSERT_TRUE(json_at(next_page, "elements").size() == 1 &&
                 json_at(json_at(next_page, "elements")[0], "id") != json_at(json_at(elements, "elements")[0], "id"))
         << "pagination did not advance";
-    ok(*host, "score_query", json_obj({{"document", doc}, {"mode", "properties"}, {"target", idref(measure)}}));
-    ok(*host, "score_query", json_obj({{"document", doc}, {"mode", "audio_tracks"}}));
-    ok(*host, "runtime_info", json_obj({{"scope", "types"}}));
-    ok(*host, "runtime_info", json_obj({{"scope", "type"}, {"type", "Note"}}));
-    ok(*host, "runtime_info", json_obj({{"scope", "styles"}}));
-    error(*host, "runtime_info", json_obj({{"scope", "type"}, {"type", "NoSuchType"}}), "NotFound");
+    ok(host, "score_query", json_obj({{"document", doc}, {"mode", "properties"}, {"target", idref(measure)}}));
+    ok(host, "score_query", json_obj({{"document", doc}, {"mode", "audio_tracks"}}));
+    ok(host, "runtime_info", json_obj({{"scope", "types"}}));
+    ok(host, "runtime_info", json_obj({{"scope", "type"}, {"type", "Note"}}));
+    ok(host, "runtime_info", json_obj({{"scope", "styles"}}));
+    error(host, "runtime_info", json_obj({{"scope", "type"}, {"type", "NoSuchType"}}), "NotFound");
     bool visited = false;
-    auto visit = host->with_document(music::json_sv(doc), 1, [&](engrave::Document &d) -> music::api::Result<void> {
+    auto visit = host.with_document(music::json_sv(doc), 1, [&](engrave::Document &d) -> music::api::Result<void> {
         visited = d.revision() == 1;
         return {};
     });
     ASSERT_TRUE(visit && visited) << "with_document did not visit owner document";
-    auto guarded = host->with_document(music::json_sv(doc), 1, [&](engrave::Document &) -> music::api::Result<void> {
-        error(*host, "score_close", json_obj({{"document", doc}}), "InvalidArgument");
+    auto guarded = host.with_document(music::json_sv(doc), 1, [&](engrave::Document &) -> music::api::Result<void> {
+        error(host, "score_close", json_obj({{"document", doc}}), "InvalidArgument");
         return {};
     });
     ASSERT_TRUE(bool(guarded)) << "with_document did not guard its document's lifetime";
-    ASSERT_TRUE(!host->with_document(music::json_sv(doc), 2, [](engrave::Document &) -> music::api::Result<void> { return {}; }))
+    ASSERT_TRUE(!host.with_document(music::json_sv(doc), 2, [](engrave::Document &) -> music::api::Result<void> { return {}; }))
         << "with_document ignored revision";
     Json wrong_thread;
-    loia::Thread other([&] { wrong_thread = host->outline(json_obj({{"document", doc}})); });
+    loia::Thread other([&] { wrong_thread = host.outline(json_obj({{"document", doc}})); });
     other.join();
     ASSERT_TRUE(json_at(json_at(wrong_thread, "error"), "code") == "EngineFailure") << "wrong-thread call reached the engine";
+}
+
+TEST(HostApi, ToolContractDecodeOpsAndErrors) {
+    ASSERT_EQ(g_args.size(), 4u) << "usage: host_api_test ASSETS SOUNDFONT REPLACEMENT_SOUNDFONT DATA_ROOT";
+    const auto paths = contract_paths();
+    auto made = HostApi::create({.resources = paths.assets});
+    ASSERT_TRUE(made) << made.error().message;
+    auto &host = **made;
 
     // This fixture has consecutive quarter-note segments, which are the
     // existing positions the public EnterNotes address API requires.
-    auto editable = ok(*host, "score_open", json_obj({{"path", path_text(engrave::fs::join(root, "chordline_path.mscx"))}}));
-    doc = json_at(editable, "document");
-    measure = music::json_string(
-        json_at(json_at(json_at(ok(*host, "score_outline", json_obj({{"document", doc}})), "outline"), "measures")[0], "id"));
+    auto editable = ok(host, "score_open", json_obj({{"path", path_text(paths.chordline_input)}}));
+    const auto doc = json_at(editable, "document");
+    const auto measure = music::json_string(
+        json_at(json_at(json_at(ok(host, "score_outline", json_obj({{"document", doc}})), "outline"), "measures")[0], "id"));
 
     // Independent examples cover every declared Op variant and strict decoding.
     const Json r = idref(measure), a = address(measure, "0", "1"), f = fraction("1", "4");
     const Json samples = music::json_array(
         {json_obj({{"op", "set_property"}, {"target", r}, {"property", "color"}, {"value", nullptr}}),
          json_obj({{"op", "reset_property"}, {"target", r}, {"property", "color"}}),
-         json_obj({{"op", "set_style"},
-
-                   {"style", "staffDistance"},
-                   {"value", 9.0}}),
+         json_obj({{"op", "set_style"}, {"style", "staffDistance"}, {"value", 9.0}}),
          json_obj({{"op", "enter_notes"}, {"at", a}, {"duration", f}, {"pitches", music::json_array({json_obj({{"pitch", 60}})})}}),
          json_obj({{"op", "set_pitch"}, {"note", r}, {"pitch", 62}}),
          json_obj({{"op", "set_duration"}, {"chord_rest", r}, {"duration", f}}),
@@ -2268,7 +2296,7 @@ TEST(HostApi, EndToEndToolContract) {
     music::json_set(bad_fraction, "duration", "9223372036854775808/4");
     ASSERT_TRUE(!decode_ops(music::json_array({bad_fraction}))) << "overflowing int64 accepted";
     auto malformed =
-        error(*host, "score_edit", json_obj({{"document", doc}, {"ops", music::json_array({bad_fraction})}}), "InvalidArgument");
+        error(host, "score_edit", json_obj({{"document", doc}, {"ops", music::json_array({bad_fraction})}}), "InvalidArgument");
     ASSERT_TRUE(json_at(json_at(malformed, "error"), "op_index") == 0) << "invalid operation omitted its index";
     const loia::Pair<engrave::ValueKind, Json> value_cases[] = {
         {engrave::ValueKind::BOOL, true},
@@ -2305,30 +2333,29 @@ TEST(HostApi, EndToEndToolContract) {
     }
     // Exercise every variant through Document::edit, including invalid
     // combinations that the engine must reject with an operation index.
-    auto all_ops_doc =
-        json_at(ok(*host, "score_open", json_obj({{"path", path_text(engrave::fs::join(root, "chordline_path.mscx"))}})), "document");
+    auto all_ops_doc = json_at(ok(host, "score_open", json_obj({{"path", path_text(paths.chordline_input)}})), "document");
     for (const auto &operation : sample_list) {
-        auto out = call(*host, "score_edit", json_obj({{"document", all_ops_doc}, {"ops", music::json_array({operation})}}));
+        auto out = call(host, "score_edit", json_obj({{"document", all_ops_doc}, {"ops", music::json_array({operation})}}));
         if (!json_as<bool>(json_at(out, "ok"))) {
             ASSERT_TRUE(music::json_value<int>(json_at(out, "error"), "op_index", -1) == 0 &&
                         json_at(json_at(out, "error"), "code") != "EngineFailure")
                 << "operation did not reach the engine: " << music::dump_json(operation) << " => " << music::dump_json(out);
         }
     }
-    ok(*host, "score_close", json_obj({{"document", all_ops_doc}}));
+    ok(host, "score_close", json_obj({{"document", all_ops_doc}}));
 
     Json enter1 = json_obj({{"op", "enter_notes"},
                             {"at", address(measure, "0", "1")},
                             {"duration", f},
                             {"pitches", music::json_array({json_obj({{"pitch", 60}})})}});
     auto bad_text =
-        error(*host, "score_edit",
+        error(host, "score_edit",
               json_obj({{"document", doc},
                         {"ops",
                          music::json_array({json_obj({{"op", "add_text"}, {"at", a}, {"style", "staff"}, {"text", "bad\xef\xbf\xbe"}})})}}),
               "InvalidArgument");
     ASSERT_TRUE(json_at(json_at(bad_text, "error"), "op_index") == 0) << "invalid text did not identify its operation";
-    error(*host, "score_edit",
+    error(host, "score_edit",
           json_obj({{"document", doc},
                     {"ops",
                      music::json_array({json_obj({{"op", "set_property"}, {"target", r}, {"property", "text"}, {"value", "bad\x01"}})})}}),
@@ -2338,22 +2365,22 @@ TEST(HostApi, EndToEndToolContract) {
                             {"duration", f},
                             {"pitches", music::json_array({json_obj({{"pitch", 60}})})}});
     auto entered =
-        ok(*host, "score_edit",
+        ok(host, "score_edit",
            json_obj({{"document", doc},
                      {"detail", true},
                      {"ops", music::json_array({enter1, enter2, json_obj({{"op", "set_pitch"}, {"note", opref(0, 1)}, {"pitch", 60}})})}}));
     auto first_chord = music::json_string(json_at(json_at(entered, "ops")[0], "created")[0]);
     auto first_note = music::json_string(json_at(json_at(entered, "ops")[0], "created")[1]);
     auto second_chord = music::json_string(json_at(json_at(entered, "ops")[1], "created")[0]);
-    ok(*host, "score_edit",
+    ok(host, "score_edit",
        json_obj(
            {{"document", doc}, {"ops", music::json_array({json_obj({{"op", "set_pitch"}, {"note", idref(first_note)}, {"pitch", 60}})})}}));
-    ok(*host, "score_edit",
+    ok(host, "score_edit",
        json_obj({{"document", doc},
                  {"ops", music::json_array({json_obj(
                              {{"op", "add_spanner"}, {"type", "Slur"}, {"start", idref(first_chord)}, {"end", idref(second_chord)}})})}}));
-    ok(*host, "checkpoint", json_obj({{"document", doc}, {"name", "before_stale_opref"}}));
-    auto stale_opref = error(*host, "score_edit",
+    ok(host, "checkpoint", json_obj({{"document", doc}, {"name", "before_stale_opref"}}));
+    auto stale_opref = error(host, "score_edit",
                              json_obj({{"document", doc},
                                        {"atomic", false},
                                        {"ops", music::json_array({json_obj({{"op", "add_tie"}, {"note", idref(first_note)}}),
@@ -2365,9 +2392,9 @@ TEST(HostApi, EndToEndToolContract) {
                 json_at(json_at(stale_opref, "error"), "created").empty() && json_at(json_at(stale_opref, "error"), "removed").empty() &&
                 json_at(json_at(stale_opref, "error"), "replaced").empty())
         << "stale OpRef did not identify the operation, applied count, and prefix diff";
-    ok(*host, "restore_checkpoint", json_obj({{"document", doc}, {"name", "before_stale_opref"}}));
-    ok(*host, "drop_checkpoint", json_obj({{"document", doc}, {"name", "before_stale_opref"}}));
-    auto ephemeral_tie = ok(*host, "score_edit",
+    ok(host, "restore_checkpoint", json_obj({{"document", doc}, {"name", "before_stale_opref"}}));
+    ok(host, "drop_checkpoint", json_obj({{"document", doc}, {"name", "before_stale_opref"}}));
+    auto ephemeral_tie = ok(host, "score_edit",
                             json_obj({{"document", doc},
                                       {"detail", true},
                                       {"ops", music::json_array({json_obj({{"op", "add_tie"}, {"note", idref(first_note)}}),
@@ -2376,7 +2403,7 @@ TEST(HostApi, EndToEndToolContract) {
                 json_at(json_at(ephemeral_tie, "ops")[0], "created")[0].is_null() && json_at(ephemeral_tie, "created").empty() &&
                 json_at(ephemeral_tie, "removed").empty())
         << "in-batch removal did not yield a null created slot";
-    auto tie = ok(*host, "score_edit",
+    auto tie = ok(host, "score_edit",
                   json_obj({{"document", doc},
                             {"detail", true},
                             {"ops", music::json_array({json_obj({{"op", "add_tie"}, {"note", idref(first_note)}})})}}));
@@ -2384,7 +2411,7 @@ TEST(HostApi, EndToEndToolContract) {
         << "tie did not return a persisted created ID";
     const auto tie_id = music::json_string(json_at(json_at(tie, "ops")[0], "created")[0]);
     auto queried_ties =
-        ok(*host, "score_query",
+        ok(host, "score_query",
            json_obj({{"document", doc}, {"mode", "elements"}, {"query", json_obj({{"types", music::json_array({"Tie"})}})}}));
     bool found_tie = false;
     for (const auto &element : queried_ties["elements"].elements()) {
@@ -2395,7 +2422,7 @@ TEST(HostApi, EndToEndToolContract) {
     }
     ASSERT_TRUE(found_tie) << "queried ties did not include created tie ID";
     const auto pitch_rejection =
-        error(*host, "score_edit",
+        error(host, "score_edit",
               json_obj({{"document", doc},
                         {"atomic", false},
                         {"ops", music::json_array({json_obj({{"op", "set_pitch"}, {"note", idref(first_note)}, {"pitch", 62}, {"tpc", 16}}),
@@ -2409,25 +2436,31 @@ TEST(HostApi, EndToEndToolContract) {
     EXPECT_EQ(json_at(pitch_diagnostics[0], "severity"), "warning");
     const auto warning = music::json_sv(json_at(pitch_diagnostics[0], "message"));
     EXPECT_TRUE(warning.contains(tie_id) && warning.contains("different pitches")) << warning;
-    ok(*host, "score_edit",
+    ok(host, "score_edit",
        json_obj({{"document", doc},
                  {"ops", music::json_array({json_obj({{"op", "add_text"}, {"at", a}, {"style", "staff"}, {"text", "hello"}})})}}));
-    ok(*host, "score_edit",
-       json_obj({{"document", doc},
-                 {"ops", music::json_array({json_obj({{"op", "set_style"},
-
-                                                      {"style", "staffDistance"},
-                                                      {"value", 9.0}})})}}));
-    ok(*host, "score_edit",
+    ok(host, "score_edit",
+       json_obj(
+           {{"document", doc}, {"ops", music::json_array({json_obj({{"op", "set_style"}, {"style", "staffDistance"}, {"value", 9.0}})})}}));
+    ok(host, "score_edit",
        json_obj({{"document", doc}, {"ops", music::json_array({json_obj({{"op", "insert_measures"}, {"count", 1}})})}}));
-    ok(*host, "score_edit",
+    ok(host, "score_edit",
        json_obj({{"document", doc}, {"ops", music::json_array({json_obj({{"op", "add_part"}, {"instrument_id", "piano"}})})}}));
+}
 
-    auto linked = ok(*host, "score_open", json_obj({{"path", path_text(input)}}));
+TEST(HostApi, ToolContractScoreEditAndCheckpoints) {
+    ASSERT_EQ(g_args.size(), 4u) << "usage: host_api_test ASSETS SOUNDFONT REPLACEMENT_SOUNDFONT DATA_ROOT";
+    const auto paths = contract_paths();
+    auto made = HostApi::create({.resources = paths.assets});
+    ASSERT_TRUE(made) << made.error().message;
+    auto &host = **made;
+
+    const Json phrase_lane = json_obj({{"measure", 1}, {"content", "Eb4"}});
+    auto linked = ok(host, "score_open", json_obj({{"path", path_text(paths.linked_input)}}));
     const auto linked_doc = json_at(linked, "document");
     const auto excerpt = json_at(json_at(json_at(linked, "outline"), "excerpts")[0], "id");
     const auto part_window =
-        host->read_music(json_obj({{"document", linked_doc}, {"excerpt", excerpt}, {"count", 1}, {"include_ids", true}}));
+        host.read_music(json_obj({{"document", linked_doc}, {"excerpt", excerpt}, {"count", 1}, {"include_ids", true}}));
     ASSERT_TRUE(json_as<bool>(json_at(part_window, "ok"))) << music::dump_json(part_window);
     EXPECT_EQ(json_at(part_window, "score"), "excerpt");
     EXPECT_EQ(json_at(part_window, "excerpt"), excerpt);
@@ -2435,23 +2468,23 @@ TEST(HostApi, EndToEndToolContract) {
     Json part_query =
         json_obj({{"document", linked_doc}, {"mode", "elements"}, {"query", json_obj({{"types", music::json_array({"Note"})}})}});
     music::json_set(json_at(part_query, "query"), "excerpt", excerpt);
-    const auto nested = ok(*host, "score_query", part_query);
+    const auto nested = ok(host, "score_query", part_query);
     ASSERT_FALSE(json_at(nested, "elements").empty());
     EXPECT_EQ(json_at(json_at(json_at(nested, "elements")[0], "score"), "excerpt"), excerpt);
     music::json_set(part_query, "excerpt", excerpt);
-    EXPECT_EQ(ok(*host, "score_query", part_query), nested);
+    EXPECT_EQ(ok(host, "score_query", part_query), nested);
     music::json_set(part_query, "query", json_obj({{"types", music::json_array({"Note"})}}));
-    EXPECT_EQ(ok(*host, "score_query", part_query), nested);
+    EXPECT_EQ(ok(host, "score_query", part_query), nested);
     const auto bar_id = json_at(json_at(json_at(linked, "outline"), "measures")[0], "id");
     music::json_set(json_at(part_query, "query"), "excerpt", bar_id);
-    error(*host, "score_query", part_query, "InvalidArgument");
-    const auto invalid_read = host->read_music(json_obj({{"document", linked_doc}, {"excerpt", bar_id}}));
+    error(host, "score_query", part_query, "InvalidArgument");
+    const auto invalid_read = host.read_music(json_obj({{"document", linked_doc}, {"excerpt", bar_id}}));
     const auto invalid_write =
-        host->write_phrase(json_obj({{"document", linked_doc}, {"excerpt", bar_id}, {"lanes", music::json_array({phrase_lane})}}));
+        host.write_phrase(json_obj({{"document", linked_doc}, {"excerpt", bar_id}, {"lanes", music::json_array({phrase_lane})}}));
     EXPECT_EQ(json_at(json_at(invalid_read, "error"), "document"), linked_doc);
     EXPECT_EQ(json_at(json_at(invalid_write, "error"), "document"), linked_doc);
     auto notes =
-        ok(*host, "score_query",
+        ok(host, "score_query",
            json_obj({{"document", linked_doc}, {"mode", "elements"}, {"query", json_obj({{"types", music::json_array({"Note"})}})}}));
     Json target;
     for (const auto &note : notes["elements"].elements()) {
@@ -2463,45 +2496,45 @@ TEST(HostApi, EndToEndToolContract) {
     ASSERT_TRUE(target.is_object()) << "fixture has no linked note";
     const auto note = music::json_string(json_at(target, "id")), copy = music::json_string(json_at(target, "links")[1]);
     auto initial_note_props = ok(
-        *host, "score_query",
+        host, "score_query",
         json_obj(
             {{"document", linked_doc}, {"mode", "properties"}, {"target", idref(note)}, {"props", music::json_array({"color", "pitch"})}}));
     const Json initial_color = json_at(json_at(initial_note_props, "properties")[0], "value");
     const Json initial_pitch = json_at(json_at(initial_note_props, "properties")[1], "value");
     ASSERT_TRUE(initial_pitch != Json(74)) << "fixture note already at test pitch";
 
-    ok(*host, "checkpoint", json_obj({{"document", linked_doc}, {"name", "initial"}}));
+    ok(host, "checkpoint", json_obj({{"document", linked_doc}, {"name", "initial"}}));
     Json color = json_obj({{"r", 12}, {"g", 34}, {"b", 56}, {"a", 255}});
-    ok(*host, "score_edit",
+    ok(host, "score_edit",
        json_obj({{"document", linked_doc},
                  {"ops", music::json_array(
                              {json_obj({{"op", "set_property"}, {"target", idref(note)}, {"property", "color"}, {"value", color}})})}}));
-    ok(*host, "score_edit",
+    ok(host, "score_edit",
        json_obj({{"document", linked_doc},
                  {"ops", music::json_array({json_obj({{"op", "set_pitch"}, {"note", idref(note)}, {"pitch", 74}})})}}));
     auto linked_prop =
-        ok(*host, "score_query",
+        ok(host, "score_query",
            json_obj({{"document", linked_doc}, {"mode", "properties"}, {"target", idref(copy)}, {"props", music::json_array({"pitch"})}}));
     ASSERT_TRUE(json_at(json_at(linked_prop, "properties")[0], "value") == Json(74)) << "linked pitch did not propagate";
 
-    auto restored = ok(*host, "restore_checkpoint", json_obj({{"document", linked_doc}, {"name", "initial"}}));
+    auto restored = ok(host, "restore_checkpoint", json_obj({{"document", linked_doc}, {"name", "initial"}}));
     ASSERT_TRUE(json_at(restored, "revision") != json_at(linked_prop, "revision")) << "restore_checkpoint did not advance revision";
     auto after_restore = ok(
-        *host, "score_query",
+        host, "score_query",
         json_obj(
             {{"document", linked_doc}, {"mode", "properties"}, {"target", idref(note)}, {"props", music::json_array({"color", "pitch"})}}));
     ASSERT_TRUE(json_at(json_at(after_restore, "properties")[0], "value") == initial_color &&
                 json_at(json_at(after_restore, "properties")[1], "value") == initial_pitch)
         << "restore_checkpoint did not revert note edits";
     auto copy_after_restore =
-        ok(*host, "score_query",
+        ok(host, "score_query",
            json_obj({{"document", linked_doc}, {"mode", "properties"}, {"target", idref(copy)}, {"props", music::json_array({"pitch"})}}));
     ASSERT_TRUE(json_at(json_at(copy_after_restore, "properties")[0], "value") == initial_pitch)
         << "restore_checkpoint did not revert linked copy pitch";
 
     auto export_mscx = [&](const Json &token) {
         loia::Vec<loia::u8> out;
-        auto res = host->with_document(music::json_sv(token), {}, [&](engrave::Document &d) -> music::api::Result<void> {
+        auto res = host.with_document(music::json_sv(token), {}, [&](engrave::Document &d) -> music::api::Result<void> {
             auto saved = d.export_score({.format = engrave::Format::MSCX});
             if (!saved) return loia::Unexpected(music::api::api_error(saved.error()));
             out = loia::move(*saved);
@@ -2516,7 +2549,7 @@ TEST(HostApi, EndToEndToolContract) {
     Json blue = json_obj({{"r", 0}, {"g", 0}, {"b", 255}, {"a", 255}});
     const auto before_preflight_rev = json_at(after_restore, "revision");
     auto preflight_fail = error(
-        *host, "score_edit",
+        host, "score_edit",
         json_obj(
             {{"document", linked_doc},
              {"ops", music::json_array({json_obj({{"op", "set_property"}, {"target", idref(note)}, {"property", "color"}, {"value", blue}}),
@@ -2529,7 +2562,7 @@ TEST(HostApi, EndToEndToolContract) {
                 json_at(json_at(preflight_fail, "error"), "applied") == 0)
         << "preflight failure reported wrong state";
     auto after_preflight =
-        ok(*host, "score_query",
+        ok(host, "score_query",
            json_obj({{"document", linked_doc}, {"mode", "properties"}, {"target", idref(note)}, {"props", music::json_array({"color"})}}));
     ASSERT_TRUE(json_at(after_preflight, "revision") == before_preflight_rev &&
                 json_at(json_at(after_preflight, "properties")[0], "value") == initial_color)
@@ -2537,7 +2570,7 @@ TEST(HostApi, EndToEndToolContract) {
 
     // Mid-batch rejection keeps prefix ops applied without poisoning the document.
     auto mid_fail = error(
-        *host, "score_edit",
+        host, "score_edit",
         json_obj(
             {{"document", linked_doc},
              {"atomic", false},
@@ -2550,39 +2583,39 @@ TEST(HostApi, EndToEndToolContract) {
                 json_at(json_at(mid_fail, "error"), "removed").empty() && json_at(json_at(mid_fail, "error"), "replaced").empty())
         << "mid-batch failure did not report op_index, applied count, and unpoisoned prefix diff";
     auto after_mid =
-        ok(*host, "score_query",
+        ok(host, "score_query",
            json_obj({{"document", linked_doc}, {"mode", "properties"}, {"target", idref(note)}, {"props", music::json_array({"color"})}}));
     ASSERT_TRUE(json_at(after_mid, "revision") != before_preflight_rev &&
                 json_at(json_at(mid_fail, "error"), "revision") == json_at(after_mid, "revision") &&
                 json_at(json_at(after_mid, "properties")[0], "value") == blue)
         << "mid-batch failure did not retain completed prefix op";
     ASSERT_TRUE(export_mscx(linked_doc) != mscx_before) << "mid-batch edit did not change native export";
-    ok(*host, "score_edit",
+    ok(host, "score_edit",
        json_obj({{"document", linked_doc},
                  {"expected_revision", json_at(json_at(mid_fail, "error"), "revision")},
                  {"ops", music::json_array({json_obj({{"op", "set_pitch"}, {"note", idref(note)}, {"pitch", 75}})})}}));
     auto after_followup =
-        ok(*host, "score_query",
+        ok(host, "score_query",
            json_obj({{"document", linked_doc}, {"mode", "properties"}, {"target", idref(note)}, {"props", music::json_array({"pitch"})}}));
     ASSERT_TRUE(json_at(json_at(after_followup, "properties")[0], "value") == Json(75))
         << "follow-up edit after mid-batch rejection failed";
 
-    ok(*host, "restore_checkpoint", json_obj({{"document", linked_doc}, {"name", "initial"}}));
+    ok(host, "restore_checkpoint", json_obj({{"document", linked_doc}, {"name", "initial"}}));
     ASSERT_TRUE(export_mscx(linked_doc) == mscx_before) << "restore_checkpoint did not restore original native export bytes";
 
     // Execution-time rejection after an op creates IDs exposes those IDs on the error for follow-up edits.
     const auto prefix_doc =
-        json_at(ok(*host, "score_create", json_obj({{"template_id", "Treble_Clef"}, {"title", "Prefix test"}})), "document");
+        json_at(ok(host, "score_create", json_obj({{"template_id", "Treble_Clef"}, {"title", "Prefix test"}})), "document");
     const auto prefix_m0 = music::json_string(
-        json_at(json_at(json_at(ok(*host, "score_outline", json_obj({{"document", prefix_doc}})), "outline"), "measures")[0], "id"));
+        json_at(json_at(json_at(ok(host, "score_outline", json_obj({{"document", prefix_doc}})), "outline"), "measures")[0], "id"));
     auto prefix_rests =
-        ok(*host, "score_query",
+        ok(host, "score_query",
            json_obj({{"document", prefix_doc},
                      {"mode", "elements"},
                      {"query", json_obj({{"types", music::json_array({"Rest"})}, {"first_measure", 1}, {"measure_count", 1}})}}));
     ASSERT_TRUE(json_at(prefix_rests, "elements").size() == 1) << "expected one initial rest in template measure";
     const auto prefix_rest = music::json_string(json_at(json_at(prefix_rests, "elements")[0], "id"));
-    auto prefix_fail = error(*host, "score_edit",
+    auto prefix_fail = error(host, "score_edit",
                              json_obj({{"document", prefix_doc},
                                        {"expected_revision", "1"},
                                        {"atomic", false},
@@ -2598,7 +2631,7 @@ TEST(HostApi, EndToEndToolContract) {
                 json_at(prefix_err, "removed").empty() && json_at(prefix_err, "replaced") == music::json_array(prefix_rest))
         << "prefix rejection returned unexpected error metadata";
     auto prefix_notes =
-        ok(*host, "score_query",
+        ok(host, "score_query",
            json_obj({{"document", prefix_doc},
                      {"mode", "elements"},
                      {"query", json_obj({{"types", music::json_array({"Note"})}, {"props", music::json_array({"pitch"})}})}}));
@@ -2608,82 +2641,123 @@ TEST(HostApi, EndToEndToolContract) {
     ASSERT_TRUE(json_at(json_at(json_at(prefix_notes, "elements")[0], "props")[0], "value") == Json(60) &&
                 loia::find(created_ids.begin(), created_ids.end(), idref(created_note)) != created_ids.end())
         << "created note ID or pitch missing from score after prefix rejection";
-    ok(*host, "score_edit",
+    ok(host, "score_edit",
        json_obj({{"document", prefix_doc},
                  {"expected_revision", json_at(prefix_err, "revision")},
                  {"ops", music::json_array({json_obj({{"op", "set_pitch"}, {"note", idref(created_note)}, {"pitch", 67}})})}}));
     auto pitched_notes =
-        ok(*host, "score_query",
+        ok(host, "score_query",
            json_obj({{"document", prefix_doc},
                      {"mode", "elements"},
                      {"query", json_obj({{"types", music::json_array({"Note"})}, {"props", music::json_array({"pitch"})}})}}));
     ASSERT_TRUE(json_at(pitched_notes, "elements").size() == 1 &&
                 json_at(json_at(json_at(pitched_notes, "elements")[0], "props")[0], "value") == Json(67))
         << "follow-up edit using prefix-created note ID did not update score";
-    ok(*host, "score_close", json_obj({{"document", prefix_doc}}));
+    ok(host, "score_close", json_obj({{"document", prefix_doc}}));
     auto recovered_props = ok(
-        *host, "score_query",
+        host, "score_query",
         json_obj(
             {{"document", linked_doc}, {"mode", "properties"}, {"target", idref(note)}, {"props", music::json_array({"color", "pitch"})}}));
     ASSERT_TRUE(json_at(json_at(recovered_props, "properties")[0], "value") == initial_color &&
                 json_at(json_at(recovered_props, "properties")[1], "value") == initial_pitch)
         << "restore_checkpoint did not clear mid-batch edit";
-    ok(*host, "score_edit",
+    ok(host, "score_edit",
        json_obj({{"document", linked_doc},
                  {"ops", music::json_array({json_obj({{"op", "set_pitch"}, {"note", idref(note)}, {"pitch", 76}})})}}));
 
-    error(*host, "restore_checkpoint", json_obj({{"document", linked_doc}, {"name", "missing"}}), "NotFound");
-    error(*host, "drop_checkpoint", json_obj({{"document", linked_doc}, {"name", "missing"}}), "NotFound");
-    ok(*host, "drop_checkpoint", json_obj({{"document", linked_doc}, {"name", "initial"}}));
-    error(*host, "restore_checkpoint", json_obj({{"document", linked_doc}, {"name", "initial"}}), "NotFound");
+    error(host, "restore_checkpoint", json_obj({{"document", linked_doc}, {"name", "missing"}}), "NotFound");
+    error(host, "drop_checkpoint", json_obj({{"document", linked_doc}, {"name", "missing"}}), "NotFound");
+    ok(host, "drop_checkpoint", json_obj({{"document", linked_doc}, {"name", "initial"}}));
+    error(host, "restore_checkpoint", json_obj({{"document", linked_doc}, {"name", "initial"}}), "NotFound");
+    ok(host, "score_close", json_obj({{"document", linked_doc}}));
+}
 
-    auto bytes = read(input);
-    auto opened_bytes = ok(*host, "score_open", json_obj({{"data", b64(bytes)}, {"format", "mscx"}}));
-    ok(*host, "score_close", json_obj({{"document", json_at(opened_bytes, "document")}}));
-    const auto pos = bytes.find("version=\"4.70\"");
-    ASSERT_TRUE(pos.has_value()) << "fixture version missing";
-    const auto old = bytes.substr(0, *pos) + "version=\"4.50\"" + bytes.substr(*pos + 14);
-    error(*host, "score_open", json_obj({{"data", b64(old)}, {"format", "mscx"}}), "Unsupported");
-    const auto old_path = engrave::fs::join(scratch, "old.mscx");
+TEST(HostApi, ToolContractOpenDataAndRecovery) {
+    ASSERT_EQ(g_args.size(), 4u) << "usage: host_api_test ASSETS SOUNDFONT REPLACEMENT_SOUNDFONT DATA_ROOT";
+    const auto paths = contract_paths();
+    ScratchDir scratch("host-api-open");
+    auto made = HostApi::create({.resources = paths.assets});
+    ASSERT_TRUE(made) << made.error().message;
+    auto &host = **made;
+
+    const auto info = ok(host, "runtime_info", json_obj({{"scope", "templates"}}));
+    const auto doc = json_at(ok(host, "score_open", json_obj({{"path", path_text(paths.chordline_input)}})), "document");
+    const auto linked_doc = json_at(ok(host, "score_open", json_obj({{"path", path_text(paths.linked_input)}})), "document");
+
+    auto bytes = read(paths.linked_input);
+    auto opened_bytes = ok(host, "score_open", json_obj({{"data", b64(bytes)}, {"format", "mscx"}}));
+    ok(host, "score_close", json_obj({{"document", json_at(opened_bytes, "document")}}));
+    const auto version_pos = bytes.find("version=\"4.70\"");
+    ASSERT_TRUE(version_pos.has_value()) << "fixture version missing";
+    const auto old = bytes.substr(0, *version_pos) + "version=\"4.50\"" + bytes.substr(*version_pos + 14);
+    error(host, "score_open", json_obj({{"data", b64(old)}, {"format", "mscx"}}), "Unsupported");
+    const auto old_path = scratch.child("old.mscx");
     require_fs(engrave::fs::write_file_string(old_path, old), "write old_path");
-    error(*host, "score_open", json_obj({{"path", path_text(old_path)}}), "Unsupported");
-    ok(*host, "score_close", json_obj({{"document", linked_doc}}));
-    error(*host, "score_outline", json_obj({{"document", linked_doc}}), "NotFound");
-    auto by_template_path = ok(*host, "score_create", json_obj({{"template_path", json_at(json_at(info, "templates")[0], "path")}}));
+    error(host, "score_open", json_obj({{"path", path_text(old_path)}}), "Unsupported");
+    ok(host, "score_close", json_obj({{"document", linked_doc}}));
+    error(host, "score_outline", json_obj({{"document", linked_doc}}), "NotFound");
+    auto by_template_path = ok(host, "score_create", json_obj({{"template_path", json_at(json_at(info, "templates")[0], "path")}}));
     ASSERT_TRUE(json_at(by_template_path, "document") != linked_doc) << "closed token was reused";
-    ok(*host, "score_close", json_obj({{"document", json_at(by_template_path, "document")}}));
+    ok(host, "score_close", json_obj({{"document", json_at(by_template_path, "document")}}));
 
     // Reject a genuinely corrupt score without damaging another open document.
-    const auto corrupt_path = engrave::fs::join(scratch, "corrupt.mscx");
+    const auto corrupt_path = scratch.child("corrupt.mscx");
     require_fs(engrave::fs::write_file_string(corrupt_path, "not a MuseScore score"), "write corrupt_path");
-    error(*host, "score_open", json_obj({{"path", path_text(corrupt_path)}}), "InvalidInput");
-    ok(*host, "score_outline", json_obj({{"document", doc}}));
+    error(host, "score_open", json_obj({{"path", path_text(corrupt_path)}}), "InvalidInput");
+    ok(host, "score_outline", json_obj({{"document", doc}}));
 
     // A public callback failure exercises the host's recovery probe and
     // lifetime guard without access to the engine's private edit hooks.
-    auto recovery = ok(*host, "score_open", json_obj({{"path", path_text(input)}}));
+    auto recovery = ok(host, "score_open", json_obj({{"path", path_text(paths.linked_input)}}));
     const auto recovery_doc = json_at(recovery, "document");
-    auto failed = host->with_document(music::json_sv(recovery_doc), {}, [](engrave::Document &) -> music::api::Result<void> {
-        throw std::runtime_error("callback failure");
-    });
+    auto failed = host.with_document(music::json_sv(recovery_doc), {},
+                                     [](engrave::Document &) -> music::api::Result<void> { throw std::runtime_error("callback failure"); });
     ASSERT_TRUE(!failed && failed.error().code == HostErrorCode::ENGINE_FAILURE) << "callback failure was not reported";
-    ok(*host, "score_query", json_obj({{"document", recovery_doc}, {"mode", "audio_tracks"}}));
+    ok(host, "score_query", json_obj({{"document", recovery_doc}, {"mode", "audio_tracks"}}));
     bool reached = false;
-    ASSERT_TRUE(bool(host->with_document(music::json_sv(recovery_doc), {},
-                                         [&](engrave::Document &) -> music::api::Result<void> {
-                                             reached = true;
-                                             return {};
-                                         })) &&
+    ASSERT_TRUE(bool(host.with_document(music::json_sv(recovery_doc), {},
+                                        [&](engrave::Document &) -> music::api::Result<void> {
+                                            reached = true;
+                                            return {};
+                                        })) &&
                 reached)
         << "healthy document was not recovered after callback failure";
-    const Json style = json_obj({{"op", "set_style"},
-
-                                 {"style", "staffDistance"},
-                                 {"value", 9.0}});
-    ok(*host, "score_edit", json_obj({{"document", recovery_doc}, {"ops", music::json_array({style})}}));
-    ok(*host, "score_close", json_obj({{"document", recovery_doc}}));
+    const Json style = json_obj({{"op", "set_style"}, {"style", "staffDistance"}, {"value", 9.0}});
+    ok(host, "score_edit", json_obj({{"document", recovery_doc}, {"ops", music::json_array({style})}}));
+    ok(host, "score_close", json_obj({{"document", recovery_doc}}));
     require_fs(engrave::fs::remove(corrupt_path), "remove corrupt_path");
+}
 
+TEST(HostApi, ToolContractRuntimeAssetsAndSoundFonts) {
+    ASSERT_EQ(g_args.size(), 4u) << "usage: host_api_test ASSETS SOUNDFONT REPLACEMENT_SOUNDFONT DATA_ROOT";
+    const auto paths = contract_paths();
+    ScratchDir scratch("host-api-assets");
+    const auto font_input = scratch.child("font.otf"), add_font_input = scratch.child("another.ttf"),
+               sf_input = scratch.child("initial.sf3"), invalid_sf = scratch.child("invalid.sf2");
+    require_fs(engrave::fs::copy_file(engrave::fs::join(paths.assets, "fonts/petaluma/PetalumaScript.otf"), font_input), "copy font");
+    require_fs(engrave::fs::copy_file(engrave::fs::join(paths.assets, "fonts/FreeSerif.ttf"), add_font_input), "copy add_font");
+    require_fs(engrave::fs::copy_file(paths.original_sf, sf_input), "copy sf");
+    require_fs(engrave::fs::write_file_string(invalid_sf, "not a soundfont"), "write invalid_sf");
+    engrave::EngineOptions options;
+    options.resources = paths.assets;
+    options.fonts = loia::Vec<loia::String>::of(font_input);
+    options.soundfonts = loia::Vec<loia::String>::of(sf_input);
+    auto made = HostApi::create(options);
+    ASSERT_TRUE(made) << made.error().message;
+    loia::Optional<loia::Box<HostApi>> host_slot = loia::move(*made);
+    auto *host = (*host_slot).get();
+    auto initial = host->runtime_options();
+    ASSERT_TRUE(bool(initial)) << "initial capture failed";
+    ASSERT_TRUE(initial->fonts.size() == 1 && initial->soundfonts.size() == 1) << "startup assets absent";
+    const auto initial_font = initial->fonts[0], initial_sf = initial->soundfonts[0].copy;
+    EXPECT_EQ(initial->soundfonts[0].source, sf_input);
+    ASSERT_TRUE(initial_font != font_input && initial_sf != sf_input) << "startup assets were not copied";
+    const auto font_bytes = read(initial_font), sf_bytes = read(initial_sf);
+    require_fs(engrave::fs::write_file_string(font_input, "changed"), "overwrite font_input");
+    require_fs(engrave::fs::write_file_string(sf_input, "changed"), "overwrite sf_input");
+    ASSERT_TRUE(read(initial_font) == font_bytes && read(initial_sf) == sf_bytes) << "startup asset changed with caller input";
+
+    const auto doc = json_at(ok(*host, "score_open", json_obj({{"path", path_text(paths.chordline_input)}})), "document");
     const auto revision_before_assets = json_at(ok(*host, "score_outline", json_obj({{"document", doc}})), "revision");
     error(*host, "runtime_configure",
           json_obj({{"add_font", path_text(add_font_input)}, {"soundfonts", music::json_array({path_text(invalid_sf)})}}), "InvalidInput");
@@ -2702,11 +2776,11 @@ TEST(HostApi, EndToEndToolContract) {
     ASSERT_TRUE(read(new_font) == new_font_bytes && initial->fonts.size() == 1) << "font snapshot changed";
     error(*host, "runtime_configure", json_obj({{"add_font", path_text(add_font_input)}}), "InvalidInput");
     ASSERT_TRUE(host->runtime_options()->fonts.size() == 2) << "failed font change altered the selection";
-    ok(*host, "runtime_configure", json_obj({{"soundfonts", music::json_array({path_text(replacement_sf)})}}));
+    ok(*host, "runtime_configure", json_obj({{"soundfonts", music::json_array({path_text(paths.replacement_sf)})}}));
     auto replacement = host->runtime_options();
     ASSERT_TRUE(bool(replacement)) << "soundfont capture failed";
     const auto selected_path = replacement->soundfonts[0].copy;
-    ASSERT_TRUE(read(selected_path) == read(replacement_sf)) << "selected SoundFont bytes differ";
+    ASSERT_TRUE(read(selected_path) == read(paths.replacement_sf)) << "selected SoundFont bytes differ";
     error(*host, "runtime_configure", json_obj({{"soundfonts", music::json_array({path_text(invalid_sf)})}}), "InvalidInput");
     auto retained = host->runtime_options();
     ASSERT_TRUE(retained && retained->soundfonts[0].copy == selected_path) << "failed SoundFont change replaced selection";
@@ -2715,19 +2789,46 @@ TEST(HostApi, EndToEndToolContract) {
     ASSERT_EQ(host->runtime_options()->soundfonts[0].copy, selected_path);
     ASSERT_EQ(host->runtime_options()->fonts.size(), 2u);
 
-    const auto export_doc = json_at(ok(*host, "score_create", music::make_object()), "document");
-    ASSERT_TRUE(json_as<bool>(
-        json_at(host->write_phrase(json_obj({{"document", export_doc}, {"lanes", music::json_array({phrase_lane})}})), "ok")));
+    ok(*host, "runtime_configure", json_obj({{"soundfonts", music::make_array()}}));
+    ASSERT_TRUE(!engrave::fs::exists(initial_sf) && !engrave::fs::exists(selected_path)) << "replaced assets survived selection removal";
+    auto still_open = ok(*host, "score_outline", json_obj({{"document", doc}}));
+    ASSERT_TRUE(json_at(still_open, "revision") == revision_before_assets) << "runtime assets changed document revision";
+    // Keep a document open: HostApi's destructor must close it before Engine.
+    host = nullptr;
+    host_slot.reset();
+    ASSERT_TRUE(!engrave::fs::exists(initial_font) && !engrave::fs::exists(initial_sf) && !engrave::fs::exists(new_font) &&
+                !engrave::fs::exists(selected_path))
+        << "host did not release assets";
+}
+
+TEST(HostApi, ToolContractLiveExportAndCancellation) {
+    ASSERT_EQ(g_args.size(), 4u) << "usage: host_api_test ASSETS SOUNDFONT REPLACEMENT_SOUNDFONT DATA_ROOT";
+    const auto paths = contract_paths();
+    ScratchDir scratch("host-api-export");
+    auto made = HostApi::create({.resources = paths.assets});
+    ASSERT_TRUE(made) << made.error().message;
+    auto &host = **made;
+
+    ok(host, "runtime_configure", json_obj({{"soundfonts", music::json_array({path_text(paths.replacement_sf)})}}));
+    const auto retained = host.runtime_options();
+    ASSERT_TRUE(retained && !retained->soundfonts.empty()) << "soundfont capture failed";
+    const auto selected_path = retained->soundfonts[0].copy;
+    const Json phrase_lane = json_obj({{"measure", 1}, {"content", "Eb4"}});
+
+    const auto export_doc = json_at(ok(host, "score_create", music::make_object()), "document");
+    ASSERT_TRUE(
+        json_as<bool>(json_at(host.write_phrase(json_obj({{"document", export_doc}, {"lanes", music::json_array({phrase_lane})}})), "ok")));
     loia::Vec<loia::String> selectors = loia::Vec<loia::String>::of(
-        replacement_sf, engrave::fs::join(engrave::fs::parent_path(replacement_sf), ".", engrave::fs::filename(replacement_sf)),
-        selected_path, loia::String(engrave::fs::filename(replacement_sf)), loia::String(engrave::fs::stem(replacement_sf)));
+        paths.replacement_sf,
+        engrave::fs::join(engrave::fs::parent_path(paths.replacement_sf), ".", engrave::fs::filename(paths.replacement_sf)), selected_path,
+        loia::String(engrave::fs::filename(paths.replacement_sf)), loia::String(engrave::fs::stem(paths.replacement_sf)));
     if (const auto cwd = engrave::fs::current_path()) {
-        if (const auto rel = engrave::fs::relative(replacement_sf, *cwd); rel && !rel->empty()) {
+        if (const auto rel = engrave::fs::relative(paths.replacement_sf, *cwd); rel && !rel->empty()) {
             selectors.push_back(*rel);
         }
     }
     for (const auto &selector : selectors) {
-        auto target = engrave::fs::join(scratch, "soundfont-selection.wav");
+        auto target = scratch.child("soundfont-selection.wav");
         auto request = music::api::decode_export(json_obj(
             {{"document", export_doc},
              {"format", "wav"},
@@ -2735,7 +2836,7 @@ TEST(HostApi, EndToEndToolContract) {
              {"options", json_obj({{"tracks", music::json_array({json_obj({{"track", 0}, {"soundfont", path_text(selector)}})})}})}}));
         ASSERT_TRUE(request) << request.error().message.c_str();
         const auto rendered =
-            host->with_document(music::json_sv(export_doc), {}, [&](engrave::Document &document) -> music::api::Result<void> {
+            host.with_document(music::json_sv(export_doc), {}, [&](engrave::Document &document) -> music::api::Result<void> {
                 music::api::ExportTiming timing("test", target);
                 auto result = music::api::live_export(
                     document, *request, {}, [] { return false; }, music::api::ExportTiming::Clock::now(), timing, *retained);
@@ -2750,11 +2851,11 @@ TEST(HostApi, EndToEndToolContract) {
     // Publication gate rejection must preserve exact Cancelled vs DeadlineExceeded
     // status even when request_cancel has not yet flipped to true.
     {
-        const auto cancel_target = engrave::fs::join(scratch, "gate-cancel.pdf");
+        const auto cancel_target = scratch.child("gate-cancel.pdf");
         auto cancel_req =
             music::api::decode_export(json_obj({{"document", export_doc}, {"format", "pdf"}, {"path", path_text(cancel_target)}}));
         ASSERT_TRUE(cancel_req) << cancel_req.error().message.c_str();
-        const auto res = host->with_document(music::json_sv(export_doc), {}, [&](engrave::Document &document) -> music::api::Result<void> {
+        const auto res = host.with_document(music::json_sv(export_doc), {}, [&](engrave::Document &document) -> music::api::Result<void> {
             music::api::ExportTiming timing("test", cancel_target);
             auto output = music::api::live_export(
                 document, *cancel_req, {}, [] { return false; }, music::api::ExportTiming::Clock::now(), timing, *retained,
@@ -2768,12 +2869,12 @@ TEST(HostApi, EndToEndToolContract) {
         ASSERT_TRUE(res) << music::json_enum_name(res.error().code) << ": " << res.error().message.c_str();
         EXPECT_FALSE(engrave::fs::exists(cancel_target));
 
-        const auto deadline_target = engrave::fs::join(scratch, "gate-deadline.pdf");
+        const auto deadline_target = scratch.child("gate-deadline.pdf");
         auto deadline_req =
             music::api::decode_export(json_obj({{"document", export_doc}, {"format", "pdf"}, {"path", path_text(deadline_target)}}));
         ASSERT_TRUE(deadline_req) << deadline_req.error().message.c_str();
         const auto dl_res =
-            host->with_document(music::json_sv(export_doc), {}, [&](engrave::Document &document) -> music::api::Result<void> {
+            host.with_document(music::json_sv(export_doc), {}, [&](engrave::Document &document) -> music::api::Result<void> {
                 music::api::ExportTiming timing("test", deadline_target);
                 auto output = music::api::live_export(
                     document, *deadline_req, {}, [] { return false; }, music::api::ExportTiming::Clock::now(), timing, *retained,
@@ -2789,12 +2890,12 @@ TEST(HostApi, EndToEndToolContract) {
         EXPECT_FALSE(engrave::fs::exists(deadline_target));
     }
     {
-        const auto midi_target = engrave::fs::join(scratch, "bounded-export.mid");
+        const auto midi_target = scratch.child("bounded-export.mid");
         auto midi_req =
             music::api::decode_export(json_obj({{"document", export_doc}, {"format", "midi"}, {"path", path_text(midi_target)}}));
         ASSERT_TRUE(midi_req) << midi_req.error().message.c_str();
         const auto midi_res =
-            host->with_document(music::json_sv(export_doc), {}, [&](engrave::Document &document) -> music::api::Result<void> {
+            host.with_document(music::json_sv(export_doc), {}, [&](engrave::Document &document) -> music::api::Result<void> {
                 music::api::ExportTiming timing("test", midi_target);
                 auto output =
                     music::api::live_export(document, *midi_req, {}, [] { return false; }, music::api::ExportTiming::Clock::now(), timing);
@@ -2805,12 +2906,12 @@ TEST(HostApi, EndToEndToolContract) {
         EXPECT_TRUE(read(midi_target).starts_with("MThd"));
         require_fs(engrave::fs::remove(midi_target), "remove midi_target");
 
-        const auto midi_cancel_target = engrave::fs::join(scratch, "cancelled-export.mid");
+        const auto midi_cancel_target = scratch.child("cancelled-export.mid");
         auto midi_cancel_req =
             music::api::decode_export(json_obj({{"document", export_doc}, {"format", "midi"}, {"path", path_text(midi_cancel_target)}}));
         ASSERT_TRUE(midi_cancel_req) << midi_cancel_req.error().message.c_str();
         const auto cancel_res =
-            host->with_document(music::json_sv(export_doc), {}, [&](engrave::Document &document) -> music::api::Result<void> {
+            host.with_document(music::json_sv(export_doc), {}, [&](engrave::Document &document) -> music::api::Result<void> {
                 music::api::ExportTiming timing("test", midi_cancel_target);
                 auto output = music::api::live_export(
                     document, *midi_cancel_req, {}, [] { return true; }, music::api::ExportTiming::Clock::now(), timing);
@@ -2823,14 +2924,14 @@ TEST(HostApi, EndToEndToolContract) {
         ASSERT_TRUE(cancel_res) << music::json_enum_name(cancel_res.error().code) << ": " << cancel_res.error().message.c_str();
         EXPECT_FALSE(engrave::fs::exists(midi_cancel_target));
 
-        const auto midi_limit_target = engrave::fs::join(scratch, "over-limit-export.mid");
+        const auto midi_limit_target = scratch.child("over-limit-export.mid");
         auto midi_limit_req =
             music::api::decode_export(json_obj({{"document", export_doc}, {"format", "midi"}, {"path", path_text(midi_limit_target)}}));
         ASSERT_TRUE(midi_limit_req) << midi_limit_req.error().message.c_str();
         music::api::ExportLimits tiny;
         tiny.output_bytes = 1;
         const auto limit_res =
-            host->with_document(music::json_sv(export_doc), {}, [&](engrave::Document &document) -> music::api::Result<void> {
+            host.with_document(music::json_sv(export_doc), {}, [&](engrave::Document &document) -> music::api::Result<void> {
                 music::api::ExportTiming timing("test", midi_limit_target);
                 auto output = music::api::live_export(
                     document, *midi_limit_req, tiny, [] { return false; }, music::api::ExportTiming::Clock::now(), timing);
@@ -2844,28 +2945,13 @@ TEST(HostApi, EndToEndToolContract) {
         ASSERT_TRUE(limit_res) << music::json_enum_name(limit_res.error().code) << ": " << limit_res.error().message.c_str();
         EXPECT_FALSE(engrave::fs::exists(midi_limit_target));
     }
-    ok(*host, "score_close", json_obj({{"document", export_doc}}));
-    ok(*host, "runtime_configure", json_obj({{"soundfonts", music::make_array()}}));
-    ASSERT_TRUE(!engrave::fs::exists(initial_sf) && !engrave::fs::exists(selected_path)) << "replaced assets survived selection removal";
-    auto still_open = ok(*host, "score_outline", json_obj({{"document", doc}}));
-    ASSERT_TRUE(json_at(still_open, "revision") == revision_before_assets) << "runtime assets changed document revision";
-    // Keep a document open: HostApi's destructor must close it before Engine.
-    host = nullptr;
-    host_slot.reset();
-    ASSERT_TRUE(!engrave::fs::exists(initial_font) && !engrave::fs::exists(initial_sf) && !engrave::fs::exists(new_font) &&
-                !engrave::fs::exists(selected_path))
-        << "host did not release assets";
-    require_fs(engrave::fs::remove(font_input), "remove font_input");
-    require_fs(engrave::fs::remove(add_font_input), "remove add_font_input");
-    require_fs(engrave::fs::remove(sf_input), "remove sf_input");
-    require_fs(engrave::fs::remove(invalid_sf), "remove invalid_sf");
-    require_fs(engrave::fs::remove(old_path), "remove old_path");
-    require_fs(engrave::fs::remove(scratch), "remove scratch");
-    loia::println("host_api_test passed");
+    ok(host, "score_close", json_obj({{"document", export_doc}}));
 }
 
 int main(int argc, char **argv) {
     testing::InitGoogleTest(&argc, argv);
     for (int i = 1; i < argc; ++i) g_args.emplace_back(argv[i]);
-    return RUN_ALL_TESTS();
+    const int result = RUN_ALL_TESTS();
+    if (result == 0) loia::println("host_api_test passed");
+    return result;
 }

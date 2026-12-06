@@ -169,8 +169,14 @@ class Command:
     env: dict[str, str]
 
 
+@dataclass(frozen=True)
+class ParallelCommands:
+    commands: list[Command]
+
+
+type Step = Command | ParallelCommands
 type Argument = str | Callable[[LaneContext], str | list[str]]
-type Builder = Callable[[LaneContext], list[Command]]
+type Builder = Callable[[LaneContext], list[Step]]
 
 
 @dataclass(frozen=True)
@@ -203,7 +209,7 @@ def _command(
     cwd: str = "testcwd",
     env: dict[str, Argument] | None = None,
 ) -> Builder:
-    def build(context: LaneContext) -> list[Command]:
+    def build(context: LaneContext) -> list[Step]:
         extra_env = {key: _arguments(context, (value,))[0] for key, value in (env or {}).items()}
         return [Command(_arguments(context, arguments), getattr(context, cwd), extra_env)]
 
@@ -234,7 +240,21 @@ def _host(
 
 
 def _sequence(*builders: Builder) -> Builder:
-    return lambda context: [command for build in builders for command in build(context)]
+    return lambda context: [step for build in builders for step in build(context)]
+
+
+def _parallel(*builders: Builder) -> Builder:
+    def build(context: LaneContext) -> list[Step]:
+        commands: list[Command] = []
+        for builder in builders:
+            for step in builder(context):
+                if isinstance(step, ParallelCommands):
+                    commands.extend(step.commands)
+                else:
+                    commands.append(step)
+        return [ParallelCommands(commands)]
+
+    return build
 
 
 LANES = (
@@ -270,20 +290,20 @@ LANES = (
     ),
     Lane(
         "audio_budget",
-        _sequence(
+        _parallel(
             _host("audio_output_budget", "test_audio_output_budget", binary="engrave-mcp-test", soundfont=True),
             _host("audio_repeat_budget", "test_audio_repeat_budget", binary="engrave-mcp-test", soundfont=True),
         ),
         binaries=("engrave-mcp-test",),
     ),
     Lane(
+        "audio_lane",
+        _host("audio_lane", "audio-lane", binary="engrave-mcp-test", soundfont=True),
+        binaries=("engrave-mcp-test",),
+    ),
+    Lane(
         "async_session",
-        _sequence(
-            _host(
-                "async_session", "async", binary="engrave-mcp-test", soundfont=True, before_soundfont=("--test-hooks",)
-            ),
-            _host("audio_lane", "audio-lane", binary="engrave-mcp-test", soundfont=True),
-        ),
+        _host("async_session", "async", binary="engrave-mcp-test", soundfont=True, before_soundfont=("--test-hooks",)),
         binaries=("engrave-mcp-test",),
         exclusive=True,
     ),
@@ -294,6 +314,7 @@ LANES = (
         binaries=("engrave-mcp-test",),
         exclusive=True,
     ),
+    # Tight cancellation (p95 <= 50 ms, max <= 100 ms) and watchdog deadlines require isolation.
     Lane(
         "live_audio",
         _host(
@@ -349,6 +370,32 @@ OPT_IN_LANES = [lane.name for lane in LANES if not lane.default]
 EXCLUSIVE_LANES = {lane.name for lane in LANES if lane.exclusive}
 
 
+def _run_parallel(commands: list[Command], base_env: dict[str, str], log_file) -> int:
+    if not commands:
+        return 0
+
+    def run_one(command: Command) -> subprocess.CompletedProcess[bytes]:
+        env = dict(base_env, **command.env) if command.env else base_env
+        return subprocess.run(
+            command.argv,
+            cwd=command.cwd,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+        )
+
+    with ThreadPoolExecutor(max_workers=len(commands)) as pool:
+        completed = list(pool.map(run_one, commands))
+    code = 0
+    for result in completed:
+        if result.stdout:
+            log_file.write(result.stdout)
+        if result.returncode and code == 0:
+            code = result.returncode
+    log_file.flush()
+    return code
+
+
 def run_lane(
     lane: str,
     repo_root: Path,
@@ -368,11 +415,14 @@ def run_lane(
         return 1
     context = LaneContext(repo_root, build_dir, engine_source, assets, soundfont, output, testcwd, exe_suffix)
     code = 0
-    for command in spec.build(context):
-        env = dict(base_env, **command.env) if command.env else base_env
-        code = subprocess.run(
-            command.argv, cwd=command.cwd, env=env, stdout=log_file, stderr=subprocess.STDOUT
-        ).returncode
+    for step in spec.build(context):
+        if isinstance(step, ParallelCommands):
+            code = _run_parallel(step.commands, base_env, log_file)
+        else:
+            env = dict(base_env, **step.env) if step.env else base_env
+            code = subprocess.run(
+                step.argv, cwd=step.cwd, env=env, stdout=log_file, stderr=subprocess.STDOUT
+            ).returncode
         if code:
             break
     return code
@@ -399,7 +449,7 @@ def main() -> None:
     parser.add_argument("--assets", type=Path, help="Path to assets-50 resources directory")
     parser.add_argument("--soundfont", type=Path, help="Path to FluidR3Mono_GM.sf3 soundfont")
     parser.add_argument("--output", type=Path, help="Output directory for logs and test artifacts")
-    parser.add_argument("-j", "--jobs", type=int, default=min(8, max(2, (os.cpu_count() or 4) // 2)))
+    parser.add_argument("-j", "--jobs", type=int, default=min(12, max(2, os.cpu_count() or 4)))
     parser.add_argument("--list-lanes", action="store_true", help="Print the selected schedule without running lanes")
     parser.add_argument("--only", type=str, default=None, help="Comma-separated list of lanes to run")
     parser.add_argument("--tag", type=str, default=None, help="Optional run tag")

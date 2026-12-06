@@ -4,22 +4,58 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from engrave_mcp_testing.paths import REPO_ROOT, load_tools_by_name
 from jsonschema import Draft202012Validator
 
 
+def _run_shard(
+    command: list[str],
+    root: Path,
+    shard_index: int,
+    total_shards: int,
+) -> tuple[int, subprocess.CompletedProcess[str]]:
+    env = os.environ.copy()
+    if total_shards > 1:
+        env["GTEST_TOTAL_SHARDS"] = str(total_shards)
+        env["GTEST_SHARD_INDEX"] = str(shard_index)
+    else:
+        env.pop("GTEST_TOTAL_SHARDS", None)
+        env.pop("GTEST_SHARD_INDEX", None)
+    result = subprocess.run(
+        command,
+        cwd=root,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    return shard_index, result
+
+
+def _join_logs(parts: list[str]) -> str:
+    return "".join(p if (not p or p.endswith("\n")) else f"{p}\n" for p in parts)
+
+
 def main() -> int:
+    default_shards = min(4, max(1, os.cpu_count() or 1))
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--resources", type=Path, required=True)
     parser.add_argument("--soundfont", type=Path, required=True)
     parser.add_argument("--replacement-soundfont", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--shards", type=int, default=default_shards)
     args = parser.parse_args()
+    if args.shards < 1:
+        parser.error("--shards must be >= 1")
+    shards = args.shards
     root = REPO_ROOT
     args.output.mkdir(parents=True, exist_ok=True)
     command = [
@@ -32,42 +68,60 @@ def main() -> int:
             root / "vendor/engrave/tests/data",
         )
     ]
-    result = subprocess.run(
-        command,
-        cwd=root,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
-    (args.output / "host_api.stdout.log").write_text(result.stdout, encoding="utf-8")
-    (args.output / "host_api.stderr.log").write_text(result.stderr, encoding="utf-8")
-    if result.returncode:
-        print(result.stderr[-10000:])
-        print(f"host_api_test exited {result.returncode}")
+    if shards == 1:
+        shard_results = [_run_shard(command, root, 0, 1)]
+        result = shard_results[0][1]
+        (args.output / "host_api.stdout.log").write_text(result.stdout, encoding="utf-8")
+        (args.output / "host_api.stderr.log").write_text(result.stderr, encoding="utf-8")
+    else:
+        with ThreadPoolExecutor(max_workers=shards) as pool:
+            futures = [pool.submit(_run_shard, command, root, i, shards) for i in range(shards)]
+            shard_results = sorted((f.result() for f in futures), key=lambda item: item[0])
+        stdout_parts: list[str] = []
+        stderr_parts: list[str] = []
+        for shard_index, result in shard_results:
+            (args.output / f"host_api-shard{shard_index}.stdout.log").write_text(result.stdout, encoding="utf-8")
+            (args.output / f"host_api-shard{shard_index}.stderr.log").write_text(result.stderr, encoding="utf-8")
+            stdout_parts.append(result.stdout)
+            stderr_parts.append(result.stderr)
+        (args.output / "host_api.stdout.log").write_text(_join_logs(stdout_parts), encoding="utf-8")
+        (args.output / "host_api.stderr.log").write_text(_join_logs(stderr_parts), encoding="utf-8")
+
+    failed = False
+    for shard_index, result in shard_results:
+        if result.returncode:
+            print(result.stderr[-10000:])
+            if shards == 1:
+                print(f"host_api_test exited {result.returncode}")
+            else:
+                print(f"host_api_test shard {shard_index}/{shards} exited {result.returncode}")
+            failed = True
+    if failed:
         return 1
+
     tools = load_tools_by_name(root)
     inputs = {name: Draft202012Validator(t["inputSchema"]) for name, t in tools.items()}
 
     counts: Counter[str] = Counter()
     ops_examples_checked = 0
-    for line in result.stdout.splitlines():
-        if not line.startswith("HOST_CASE "):
-            continue
-        case = json.loads(line[len("HOST_CASE ") :])
-        name, arguments, payload = case["tool"], case["arguments"], case["result"]
-        assert isinstance(payload["ok"], bool)
-        if payload["ok"]:
-            inputs[name].validate(arguments)
-            if name == "runtime_info" and arguments == {"scope": "ops"}:
-                op_props = set(tools["score_edit"]["inputSchema"]["properties"]["ops"]["items"]["properties"])
-                for entry in payload["ops"]:
-                    fields = set(entry["fields"])
-                    assert fields <= op_props, (entry["op"], fields - op_props)
-                    assert set(entry["required"]) <= fields, (entry["op"], entry["required"])
-                    inputs["score_edit"].validate({"document": "doc-A-1", "ops": [entry["example"]]})
-                    ops_examples_checked += 1
-        counts[name] += 1
+    for _, result in shard_results:
+        for line in result.stdout.splitlines():
+            if not line.startswith("HOST_CASE "):
+                continue
+            case = json.loads(line[len("HOST_CASE ") :])
+            name, arguments, payload = case["tool"], case["arguments"], case["result"]
+            assert isinstance(payload["ok"], bool)
+            if payload["ok"]:
+                inputs[name].validate(arguments)
+                if name == "runtime_info" and arguments == {"scope": "ops"}:
+                    op_props = set(tools["score_edit"]["inputSchema"]["properties"]["ops"]["items"]["properties"])
+                    for entry in payload["ops"]:
+                        fields = set(entry["fields"])
+                        assert fields <= op_props, (entry["op"], fields - op_props)
+                        assert set(entry["required"]) <= fields, (entry["op"], entry["required"])
+                        inputs["score_edit"].validate({"document": "doc-A-1", "ops": [entry["example"]]})
+                        ops_examples_checked += 1
+            counts[name] += 1
     required = {
         "score_open",
         "score_create",
@@ -81,14 +135,18 @@ def main() -> int:
         "restore_checkpoint",
         "drop_checkpoint",
     }
-    if set(counts) != required or "host_api_test passed" not in result.stdout:
-        raise AssertionError(f"incomplete host test output: {counts}")
+    missing_pass_shards = [
+        shard_index for shard_index, result in shard_results if "host_api_test passed" not in result.stdout
+    ]
+    if set(counts) != required or missing_pass_shards:
+        raise AssertionError(f"incomplete host test output: counts={counts}, missing_pass_shards={missing_pass_shards}")
     assert ops_examples_checked > 0, "missing runtime_info operation examples"
     print(
         json.dumps(
             {
                 "status": "passed",
-                "native_exit": result.returncode,
+                "native_exit": 0,
+                "shards": shards,
                 "schema_checked_responses": sum(counts.values()),
                 "schema_checked_op_examples": ops_examples_checked,
                 "tools": counts,
