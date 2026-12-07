@@ -21,7 +21,8 @@ _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 
-from _bazel_common import find_bazel as _find_bazel, sanitize_bazel_env  # noqa: E402
+from _bazel_common import find_bazel as _find_bazel  # noqa: E402
+from _bazel_common import sanitize_bazel_env  # noqa: E402
 
 PROFILES = ("release", "dist", "debug", "releasedbg", "asan", "tsan")
 MIB = 1024 * 1024

@@ -27,7 +27,8 @@ _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 
-from _bazel_common import find_bazel as _find_bazel, sanitize_bazel_env  # noqa: E402
+from _bazel_common import find_bazel as _find_bazel  # noqa: E402
+from _bazel_common import sanitize_bazel_env  # noqa: E402
 
 PROTOCOL_VERSION = "2024-11-05"
 SERVER_INFO = {"name": "bazel-server-mcp", "version": "0.1.0"}

@@ -47,8 +47,10 @@ jobs:
           pixi run --locked python scripts/check_native_includes.py --engine-source vendor/engrave
           pixi run --locked python scripts/check_repo_rules.py
 
-      - name: Formatting
-        run: pixi run --locked format-check
+      - name: Formatting and Python lint
+        run: |
+          pixi run --locked format-check
+          pixi run --locked ruff check .
 
       # Fast static and unit checks: no binary, no runtime assets, no SoundFont.
       - name: Python checks
