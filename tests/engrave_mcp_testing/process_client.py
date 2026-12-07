@@ -11,7 +11,17 @@ from pathlib import Path
 
 
 class Client:
-    def __init__(self, binary, resources, output, mode=None, soundfont=None, *, protocol_version="2025-11-25"):
+    def __init__(
+        self,
+        binary,
+        resources,
+        output,
+        mode=None,
+        soundfont=None,
+        *,
+        protocol_version="2025-11-25",
+        extra_env: dict[str, str] | None = None,
+    ):
         output.mkdir(parents=True, exist_ok=True)
         self.log_path = output / "stderr.log"
         self.log = self.log_path.open("w", encoding="utf-8")
@@ -32,13 +42,16 @@ class Client:
             kernel.GetPriorityClass.argtypes = [wintypes.HANDLE]
             if not kernel.SetPriorityClass(kernel.GetCurrentProcess(), 128):
                 raise ctypes.WinError()
+        env = dict(os.environ, ENGRAVE_MCP_PROFILE_EXPORT="1")
+        if extra_env:
+            env.update(extra_env)
         self.p = subprocess.Popen(
             args,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=self.log,
             creationflags=subprocess.HIGH_PRIORITY_CLASS if high else 0,
-            env=dict(os.environ, ENGRAVE_MCP_PROFILE_EXPORT="1"),
+            env=env,
         )
         if high:
             parent = kernel.GetPriorityClass(kernel.GetCurrentProcess())

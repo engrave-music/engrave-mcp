@@ -16,11 +16,11 @@ import argparse
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
-if __name__ == "__main__":
-    args = sys.argv[1:]
-    project = Path(__file__).resolve().parents[1]
+
+def resolve_dispatch_prefix(args: list[str], project: Path, *, now: str | None = None) -> tuple[Path, list[str], bool]:
     submodule = (project / "vendor/engrave").resolve()
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--engine-source", type=Path, default=submodule)
@@ -28,31 +28,34 @@ if __name__ == "__main__":
     parser.add_argument("--repo-cache", type=Path)
     parser.add_argument("--disk-cache", type=Path)
     parser.add_argument("--build-dir", type=Path)
+    parser.add_argument("--assets", type=Path)
+    parser.add_argument("--soundfont", type=Path)
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--no-audio", action="store_true")
     parser.add_argument("--profile", default="release")
     parser.add_argument("--skip-build", action="store_true")
     parser.add_argument("--goldens-only", action="store_true")
     parsed, _ = parser.parse_known_args(args)
     root = parsed.engine_source.resolve()
-    prefix = []
+    help_requested = any(arg in ("-h", "--help") for arg in args)
+    prefix: list[str] = []
     if parsed.pixi_manifest is None:
         prefix += ["--pixi-manifest", str(project / "pixi.toml")]
+    if root == submodule and not help_requested:
+        if parsed.assets is None:
+            prefix += ["--assets", str(project / ".runtime/assets")]
+        if parsed.soundfont is None and not parsed.no_audio:
+            default_soundfont = project / ".runtime/soundfonts/FluidR3Mono_GM.sf3"
+            if default_soundfont.is_file():
+                prefix += ["--soundfont", str(default_soundfont)]
+        if parsed.output is None:
+            stamp = now if now is not None else time.strftime("%Y%m%d-%H%M%S")
+            prefix += ["--output", str(project / "notes/runs" / f"engine-gate-{stamp}")]
+    needs_host_build = False
     if parsed.build_dir is None and root == submodule:
-        if not parsed.skip_build:
-            built = subprocess.call(
-                [
-                    sys.executable,
-                    str(project / "scripts/bbuild.py"),
-                    "--profile",
-                    parsed.profile,
-                    "build",
-                    *(["engrave_output_probe", "semantic_dump"] if parsed.goldens_only else ["engine_tests"]),
-                ],
-                cwd=project,
-            )
-            if built:
-                sys.exit(built)
-            prefix.append("--skip-build")
-        prefix += ["--build-dir", str(project / "build" / parsed.profile)]
+        needs_host_build = not parsed.skip_build and not help_requested
+        if not needs_host_build and not help_requested:
+            prefix += ["--build-dir", str(project / "build" / parsed.profile)]
     else:
         if parsed.repo_cache is None:
             repo_cache = os.environ.get("ENGRAVE_BAZEL_REPO_CACHE", "").strip()
@@ -70,6 +73,32 @@ if __name__ == "__main__":
                 if disk_cache
                 else str(project / "build/.bazel_disk_cache"),
             ]
+    return root, prefix, needs_host_build
+
+
+if __name__ == "__main__":
+    args = sys.argv[1:]
+    project = Path(__file__).resolve().parents[1]
+    root, prefix, needs_host_build = resolve_dispatch_prefix(args, project)
+    if needs_host_build:
+        parser = argparse.ArgumentParser(add_help=False)
+        parser.add_argument("--profile", default="release")
+        parser.add_argument("--goldens-only", action="store_true")
+        parsed, _ = parser.parse_known_args(args)
+        built = subprocess.call(
+            [
+                sys.executable,
+                str(project / "scripts/bbuild.py"),
+                "--profile",
+                parsed.profile,
+                "build",
+                *(["engrave_output_probe", "semantic_dump"] if parsed.goldens_only else ["engine_tests"]),
+            ],
+            cwd=project,
+        )
+        if built:
+            sys.exit(built)
+        prefix += ["--skip-build", "--build-dir", str(project / "build" / parsed.profile)]
     args = [*prefix, *args]
     os.environ["PYTHONPATH"] = os.pathsep.join(
         (str(root / "tests"), str(root / "tools"), os.environ.get("PYTHONPATH", ""))

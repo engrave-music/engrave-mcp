@@ -1,3 +1,3 @@
 [mcp_servers.bazel-server]
 command = "python"
-args = ["scripts/bazel_server_mcp.py", "--warm", "host"]
+args = ["scripts/bazel_server_mcp.py", "--warm", "host", "--preload"]

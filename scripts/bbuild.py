@@ -511,7 +511,7 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Run `bazel shutdown` before pruning so no background server writes to the cache",
     )
-    parser.add_argument("action", choices=("build", "compdb", "fetch", "clean", "prune-cache"))
+    parser.add_argument("action", choices=("build", "preload", "compdb", "fetch", "clean", "prune-cache"))
     parser.add_argument("targets", nargs="*")
     args = parser.parse_intermixed_args(argv)
 
@@ -594,6 +594,27 @@ def main(argv: list[str] | None = None) -> int:
     if args.action == "compdb":
         return generate_compdb(bazel, root, env, build_flags, common_flags, labels, out_dir, startup_flags)
 
+    output_groups = (
+        "+runtime_dynamic_libraries,+pdb_file"
+        if os.name == "nt" and args.profile in ("releasedbg", "debug")
+        else "+runtime_dynamic_libraries"
+    )
+
+    if args.action == "preload":
+        return subprocess.call(
+            [
+                bazel,
+                *startup_flags,
+                "build",
+                "--nobuild",
+                *build_flags,
+                f"--output_groups={output_groups}",
+                *labels,
+            ],
+            cwd=root,
+            env=env,
+        )
+
     py = pixi_prefix / ("python.exe" if os.name == "nt" else "bin/python")
     py_exe = str(py) if py.is_file() else sys.executable
     rc = subprocess.call(
@@ -604,11 +625,6 @@ def main(argv: list[str] | None = None) -> int:
     if rc != 0:
         return rc
 
-    output_groups = (
-        "+runtime_dynamic_libraries,+pdb_file"
-        if os.name == "nt" and args.profile in ("releasedbg", "debug")
-        else "+runtime_dynamic_libraries"
-    )
     with tempfile.NamedTemporaryFile(dir=root / "build", prefix=".bep-", suffix=".json", delete=False) as tf:
         bep_path = Path(tf.name)
     try:

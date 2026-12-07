@@ -6,7 +6,6 @@ Use --binary engrave-mcp-test for the deterministic owner-queue cancellation sea
 import argparse
 import hashlib
 import json
-import os
 import re
 import subprocess
 import sys
@@ -25,8 +24,16 @@ def main():
     p.add_argument("--binary", type=Path, required=True)
     p.add_argument("--resources", type=Path, required=True)
     p.add_argument("--output", type=Path, required=True)
-    p.add_argument("--soundfont", type=Path, required=True)
+    p.add_argument("--soundfont", type=Path, default=None)
+    p.add_argument(
+        "--phase",
+        choices=("all", "main", "publication_cancel"),
+        default="all",
+        help="phase to run: publication_cancel (timing-isolated watchdog check), main, or all",
+    )
     a = p.parse_args()
+    if a.phase != "publication_cancel" and a.soundfont is None:
+        p.error("--soundfont is required unless --phase publication_cancel")
     a.output = a.output.resolve()
     a.output.mkdir(parents=True, exist_ok=True)
 
@@ -43,8 +50,11 @@ def main():
             *extra,
         ]
 
-    # Run cancellation timing sub-script alone so its watchdog window stays uncontended.
-    subprocess.run(subscript_cmd("test_live_publication_cancel.py", "publication-cancel"), check=True)
+    if a.phase in ("all", "publication_cancel"):
+        # Run cancellation timing sub-script alone so its watchdog window stays uncontended.
+        subprocess.run(subscript_cmd("test_live_publication_cancel.py", "publication-cancel"), check=True)
+        if a.phase == "publication_cancel":
+            return
 
     parallel_scripts = (
         ("test_live_publication_limits.py", "publication-limits", ()),
@@ -210,11 +220,7 @@ def main():
     for mode in ("live",):
         for seam in ("FILE_FLUSH", "STAGING") if mode == "live" else ("FILE_FLUSH",):
             key = "ENGRAVE_MCP_TEST_FAIL_" + seam
-            os.environ[key] = "1"
-            try:
-                c = Client(a.binary, a.resources, a.output / (mode + "-" + seam), mode)
-            finally:
-                del os.environ[key]
+            c = Client(a.binary, a.resources, a.output / (mode + "-" + seam), mode, extra_env={key: "1"})
             doc = c.tool(
                 "score_open", {"path": str(REPO_ROOT / "vendor/engrave/tests/data/inputs/golden/repeat70.mscx")}
             )["document"]

@@ -18,6 +18,10 @@ from engrave_testing.links import setup_link
 from engrave_mcp_testing.paths import REPO_ROOT
 
 BUILD_PROFILES = ("release", "dist", "debug", "releasedbg", "asan", "tsan")
+DEFAULT_ENGINE_SOURCE = REPO_ROOT / "vendor/engrave"
+DEFAULT_ASSETS = REPO_ROOT / ".runtime/assets"
+DEFAULT_SOUNDFONT = REPO_ROOT / "vendor/engrave/tests/data/engine_audio/sine.sf2"
+DEFAULT_OUTPUT = REPO_ROOT / "notes/runs/host-lanes"
 
 
 def execute_schedule(
@@ -305,12 +309,26 @@ LANES = (
         "async_session",
         _host("async_session", "async", binary="engrave-mcp-test", soundfont=True, before_soundfont=("--test-hooks",)),
         binaries=("engrave-mcp-test",),
-        exclusive=True,
     ),
-    # Cancellation and delivery deadlines require isolation from other lanes.
     Lane(
         "live_export",
-        _host("live_export", "live_export", binary="engrave-mcp-test", soundfont=True),
+        _host("live_export", "live_export", binary="engrave-mcp-test", soundfont=True, extra=("--phase", "main")),
+        binaries=("engrave-mcp-test",),
+    ),
+    Lane(
+        "live_audio_parity",
+        _host(
+            "live_audio",
+            "live_audio_parity",
+            soundfont=True,
+            extra=("--phase", "parity"),
+        ),
+        binaries=("engrave-mcp",),
+    ),
+    # Publication cancellation watchdog window requires isolation from other lanes.
+    Lane(
+        "live_publication_cancel",
+        _host("live_publication_cancel", "live_publication_cancel", binary="engrave-mcp-test"),
         binaries=("engrave-mcp-test",),
         exclusive=True,
     ),
@@ -321,7 +339,7 @@ LANES = (
             "live_audio",
             "live_audio",
             soundfont=True,
-            extra=("--test-binary", _binary("engrave-mcp-test")),
+            extra=("--test-binary", _binary("engrave-mcp-test"), "--phase", "timing"),
         ),
         binaries=("engrave-mcp", "engrave-mcp-test"),
         exclusive=True,
@@ -445,10 +463,30 @@ def main() -> None:
     parser.add_argument(
         "--no-build", action="store_true", help="Skip the preflight build; some lanes build as part of their checks"
     )
-    parser.add_argument("--engine-source", type=Path, help="Path to engine source repository")
-    parser.add_argument("--assets", type=Path, help="Path to assets-50 resources directory")
-    parser.add_argument("--soundfont", type=Path, help="Path to FluidR3Mono_GM.sf3 soundfont")
-    parser.add_argument("--output", type=Path, help="Output directory for logs and test artifacts")
+    parser.add_argument(
+        "--engine-source",
+        type=Path,
+        default=DEFAULT_ENGINE_SOURCE,
+        help="Path to engine source repository (default: vendor/engrave)",
+    )
+    parser.add_argument(
+        "--assets",
+        type=Path,
+        default=DEFAULT_ASSETS,
+        help="Path to assets-50 resources directory (default: .runtime/assets)",
+    )
+    parser.add_argument(
+        "--soundfont",
+        type=Path,
+        default=DEFAULT_SOUNDFONT,
+        help="Path to SoundFont file (default: vendor/engrave/tests/data/engine_audio/sine.sf2)",
+    )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=DEFAULT_OUTPUT,
+        help="Output directory for logs and test artifacts (default: notes/runs/host-lanes)",
+    )
     parser.add_argument("-j", "--jobs", type=int, default=min(12, max(2, os.cpu_count() or 4)))
     parser.add_argument("--list-lanes", action="store_true", help="Print the selected schedule without running lanes")
     parser.add_argument("--only", type=str, default=None, help="Comma-separated list of lanes to run")
@@ -481,19 +519,6 @@ def main() -> None:
                 phase = "exclusive" if exclusive else "parallel"
                 print(f"{phase}: {lane}")
         return
-
-    missing_args = [
-        flag
-        for flag, value in (
-            ("--engine-source", args.engine_source),
-            ("--assets", args.assets),
-            ("--soundfont", args.soundfont),
-            ("--output", args.output),
-        )
-        if value is None
-    ]
-    if missing_args:
-        parser.error(f"the following arguments are required: {', '.join(missing_args)}")
 
     build_dir = (args.build_dir or discover_build_dir(repo_root, args.profile)).resolve()
     engine_source = args.engine_source.resolve()
@@ -583,7 +608,7 @@ def main() -> None:
         status = "PASSED" if code == 0 else "FAILED"
         if code != 0:
             failed_count += 1
-        line = f"{lane:<18} {status:<7} exit={code:<4} {elapsed:>5.1f}s  {log_path}"
+        line = f"{lane:<24} {status:<7} exit={code:<4} {elapsed:>5.1f}s  {log_path}"
         print(line, flush=True)
         summary_lines.append(line)
 

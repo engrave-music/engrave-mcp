@@ -61,6 +61,7 @@ jobs:
             tests/integration/test_native_includes.py \
             tests/test_engine_gate.py \
             tests/test_bbuild.py \
+            tests/test_verify_milestone.py \
             tests/test_packaging.py \
             tests/test_release.py; do
             echo "::group::$test"
@@ -289,7 +290,8 @@ jobs:
         run: |
           pixi run --locked python scripts/bbuild.py --profile asan -j 4 build \
             engrave_mcp engrave_mcp_test host_api_test staging_test publication_test \
-            registry_test engrave_core_tests engrave_output_test engrave_output_probe
+            registry_test engrave_core_tests engrave_output_test engrave_output_probe \
+            engraving_playback_tests mpe_tests
 
       - name: Save Bazel repository cache
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.repo-cache.outputs.cache-hit != 'true' }}
@@ -312,53 +314,16 @@ jobs:
 
       - name: Run ASan/UBSan host and engine tests
         run: |
-          build="$PWD/build/asan"
-          py="$PWD/.pixi/envs/default/bin/python"
-          assets="$PWD/.runtime/assets"
-          data="$PWD/vendor/engrave/tests/data/inputs"
-          sine="$PWD/vendor/engrave/tests/data/engine_audio/sine.sf2"
-          sine_alt="$RUNNER_TEMP/sine-alt.sf2"
-          "$py" vendor/engrave/tests/engrave_testing/make_sine_soundfont.py --cycles 44 "$sine_alt"
-          fonts="$PWD/.pixi/envs/default/fonts"
-          export ASAN_OPTIONS="$ASAN_OPTIONS:log_path=$RUNNER_TEMP/asan"
-          export UBSAN_OPTIONS="$UBSAN_OPTIONS:log_path=$RUNNER_TEMP/ubsan"
-          export ENGRAVE_MCP_RESOURCES="$assets"
-          common=(--binary "$build/engrave-mcp" --resources "$assets")
-          "$build/staging_test"
-          "$build/registry_test"
-          "$build/publication_test" "$RUNNER_TEMP/publication"
-          "$py" tests/integration/test_host_api.py --binary "$build/host_api_test" --resources "$assets" \
-            --soundfont "$sine" --replacement-soundfont "$sine" --output "$RUNNER_TEMP/host-api"
-          "$py" tests/integration/test_cli.py "${common[@]}" --soundfont "$sine" --output "$RUNNER_TEMP/cli"
-          "$py" tests/integration/test_transport.py "$build/engrave-mcp" "$RUNNER_TEMP/transport.json"
-          "$py" tests/integration/test_audio_lane.py --binary "$build/engrave-mcp-test" --resources "$assets" \
-            --soundfont "$sine" --output "$RUNNER_TEMP/audio-lane"
-          pids=()
-          for shard in 0 1 2 3; do
-            work="$RUNNER_TEMP/core-$shard"
-            mkdir -p "$work/tmp"
-            (cd "$work" && TMPDIR="$work/tmp" GTEST_TOTAL_SHARDS=4 GTEST_SHARD_INDEX="$shard" \
-              "$build/engrave_core_tests" --assets="$assets" --golden-corpus="$data/golden" \
-              --inputs-corpus="$data" --mnx-out="$RUNNER_TEMP/mnx-export") &
-            pids+=($!)
-          done
-          for pid in "${pids[@]}"; do wait "$pid"; done
-          pids=()
-          for shard in 0 1; do
-            work="$RUNNER_TEMP/output-$shard"
-            mkdir -p "$work/tmp"
-            (cd "$work" && TMPDIR="$work/tmp" GTEST_TOTAL_SHARDS=2 GTEST_SHARD_INDEX="$shard" \
-              "$build/engrave_output_test" --assets="$assets" --corpus="$data/golden" \
-              --corpus="$data/audio" --soundfont="$sine" --soundfont="$sine_alt" --native-fonts="$fonts") &
-            pids+=($!)
-          done
-          for pid in "${pids[@]}"; do wait "$pid"; done
+          pixi run --locked python scripts/verify_milestone.py \
+            --profiles asan \
+            --skip-build \
+            --output-root "$RUNNER_TEMP/asan-run"
 
       - name: Check sanitizer reports from child processes
         if: ${{ !cancelled() }}
         run: |
           shopt -s nullglob
-          reports=("$RUNNER_TEMP"/asan.* "$RUNNER_TEMP"/ubsan.*)
+          reports=("$RUNNER_TEMP"/asan-run/asan/reports/asan.* "$RUNNER_TEMP"/asan-run/asan/reports/ubsan.*)
           if (( ${#reports[@]} )); then
             cat "${reports[@]}"
             exit 1
@@ -441,38 +406,16 @@ jobs:
 
       - name: Run TSan host and engine concurrency tests
         run: |
-          build="$PWD/build/tsan"
-          py="$PWD/.pixi/envs/default/bin/python"
-          assets="$PWD/.runtime/assets"
-          data="$PWD/vendor/engrave/tests/data/inputs"
-          sine="$PWD/vendor/engrave/tests/data/engine_audio/sine.sf2"
-          sine_alt="$RUNNER_TEMP/sine-alt.sf2"
-          "$py" vendor/engrave/tests/engrave_testing/make_sine_soundfont.py --cycles 44 "$sine_alt"
-          fonts="$PWD/.pixi/envs/default/fonts"
-          export TSAN_OPTIONS="$TSAN_OPTIONS:log_path=$RUNNER_TEMP/tsan"
-          export ENGRAVE_MCP_RESOURCES="$assets"
-          "$py" tests/integration/test_host_api.py --binary "$build/host_api_test" --resources "$assets" \
-            --soundfont "$sine" --replacement-soundfont "$sine" --output "$RUNNER_TEMP/host-api"
-          "$py" tests/integration/test_transport.py "$build/engrave-mcp" "$RUNNER_TEMP/transport.json"
-          "$py" tests/integration/test_audio_lane.py --binary "$build/engrave-mcp-test" --resources "$assets" \
-            --soundfont "$sine" --output "$RUNNER_TEMP/audio-lane"
-          pids=()
-          for shard in 0 1; do
-            work="$RUNNER_TEMP/tsan-output-$shard"
-            mkdir -p "$work/tmp"
-            (cd "$work" && TMPDIR="$work/tmp" GTEST_TOTAL_SHARDS=2 GTEST_SHARD_INDEX="$shard" \
-              "$build/engrave_output_test" --gtest_filter="AudioInternal.*:Output.ParallelPng*:RuntimeAssets.*" \
-              --assets="$assets" --corpus="$data/golden" \
-              --corpus="$data/audio" --soundfont="$sine" --soundfont="$sine_alt" --native-fonts="$fonts") &
-            pids+=($!)
-          done
-          for pid in "${pids[@]}"; do wait "$pid"; done
+          pixi run --locked python scripts/verify_milestone.py \
+            --profiles tsan \
+            --skip-build \
+            --output-root "$RUNNER_TEMP/tsan-run"
 
       - name: Check sanitizer reports from child processes
         if: ${{ !cancelled() }}
         run: |
           shopt -s nullglob
-          reports=("$RUNNER_TEMP"/tsan.*)
+          reports=("$RUNNER_TEMP"/tsan-run/tsan/reports/tsan.*)
           if (( ${#reports[@]} )); then
             cat "${reports[@]}"
             exit 1

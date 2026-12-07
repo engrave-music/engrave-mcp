@@ -246,7 +246,15 @@ alias(
 
 cc_binary(
     name = "host_api_test",
-    srcs = ["engrave_mcp/tests/host_api_test.cpp"],
+    srcs = [
+        "engrave_mcp/tests/host_api_contract_test.cpp",
+        "engrave_mcp/tests/host_api_edit_test.cpp",
+        "engrave_mcp/tests/host_api_export_test.cpp",
+        "engrave_mcp/tests/host_api_phrase_test.cpp",
+        "engrave_mcp/tests/host_api_read_test.cpp",
+        "engrave_mcp/tests/host_api_test_support.cpp",
+        "engrave_mcp/tests/host_api_test_support.h",
+    ],
     additional_compiler_inputs = HOST_PCH_INPUTS,
     copts = HOST_PCH_COPTS,
     linkopts = HOST_LINKOPTS,

@@ -19,6 +19,7 @@ import os
 import subprocess
 import sys
 import threading
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -109,14 +110,22 @@ def read_pid_from_output_base(output_base: Path) -> int | None:
 
 
 class BazelServerManager:
-    def __init__(self, projects: dict[str, Path], default_project: str | None = None) -> None:
+    def __init__(
+        self,
+        projects: dict[str, Path],
+        default_project: str | None = None,
+        *,
+        repo_root: Path | None = None,
+    ) -> None:
         if not projects:
             raise ValueError("At least one Bazel project must be configured")
         self.projects = dict(projects)
         self.default_project = default_project or next(iter(self.projects))
         if self.default_project not in self.projects:
             raise ValueError(f"Unknown default project {self.default_project!r}")
+        self._repo_root = (repo_root or Path(__file__).resolve().parents[1]).resolve()
         self._output_bases: dict[str, Path] = {}
+        self._preloaded_pids: dict[str, int] = {}
         self._lock = threading.Lock()
 
     def _resolve_project(self, name: str | None) -> tuple[str, Path]:
@@ -166,9 +175,59 @@ class BazelServerManager:
             return None
         return self.start(project)
 
+    def ensure_preloaded(
+        self,
+        project: str,
+        targets: Sequence[str] = (),
+        *,
+        server_pid: int | None = None,
+    ) -> int | None:
+        name, workspace = self._resolve_project(project)
+        if name != "host":
+            return None
+        pid = server_pid
+        if pid is None:
+            with self._lock:
+                output_base = self._output_bases.get(name)
+            pid = read_pid_from_output_base(output_base) if output_base is not None else None
+        if pid is None:
+            pid = int(self.start(name)["server_pid"])
+        with self._lock:
+            if self._preloaded_pids.get(name) == pid:
+                return None
+
+        # Run without holding self._lock so MCP tool calls (e.g. status) never block on preload.
+        cmd = [
+            sys.executable,
+            str(self._repo_root / "scripts/bbuild.py"),
+            "--profile",
+            "release",
+            "preload",
+            *targets,
+        ]
+        proc = subprocess.run(
+            cmd,
+            cwd=workspace,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+        )
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout).strip()
+            raise RuntimeError(detail or f"bbuild.py preload failed with exit {proc.returncode}")
+
+        with self._lock:
+            output_base = self._output_bases.get(name)
+        live_pid = read_pid_from_output_base(output_base) if output_base is not None else None
+        recorded_pid = live_pid if live_pid is not None else pid
+        with self._lock:
+            self._preloaded_pids[name] = recorded_pid
+        return recorded_pid
+
     def status(self) -> dict[str, Any]:
         with self._lock:
             output_bases = dict(self._output_bases)
+            preloaded_pids = dict(self._preloaded_pids)
         items: list[dict[str, Any]] = []
         for name, workspace in self.projects.items():
             output_base = output_bases.get(name)
@@ -180,6 +239,7 @@ class BazelServerManager:
                 "known_output_base": str(output_base) if output_base is not None else None,
                 "server_pid": pid,
                 "running": pid is not None if output_base is not None else None,
+                "preloaded": pid is not None and preloaded_pids.get(name) == pid,
             }
             items.append(entry)
         return {"projects": items}
@@ -190,6 +250,9 @@ def start_keepalive_thread(
     warm_projects: list[str],
     interval_secs: float,
     stop_event: threading.Event,
+    *,
+    preload: bool = False,
+    preload_targets: Sequence[str] = (),
 ) -> threading.Thread | None:
     if not warm_projects:
         return None
@@ -199,6 +262,7 @@ def start_keepalive_thread(
             for name in warm_projects:
                 if stop_event.is_set():
                     return
+                info: dict[str, Any] | None = None
                 try:
                     info = manager.ensure_warm(name)
                     if info is not None:
@@ -207,6 +271,20 @@ def start_keepalive_thread(
                 except Exception as exc:
                     sys.stderr.write(f"bazel-server-mcp: failed to warm {name}: {exc}\n")
                     sys.stderr.flush()
+                    continue
+                if preload and name == "host" and not stop_event.is_set():
+                    try:
+                        preloaded_pid = manager.ensure_preloaded(
+                            name,
+                            preload_targets,
+                            server_pid=info["server_pid"] if info is not None else None,
+                        )
+                        if preloaded_pid is not None:
+                            sys.stderr.write(f"bazel-server-mcp: preloaded {name} (pid={preloaded_pid})\n")
+                            sys.stderr.flush()
+                    except Exception as exc:
+                        sys.stderr.write(f"bazel-server-mcp: failed to preload {name}: {exc}\n")
+                        sys.stderr.flush()
             if interval_secs <= 0:
                 return
             stop_event.wait(interval_secs)
@@ -368,13 +446,33 @@ def main(argv: list[str] | None = None) -> int:
         default=60.0,
         help="Re-check --warm projects every N seconds and re-warm if the JVM exited (0 = warm once only).",
     )
+    parser.add_argument(
+        "--preload",
+        action="store_true",
+        default=False,
+        help="Pre-load the host Bazel Skyframe analysis graph via `bbuild.py --profile release preload` after warming.",
+    )
+    parser.add_argument(
+        "--preload-target",
+        action="append",
+        default=[],
+        metavar="TARGET",
+        help="Target passed to `bbuild.py preload` when --preload is enabled (repeatable; default: all_binaries).",
+    )
     args = parser.parse_args(argv)
 
     repo_root = Path(__file__).resolve().parents[1]
     projects = load_projects(repo_root, args.config, args.project)
-    manager = BazelServerManager(projects, default_project=args.default_project)
+    manager = BazelServerManager(projects, default_project=args.default_project, repo_root=repo_root)
     stop_event = threading.Event()
-    start_keepalive_thread(manager, args.warm, args.keepalive_secs, stop_event)
+    start_keepalive_thread(
+        manager,
+        args.warm,
+        args.keepalive_secs,
+        stop_event,
+        preload=args.preload,
+        preload_targets=args.preload_target,
+    )
     try:
         return serve_stdio(manager)
     finally:

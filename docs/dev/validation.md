@@ -53,13 +53,15 @@ lane skips.
 
 ## Running Lanes
 
-```powershell
-pixi run python tests/run_lanes.py `
-  --engine-source vendor/engrave `
-  --assets .runtime/assets `
-  --soundfont .runtime/soundfonts/FluidR3Mono_GM.sf3 `
-  --output notes/runs/lanes -j 4
+```bash
+pixi run python tests/run_lanes.py
 ```
+
+When omitted, `--engine-source` defaults to `vendor/engrave`, `--assets` to
+`.runtime/assets`, `--soundfont` to
+`vendor/engrave/tests/data/engine_audio/sine.sf2`, and `--output` to
+`notes/runs/host-lanes`. Explicit flags override any default (for example,
+`--soundfont .runtime/soundfonts/FluidR3Mono_GM.sf3 --output notes/runs/lanes -j 4`).
 
 Key options and scheduling behavior:
 
@@ -70,19 +72,20 @@ lane1,lane2` runs a subset (including opt-in lanes), and `--list-lanes` prints
   paths. The runner verifies line endings, native include boundaries, and
   required binaries before starting.
 - **Parallel vs. exclusive lanes**: Parallel lanes run in a thread pool
-  (`-j` / `--jobs`, default half CPU count clamped to 2–8; `-j 1` runs
+  (`-j` / `--jobs`, default `min(12, max(2, CPU count))`; `-j 1` runs
   sequentially), each with its own `<output>/<lane>/cwd`, `tmp`, and
   `<output>/<lane>.log`. After parallel lanes drain, exclusive lanes run one at
-  a time so concurrent work does not skew latency measurements or share working
-  state. Avoid unrelated builds or benchmarks when measuring timing.
+  a time so concurrent work does not skew tight latency or watchdog windows.
+  Avoid unrelated builds or benchmarks when measuring timing.
 - **Default host lanes**:
   - Parallel: `native_includes`, `windows_manifest`, `host_api`, `tool_schema`,
     `transport`, `cli`, `mcp_smoke`, `version_info`, `package_strip`,
-    `audio_budget`
-  - Exclusive: `async_session` (runs `test_async_session.py` and
-    `test_audio_lane.py` against `engrave-mcp-test`), `live_export`
-    (publication/cancellation/limits/UTF-8 path/report delivery checks),
-    `live_audio` (live audio parity, reuse, cancellation, and watchdog checks)
+    `audio_budget`, `audio_lane`, `async_session`, `live_export`
+    (`test_live_export.py --phase main`), `live_audio_parity`
+    (`test_live_audio.py --phase parity`)
+  - Exclusive: `live_publication_cancel` (`test_live_publication_cancel.py`
+    watchdog window), `live_audio` (`test_live_audio.py --phase timing`: reuse,
+    tight cancellation latency, and concurrent watchdog checks)
 - **Opt-in lanes** (`--only`): Excluded from default runs because they test
   stress/cancellation limits (`document_stress`, `live_queued_cancel`,
   `transport_wakeup`) or mutate source files and rebuild (`bazel_incremental`,
@@ -101,13 +104,14 @@ The engine owns its standalone public boundary gate in
 `vendor/engrave/tests/gate.py`. The host wrapper at `tests/engine_gate.py`
 builds `engine_tests` into `build/<profile>` via `scripts/bbuild.py` by default,
 defaults to `--pixi-manifest pixi.toml`, and shares `build/.bazel_repo_cache`
-and `build/.bazel_disk_cache`:
+and `build/.bazel_disk_cache`. Against the default `vendor/engrave` submodule,
+it also defaults `--assets` to `.runtime/assets`, `--soundfont` to
+`.runtime/soundfonts/FluidR3Mono_GM.sf3` (when present and `--no-audio` is not
+set), and `--output` to a fresh timestamped `notes/runs/engine-gate-<timestamp>`
+directory:
 
 ```bash
-pixi run python tests/engine_gate.py --engine-source vendor/engrave \
-  --assets .runtime/assets \
-  --soundfont .runtime/soundfonts/FluidR3Mono_GM.sf3 \
-  --output notes/runs/gate --quick
+pixi run python tests/engine_gate.py --quick
 ```
 
 - `--quick` skips the `engine-audio` corpus check for faster per-step
@@ -115,13 +119,37 @@ pixi run python tests/engine_gate.py --engine-source vendor/engrave \
 - `--no-audio` runs GTest, asset and MNX checks, and compares 226 outputs across
   25 fixtures. Add `--goldens-only` to run just the asset manifest and golden
   checks.
-- Always pass a fresh `--output` directory under `notes/runs/<name>`; existing
-  capture directories are rejected.
+- Always pass a fresh `--output` directory under `notes/runs/<name>` when
+  overriding `--output`; existing capture directories are rejected.
 - The gate executes `engrave_core_tests` (API, handles, describe, read, ops,
   import, MNX, diagnostics, and I/O boundary suites across GTest shards),
   `engrave_output_test`, upstream playback/MPE suites, installer tests, asset
   manifest verification, and golden comparisons (`golden.py` +
   `vendor/engrave/tests/data/golden/allow.json`).
+
+## Milestone Verification Driver
+
+`scripts/verify_milestone.py` orchestrates full milestone verification across
+profiles (`--profiles release,asan,tsan`; defaults to `release` on Windows and
+`release,asan,tsan` on Linux):
+
+```bash
+pixi run python scripts/verify_milestone.py --output-root notes/runs/milestone
+```
+
+- **`release`**: Performs a single `scripts/bbuild.py --profile release build all_binaries`
+  build (unless `--skip-build`), then runs `tests/engine_gate.py --skip-build`
+  (passing `--quick` when requested) followed by `tests/run_lanes.py --no-build`.
+- **`asan` (Linux)**: Builds all ASan/UBSan host and engine test targets once
+  (including `engraving_playback_tests` and `mpe_tests`), generates
+  `sine-alt.sf2`, runs every binary and GTest shard (`engrave_core_tests` x4,
+  `engrave_output_test` x8, `test_host_api.py --shards 4`) in one unified
+  parallel worker pool (`-j`, default `min(12, max(4, CPU count))`), and fails
+  if any ASan/UBSan report files are produced.
+- **`tsan` (Linux)**: Builds the TSan concurrency targets once, runs
+  `test_host_api.py --shards 4`, `test_transport.py`, `test_audio_lane.py`, and
+  8 filtered shards of `engrave_output_test` in one unified parallel pool, and
+  checks for TSan reports.
 
 ## CI
 
@@ -133,7 +161,8 @@ Both CI workflows run on pushes to `main`, pull requests, and manual dispatch.
   (`scripts/package_windows.py --check-notices`,
   `scripts/package_linux.py --check-notices`) and binary-free Python checks
   (`tests/integration/test_native_includes.py`, `tests/test_engine_gate.py`,
-  `tests/test_bbuild.py`, `tests/test_packaging.py`, `tests/test_release.py`).
+  `tests/test_bbuild.py`, `tests/test_verify_milestone.py`,
+  `tests/test_packaging.py`, `tests/test_release.py`).
 - **`build-test`** (Windows and Linux, Bazel + `xclang`): Builds `engrave_mcp`,
   `engrave_mcp_test`, `registry_dump`, `registry_check`, `host_api_test`,
   `staging_test`, and (on Linux) `publication_test`, then runs `staging_test`,
@@ -144,17 +173,17 @@ Both CI workflows run on pushes to `main`, pull requests, and manual dispatch.
   `windows_manifest` on Windows).
 - The host **`asan`** job on Linux builds `engrave_mcp`, `engrave_mcp_test`,
   `registry_test`, `staging_test`, `publication_test`, `host_api_test`,
-  `engrave_core_tests`, `engrave_output_test`, and `engrave_output_probe` with
-  `--profile asan`. It runs those binaries plus `cli`, `transport`, and
-  `audio_lane` with ASan, LSan, and UBSan, using four shards for
-  `engrave_core_tests`, two shards for `engrave_output_test` (with `sine.sf2`
-  and a generated second sine SoundFont), and `sine.sf2` for the host audio
-  checks.
+  `engrave_core_tests`, `engrave_output_test`, `engrave_output_probe`,
+  `engraving_playback_tests`, and `mpe_tests` with `--profile asan`, then runs
+  `scripts/verify_milestone.py --profiles asan --skip-build` (unified parallel
+  pool with four `engrave_core_tests` shards, eight `engrave_output_test`
+  shards, and four `host_api_test` shards under ASan, LSan, and UBSan).
 - The host **`tsan`** job on Linux builds `engrave_mcp`, `engrave_mcp_test`,
   `host_api_test`, `engrave_output_test`, and `engrave_output_probe` with
-  `--profile tsan` and runs `host_api_test`, `transport`, `audio_lane`, and two
-  shards of `engrave_output_test` (with the two sine SoundFonts) under
-  ThreadSanitizer.
+  `--profile tsan`, then runs `scripts/verify_milestone.py --profiles tsan --skip-build`
+  (unified parallel pool with four `host_api_test` shards, `transport`,
+  `audio_lane`, and eight filtered `engrave_output_test` shards under
+  ThreadSanitizer).
 - The **fork workflow** at `vendor/engrave/.github/workflows/ci.yml` includes a
   Linux **`python-checks`** job (asset installer, PID generator, Bazel MCP, cache
   pruning, golden inventory, MNX codegen, and playback witness checks), plus
