@@ -98,11 +98,10 @@ build/release/engrave-mcp.exe --resources .runtime/assets `
   --soundfont .runtime/soundfonts/FluidR3Mono_GM.sf3
 ```
 
-A packaged build finds its sibling `assets/` directory automatically. Windows
-and Linux build, test, and packaging details are in [docs/dev/build.md](docs/dev/build.md):
+A packaged build finds its sibling `assets/` directory automatically:
 
 - **Development builds**: Use `scripts/bbuild.py --profile <release|dist|debug|releasedbg|asan|tsan> -j 12 build engrave_mcp` (stages to `build/<profile>` with shared Bazel caches in `build/.bazel_repo_cache` and `build/.bazel_disk_cache`; `tsan` is Linux/macOS only). Reserve `scripts/build-native.ps1` / `scripts/build-native.sh` for clean builds at the pinned engine (they reset `vendor/engrave` via `git submodule update --init`).
-- **Acceptance lanes**: Use `tests/run_lanes.py` (builds needed targets automatically; `--no-build` skips building, `--profile` selects `build/<profile>`, `--list-lanes` prints the schedule) with `--output` under `notes/runs/<name>`; see [docs/dev/validation.md](docs/dev/validation.md).
+- **Acceptance lanes**: Use `tests/run_lanes.py` (builds needed targets automatically; `--no-build` skips building, `--profile` selects `build/<profile>`, `--list-lanes` prints the schedule) with `--output` under `notes/runs/<name>`.
 
 ## Tools
 
@@ -125,8 +124,7 @@ and Linux build, test, and packaging details are in [docs/dev/build.md](docs/dev
 
 Every successful result carries `ok: true`. Failures carry
 `ok: false` and `error: {code, message, ...}` and set the MCP `isError` flag.
-The full contract is in [docs/dev/tools.md](docs/dev/tools.md) and the generated
-schema in [engrave_mcp/tools.json](engrave_mcp/tools.json).
+The generated tool schema lives in [engrave_mcp/tools.json](engrave_mcp/tools.json).
 
 Schematic of the arguments and the `structuredContent` each call returns:
 
@@ -187,8 +185,6 @@ On Windows 10/11, packaged binaries link all third-party C/C++ libraries and the
   1 GiB export file budget, 8 MiB decoded input limit (64 MiB for uncompressed `.mscx`/`.musicxml`/`.xml` file paths),
   and up to 16 open documents.
 
-The reasoning behind these choices is in [docs/dev/design.md](docs/dev/design.md).
-
 ## Scope and non-goals
 
 Supported: ordinary single-user local filesystems on Windows and Linux, ordinary
@@ -200,7 +196,7 @@ in-server filesystem sandboxing or deprecated MCP `roots` enforcement (workspace
 isolation is owned by host-side OS sandboxes and client tool approvals),
 complex/protected DACLs and ACL merging, SMB network share authentication, device namespaces
 and extended-length paths, cross-volume or multi-file transactional publication,
-and interactive/streaming playback. See [docs/dev/scope.md](docs/dev/scope.md) for the triage policy.
+and interactive/streaming playback.
 
 ## Repository layout
 
@@ -213,17 +209,8 @@ BUILD.bazel      host targets; consumes @engrave from vendor/engrave
 clice.toml       shared host/engine editor, formatting and lint configuration
 scripts/         bootstrap, Bazel build wrapper, packaging dev tools
 tests/           acceptance lane runner, integration tests, support, benchmarks, test data
-docs/dev/        design, tool contract, build, validation, engine fork guide
 ```
 
 ## Documentation
 
-- [Design and rationale](docs/dev/design.md)
-- [Tool contract](docs/dev/tools.md)
-- [Build and test](docs/dev/build.md)
-- [Validation and test lanes](docs/dev/validation.md)
-- [Engine fork and branching](docs/dev/fork.md)
-- [Supported scope and non-goals](docs/dev/scope.md)
-- [Open defects and limitations](docs/dev/defects.md)
-- [Code style guide](docs/dev/code-style-guide.md)
 - [中文说明](README.zh-CN.md)

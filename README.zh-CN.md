@@ -87,11 +87,10 @@ build/release/engrave-mcp.exe --resources .runtime/assets `
   --soundfont .runtime/soundfonts/FluidR3Mono_GM.sf3
 ```
 
-打包后的产物会自动查找同级的 `assets/` 目录。Windows 与 Linux 的构建、测试和打包
-细节见[构建指南](docs/dev/build.md)：
+打包后的产物会自动查找同级的 `assets/` 目录：
 
 - **日常开发构建**：使用 `scripts/bbuild.py --profile <release|dist|debug|releasedbg|asan|tsan> -j 12 build engrave_mcp`（输出到 `build/<profile>`，共享缓存在 `build/.bazel_repo_cache` 与 `build/.bazel_disk_cache`；`tsan` 仅支持 Linux/macOS）。`scripts/build-native.ps1` 与 `scripts/build-native.sh` 会重置 `vendor/engrave`，仅在固定引擎提交上做干净构建时使用。
-- **验收测试道**：使用 `tests/run_lanes.py`（自动构建所需目标；`--no-build` 跳过构建，`--profile` 选择 `build/<profile>`，`--list-lanes` 打印调度列表），并将 `--output` 指向 `notes/runs/<name>`；详见[验证测试道与规范](docs/dev/validation.md)。
+- **验收测试道**：使用 `tests/run_lanes.py`（自动构建所需目标；`--no-build` 跳过构建，`--profile` 选择 `build/<profile>`，`--list-lanes` 打印调度列表），并将 `--output` 指向 `notes/runs/<name>`。
 
 ## 工具
 
@@ -113,8 +112,7 @@ build/release/engrave-mcp.exe --resources .runtime/assets `
 | `drop_checkpoint`    | 删除命名快照。                                                                                                        |
 
 成功结果带 `ok: true`；失败结果带 `ok: false` 与
-`error: {code, message, ...}`，并设置 MCP 的 `isError` 标志。完整契约见
-[工具文档](docs/dev/tools.md)，生成的 schema 见 [engrave_mcp/tools.json](engrave_mcp/tools.json)。
+`error: {code, message, ...}`，并设置 MCP 的 `isError` 标志。生成的工具 schema 见 [engrave_mcp/tools.json](engrave_mcp/tools.json)。
 
 下面是调用参数与返回 `structuredContent` 的示意：
 
@@ -164,8 +162,6 @@ build/release/engrave-mcp.exe --resources .runtime/assets `
 - **明确的配额限制。** 请求行 4 MiB、64 个在途调用、响应 16 MiB 上限、导出预算 1 GiB、
   解码输入上限 8 MiB（未压缩 `.mscx`/`.musicxml`/`.xml` 本地文件路径上限 64 MiB）、最多 16 个打开文档。
 
-设计取舍与理由见[设计文档](docs/dev/design.md)。
-
 ## 范围与非目标
 
 支持范围：Windows 与 Linux 上普通的单用户本地文件系统、普通继承权限、文档规定的路径
@@ -174,7 +170,7 @@ build/release/engrave-mcp.exe --resources .runtime/assets `
 明确的非目标：MuseScore 1.x–4.5 读取器、桌面完整功能同等性、服务内置文件系统沙箱或已废弃的
 MCP `roots` 边界强制（工作区隔离由宿主侧 OS 沙箱与客户端工具审批负责）、复杂/受保护的
 DACL 与 ACL 合并、SMB 网络共享认证、设备命名空间与超长路径、跨卷或多文件事务发布、
-交互式/流式播放。判定规则见[范围文档](docs/dev/scope.md)。
+交互式/流式播放。
 
 ## 仓库结构
 
@@ -187,17 +183,8 @@ BUILD.bazel      宿主构建目标；从 vendor/engrave 引入 @engrave
 clice.toml       宿主与引擎共享的编辑器、格式化与静态检查配置
 scripts/         引导、Bazel 构建封装、打包等开发工具
 tests/           验收测试道、集成测试、支持库、性能基准、测试数据
-docs/dev/        架构设计、工具契约、构建指南、测试验证、分叉指南
 ```
 
 ## 文档索引
 
-- [架构设计与取舍](docs/dev/design.md)
-- [工具契约说明](docs/dev/tools.md)
-- [构建与测试指南](docs/dev/build.md)
-- [验证测试道与规范](docs/dev/validation.md)
-- [引擎分叉与分支策略](docs/dev/fork.md)
-- [支持范围与非目标](docs/dev/scope.md)
-- [已知缺陷与限制](docs/dev/defects.md)
-- [代码风格指南](docs/dev/code-style-guide.md)
 - [English README](README.md)
