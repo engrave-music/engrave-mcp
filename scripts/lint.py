@@ -365,6 +365,15 @@ def main() -> int:
         if returncode != 0:
             total_returncode = returncode
 
+    rules_script = repo_root / "scripts/check_repo_rules.py"
+    if rules_script.is_file():
+        rules_cmd = [sys.executable, str(rules_script)]
+        rules_result = subprocess.run(rules_cmd, cwd=repo_root, capture_output=args.quiet, text=True, check=False)
+        if rules_result.returncode != 0:
+            if args.quiet and rules_result.stderr:
+                print(rules_result.stderr, end="", file=sys.stderr, flush=True)
+            total_returncode = rules_result.returncode
+
     return total_returncode
 
 

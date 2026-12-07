@@ -43,6 +43,7 @@ def validate(project_root: Path, source_root: Path) -> list[str]:
         "host BUILD.bazel": project_root / "BUILD.bazel",
         "host .bazelversion": project_root / ".bazelversion",
         "host version header": project_root / "engrave_mcp" / "version.h",
+        "host windows manifest": project_root / "engrave_mcp" / "utf8.manifest",
         "host pixi manifest": project_root / "pixi.toml",
         "tool schema source": project_root / "engrave_mcp" / "tools.json",
         "engine version file": source_root / "version.cmake",
@@ -100,6 +101,22 @@ def validate(project_root: Path, source_root: Path) -> list[str]:
         ev = eng_ver.read_text(encoding="utf-8").strip()
         if hv != ev:
             errors.append(f".bazelversion mismatch: host {hv!r} != engine {ev!r}")
+
+    host_build = project_root / "BUILD.bazel"
+    if host_build.is_file():
+        build_text = host_build.read_text(encoding="utf-8")
+        if "@engrave//bazel:asan_msvc" not in build_text or "-asan-stack-dynamic-alloca=0" not in build_text:
+            errors.append(
+                "host BUILD.bazel must pass -asan-stack-dynamic-alloca=0 under @engrave//bazel:asan_msvc "
+                "(Win64 ASan WinEH catch$ unwind safety)"
+            )
+
+    manifest_path = project_root / "engrave_mcp" / "utf8.manifest"
+    if manifest_path.is_file():
+        manifest_text = manifest_path.read_text(encoding="utf-8")
+        for needle in (">UTF-8</activeCodePage>", ">SegmentHeap</heapType>", 'level="asInvoker"'):
+            if needle not in manifest_text:
+                errors.append(f"engrave_mcp/utf8.manifest missing required setting {needle!r}")
 
     try:
         read_host_version(project_root)

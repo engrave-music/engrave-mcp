@@ -1,0 +1,95 @@
+"""Unit tests for host repository static rules and build-input invariants."""
+
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+
+from engrave_mcp_testing.repo_rules import (
+    audit_cpp_tree,
+    audit_markdown_links,
+    audit_python_test_boundaries,
+    audit_repo,
+)
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+class RepoRulesTest(unittest.TestCase):
+    def test_live_repository_is_clean(self) -> None:
+        self.assertEqual(audit_repo(REPO_ROOT), [])
+
+    def test_cpp_rules_accept_valid_loia_code(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            native = Path(directory) / "engrave_mcp"
+            native.mkdir()
+            (native / "good.h").write_text(
+                "#pragma once\n"
+                "#include <loia/string.h>\n"
+                "enum class Mode : unsigned char { A, B };\n"
+                "template <class T, typename U>\n"
+                "struct Boxed {\n"
+                "    // class Foo virtual (void)x std::vector<int>\n"
+                '    const char *msg = "class Foo virtual (void)x std::string";\n'
+                '    const char *raw = R"delim(class Bar; virtual void f();)delim";\n'
+                "    int count = 1'000'000;\n"
+                "    friend bool operator==(const Boxed &, const Boxed &) noexcept = default;\n"
+                "};\n"
+                "inline void ignore_it(int x) { loia::ignore = x; }\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(audit_cpp_tree(native), [])
+
+    def test_cpp_rules_reject_violations(self) -> None:
+        cases = {
+            "missing_pragma_once.h": "struct A {};\n",
+            "guard.h": "#pragma once\n#ifndef GUARD_H\n#define GUARD_H\nstruct A {};\n#endif\n",
+            "virtual.cpp": "struct Base { virtual ~Base() = default; };\n",
+            "custom_class.cpp": "class Widget { public: int x = 0; };\n",
+            "void_cast.cpp": "void f(int x) { (void)x; }\n",
+            "spaceship.cpp": "struct K { int a; auto operator<=>(const K &) const = default; };\n",
+            "banned_std.cpp": 'void f() { std::vector<int> v; std::string s; auto *p = std::getenv("X"); }\n',
+        }
+        for filename, content in cases.items():
+            with self.subTest(filename=filename), tempfile.TemporaryDirectory() as directory:
+                native = Path(directory) / "engrave_mcp"
+                native.mkdir()
+                (native / filename).write_text(content, encoding="utf-8")
+                errors = audit_cpp_tree(native)
+                self.assertTrue(errors, f"expected violation for {filename}")
+
+    def test_python_integration_boundaries(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            integ = Path(directory) / "integration"
+            integ.mkdir()
+            (integ / "test_good.py").write_text("from engrave_mcp_testing.paths import REPO_ROOT\n", encoding="utf-8")
+            self.assertEqual(audit_python_test_boundaries(integ), [])
+
+            (integ / "__init__.py").write_text("", encoding="utf-8")
+            (integ / "test_bad.py").write_text("import test_good\nfrom test_other import helper\n", encoding="utf-8")
+            errors = audit_python_test_boundaries(integ)
+            self.assertEqual(len(errors), 3)
+
+    def test_markdown_link_integrity(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "docs").mkdir()
+            (root / "docs/real.md").write_text("# Real\n", encoding="utf-8")
+            doc = root / "README.md"
+            doc.write_text(
+                "[ok](docs/real.md#sec)\n"
+                "[url](https://example.com)\n"
+                "```\n[code](does/not/exist.md)\n```\n"
+                "`[inline](also/ignored.md)`\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(audit_markdown_links(root, [doc]), [])
+
+            doc.write_text("[broken](docs/missing.md)\n", encoding="utf-8")
+            errors = audit_markdown_links(root, [doc])
+            self.assertEqual(len(errors), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

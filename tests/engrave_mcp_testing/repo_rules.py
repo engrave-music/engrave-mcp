@@ -1,0 +1,338 @@
+"""Static checks enforcing host C++, Python test-boundary, and doc-link invariants."""
+
+from __future__ import annotations
+
+import ast
+import re
+from pathlib import Path
+
+CPP_SOURCE_EXTENSIONS = frozenset({".h", ".hh", ".hpp", ".hxx", ".c", ".cc", ".cpp", ".cxx"})
+CPP_HEADER_EXTENSIONS = frozenset({".h", ".hh", ".hpp", ".hxx"})
+
+BANNED_STD_IDENTIFIERS = (
+    "array",
+    "atomic",
+    "chrono",
+    "condition_variable",
+    "deque",
+    "expected",
+    "filesystem",
+    "format",
+    "forward_list",
+    "fprintf",
+    "from_chars",
+    "function",
+    "getenv",
+    "jthread",
+    "list",
+    "lower_bound",
+    "map",
+    "multimap",
+    "multiset",
+    "mutex",
+    "numeric_limits",
+    "optional",
+    "pair",
+    "printf",
+    "recursive_mutex",
+    "set",
+    "shared_mutex",
+    "shared_ptr",
+    "snprintf",
+    "sort",
+    "span",
+    "sprintf",
+    "stable_sort",
+    "string",
+    "string_view",
+    "thread",
+    "to_chars",
+    "tuple",
+    "u16string",
+    "u32string",
+    "unique_ptr",
+    "unordered_map",
+    "unordered_set",
+    "upper_bound",
+    "variant",
+    "vector",
+    "weak_ptr",
+    "wstring",
+)
+
+_VIRTUAL_RE = re.compile(r"\bvirtual\b")
+_CLASS_DECL_RE = re.compile(r"(?<!\benum\s)\bclass\s+[A-Za-z_]\w*\b")
+_VOID_CAST_RE = re.compile(r"\(\s*void\s*\)\s*(?:[A-Za-z_(&*!~+-]|::)")
+_AUTO_SPACESHIP_RE = re.compile(r"\bauto\s+operator\s*<=>\s*\([^)]*\)(?:\s*(?:const|noexcept))*\s*=\s*default\b")
+_BANNED_STD_RE = re.compile(r"\bstd::(" + "|".join(BANNED_STD_IDENTIFIERS) + r")\b")
+_PRAGMA_ONCE_RE = re.compile(r"^\s*#\s*pragma\s+once\b", re.MULTILINE)
+_IFNDEF_RE = re.compile(r"^\s*#\s*ifndef\s+([A-Za-z_]\w*)\b")
+_DEFINE_RE = re.compile(r"^\s*#\s*define\s+([A-Za-z_]\w*)\b")
+_TEMPLATE_HEAD_RE = re.compile(r"\btemplate\s*<")
+_MD_LINK_RE = re.compile(r"(?<!!)\[[^\]]+\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
+_MD_INLINE_CODE_RE = re.compile(r"`[^`]*`")
+
+
+def strip_cpp_comments_and_strings(text: str) -> str:
+    """Replace C++ comments and string/char literals with spaces while preserving line numbers."""
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+
+        if ch == "/" and nxt == "/":
+            i += 2
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+
+        if ch == "/" and nxt == "*":
+            out.append("  ")
+            i += 2
+            while i < n:
+                if text[i] == "*" and i + 1 < n and text[i + 1] == "/":
+                    out.append("  ")
+                    i += 2
+                    break
+                out.append("\n" if text[i] == "\n" else " ")
+                i += 1
+            continue
+
+        # Raw string literal: optional prefix (u8/u/U/L) followed by R"delim(...)delim"
+        raw_start = None
+        if ch == "R" and nxt == '"':
+            raw_start = i + 2
+        elif ch in ("u", "U", "L"):
+            if text[i : i + 3] in ('uR"', 'UR"', 'LR"'):
+                raw_start = i + 3
+            elif text[i : i + 4] == 'u8R"':
+                raw_start = i + 4
+        if raw_start is not None:
+            paren = text.find("(", raw_start)
+            if paren != -1 and "\n" not in text[raw_start:paren] and paren - raw_start <= 16:
+                delim = text[raw_start:paren]
+                end_seq = f'){delim}"'
+                end_idx = text.find(end_seq, paren + 1)
+                if end_idx != -1:
+                    end_pos = end_idx + len(end_seq)
+                    for c in text[i:end_pos]:
+                        out.append("\n" if c == "\n" else " ")
+                    i = end_pos
+                    continue
+
+        if ch == '"':
+            out.append(" ")
+            i += 1
+            while i < n:
+                c = text[i]
+                if c == "\\" and i + 1 < n:
+                    out.append("\n" if text[i + 1] == "\n" else " ")
+                    i += 2
+                    continue
+                out.append("\n" if c == "\n" else " ")
+                i += 1
+                if c == '"':
+                    break
+            continue
+
+        if ch == "'":
+            # Digit separators in numeric literals (e.g. 1'000'000) are not char literals.
+            prev = text[i - 1] if i > 0 else ""
+            if prev.isalnum() or prev == "_":
+                out.append(ch)
+                i += 1
+                continue
+            out.append(" ")
+            i += 1
+            while i < n:
+                c = text[i]
+                if c == "\\" and i + 1 < n:
+                    out.append(" ")
+                    i += 2
+                    continue
+                out.append("\n" if c == "\n" else " ")
+                i += 1
+                if c == "'":
+                    break
+            continue
+
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _blank_template_param_lists(stripped: str) -> str:
+    """Replace template<...> parameter lists with spaces (preserving newlines) so `template <class T>` is ignored."""
+    chars = list(stripped)
+    pos = 0
+    n = len(chars)
+    while True:
+        match = _TEMPLATE_HEAD_RE.search(stripped, pos)
+        if not match:
+            break
+        i = match.end()
+        depth = 1
+        while i < n and depth > 0:
+            c = stripped[i]
+            if c == "<":
+                depth += 1
+            elif c == ">":
+                depth -= 1
+            if chars[i] != "\n":
+                chars[i] = " "
+            i += 1
+        pos = i
+    return "".join(chars)
+
+
+def _line_number(text: str, offset: int) -> int:
+    return text.count("\n", 0, offset) + 1
+
+
+def audit_cpp_tree(native_root: Path, extra_header_dirs: tuple[Path, ...] = ()) -> list[str]:
+    """Check host C++ sources and headers for enforceable style/architecture rules."""
+    errors: list[str] = []
+    sources: list[Path] = []
+    if native_root.is_dir():
+        sources.extend(sorted(p for p in native_root.rglob("*") if p.suffix in CPP_SOURCE_EXTENSIONS))
+    for hdr_dir in extra_header_dirs:
+        if hdr_dir.is_dir():
+            sources.extend(sorted(p for p in hdr_dir.rglob("*") if p.suffix in CPP_HEADER_EXTENSIONS))
+
+    for source in sources:
+        text = source.read_text(encoding="utf-8")
+        stripped = strip_cpp_comments_and_strings(text)
+        is_header = source.suffix in CPP_HEADER_EXTENSIONS
+
+        if is_header:
+            if not _PRAGMA_ONCE_RE.search(stripped):
+                errors.append(f"{source}:1: header must use #pragma once")
+            non_empty = [(idx, line) for idx, line in enumerate(stripped.splitlines(), 1) if line.strip()][:10]
+            for pos_idx, (lineno, line) in enumerate(non_empty):
+                m_ifndef = _IFNDEF_RE.match(line)
+                if m_ifndef and pos_idx + 1 < len(non_empty):
+                    m_define = _DEFINE_RE.match(non_empty[pos_idx + 1][1])
+                    if m_define and m_define.group(1) == m_ifndef.group(1):
+                        errors.append(
+                            f"{source}:{lineno}: use #pragma once instead of #ifndef {m_ifndef.group(1)} include guard"
+                        )
+                        break
+
+        for match in _VIRTUAL_RE.finditer(stripped):
+            lineno = _line_number(stripped, match.start())
+            errors.append(f"{source}:{lineno}: forbidden 'virtual' keyword (use structs, typed pools, or loia::Dyn)")
+
+        no_templates = _blank_template_param_lists(stripped)
+        for match in _CLASS_DECL_RE.finditer(no_templates):
+            lineno = _line_number(no_templates, match.start())
+            errors.append(f"{source}:{lineno}: use 'struct' instead of '{match.group(0)}' for custom types")
+
+        for match in _VOID_CAST_RE.finditer(stripped):
+            lineno = _line_number(stripped, match.start())
+            errors.append(f"{source}:{lineno}: use 'loia::ignore = expr;' instead of C-style '(void)' cast")
+
+        for match in _AUTO_SPACESHIP_RE.finditer(stripped):
+            lineno = _line_number(stripped, match.start())
+            errors.append(
+                f"{source}:{lineno}: spell explicit ordering category and noexcept instead of 'auto operator<=> = default'"
+            )
+
+        for match in _BANNED_STD_RE.finditer(stripped):
+            lineno = _line_number(stripped, match.start())
+            errors.append(f"{source}:{lineno}: forbidden '{match.group(0)}' (use @loia equivalent)")
+
+    return errors
+
+
+def audit_python_test_boundaries(integration_dir: Path) -> list[str]:
+    """Ensure tests/integration has no __init__.py and never imports sibling test_* scripts."""
+    errors: list[str] = []
+    if not integration_dir.is_dir():
+        return errors
+
+    for init_file in sorted(integration_dir.rglob("__init__.py")):
+        errors.append(f"{init_file}: integration test directories must not contain __init__.py")
+
+    for script in sorted(integration_dir.glob("*.py")):
+        tree = ast.parse(script.read_text(encoding="utf-8"), filename=str(script))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    top = alias.name.split(".")[0]
+                    if top.startswith("test_"):
+                        errors.append(
+                            f"{script}:{node.lineno}: integration test must not import '{alias.name}' "
+                            "(move shared helpers to engrave_mcp_testing)"
+                        )
+            elif isinstance(node, ast.ImportFrom):
+                mod = node.module or ""
+                if mod.split(".")[0].startswith("test_"):
+                    errors.append(
+                        f"{script}:{node.lineno}: integration test must not import from '{mod}' "
+                        "(move shared helpers to engrave_mcp_testing)"
+                    )
+                for alias in node.names:
+                    if node.level > 0 and alias.name.startswith("test_"):
+                        errors.append(
+                            f"{script}:{node.lineno}: integration test must not import '{alias.name}' "
+                            "(move shared helpers to engrave_mcp_testing)"
+                        )
+
+    return errors
+
+
+def audit_markdown_links(repo_root: Path, md_files: list[Path]) -> list[str]:
+    """Verify relative links in tracked markdown documents resolve to existing files."""
+    errors: list[str] = []
+    root_resolved = repo_root.resolve()
+    for md_path in sorted(md_files):
+        if not md_path.is_file():
+            continue
+        in_fence = False
+        fence_char = ""
+        for lineno, raw_line in enumerate(md_path.read_text(encoding="utf-8").splitlines(), 1):
+            stripped = raw_line.lstrip()
+            if stripped.startswith(("```", "~~~")):
+                marker = stripped[:3]
+                if not in_fence:
+                    in_fence = True
+                    fence_char = marker[0]
+                elif marker[0] == fence_char:
+                    in_fence = False
+                continue
+            if in_fence:
+                continue
+            line = _MD_INLINE_CODE_RE.sub("", raw_line)
+            for match in _MD_LINK_RE.finditer(line):
+                target = match.group(1)
+                if target.startswith(("http://", "https://", "mailto:", "#")):
+                    continue
+                target_path = target.split("#", 1)[0]
+                if not target_path or "do_not_commit/" in target_path:
+                    continue
+                resolved = (md_path.parent / target_path).resolve()
+                if not resolved.exists():
+                    errors.append(f"{md_path}:{lineno}: broken markdown link '{target}'")
+                elif not resolved.is_relative_to(root_resolved):
+                    errors.append(f"{md_path}:{lineno}: markdown link escapes repository '{target}'")
+    return errors
+
+
+def audit_repo(repo_root: Path) -> list[str]:
+    """Run all static host repository rule checks."""
+    errors: list[str] = []
+    errors.extend(audit_cpp_tree(repo_root / "engrave_mcp", extra_header_dirs=(repo_root / "bazel/pch",)))
+    errors.extend(audit_python_test_boundaries(repo_root / "tests/integration"))
+    md_files: list[Path] = []
+    for p in sorted(repo_root.glob("*.md")):
+        if p.name != "AGENTS.local.md":
+            md_files.append(p)
+    docs_dir = repo_root / "docs"
+    if docs_dir.is_dir():
+        for p in sorted(docs_dir.rglob("*.md")):
+            if "do_not_commit" not in p.parts:
+                md_files.append(p)
+    errors.extend(audit_markdown_links(repo_root, md_files))
+    return errors

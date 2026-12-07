@@ -45,6 +45,7 @@ jobs:
           pixi run --locked python scripts/bootstrap.py
           pixi run --locked python scripts/check_build_inputs.py --check
           pixi run --locked python scripts/check_native_includes.py --engine-source vendor/engrave
+          pixi run --locked python scripts/check_repo_rules.py
 
       - name: Formatting
         run: pixi run --locked format-check
@@ -59,6 +60,7 @@ jobs:
           "$py" scripts/package_linux.py --check-notices
           for test in \
             tests/integration/test_native_includes.py \
+            tests/test_repo_rules.py \
             tests/test_engine_gate.py \
             tests/test_bbuild.py \
             tests/test_verify_milestone.py \

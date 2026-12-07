@@ -3,7 +3,6 @@
 
 #include <initializer_list>
 #include <stdexcept>
-#include <utility>
 
 #include <loia/json.h>
 #include <loia/optional.h>
@@ -26,7 +25,7 @@ using JsonObject = loia::JsonObject;
 
 [[nodiscard]] inline Json make_object() noexcept { return Json::sorted_object(); }
 
-[[nodiscard]] inline Json json_obj(std::initializer_list<std::pair<loia::StrView, Json>> entries) {
+[[nodiscard]] inline Json json_obj(std::initializer_list<loia::Pair<loia::StrView, Json>> entries) {
     loia::JsonObject map = loia::JsonObject::sorted();
     if (entries.size() == 0) return Json(loia::move(map));
     map.reserve(entries.size());

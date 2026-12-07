@@ -547,6 +547,12 @@ def main() -> None:
         )
         if include_check.returncode:
             raise SystemExit("Error: native include boundary check failed")
+        rules_check = subprocess.run(
+            [sys.executable, str(repo_root / "scripts/check_repo_rules.py")],
+            cwd=repo_root,
+        )
+        if rules_check.returncode:
+            raise SystemExit("Error: repo rules check failed")
     check_preflight_eol(engine_source)
 
     binaries = required_binaries(selected_lanes)

@@ -26,6 +26,7 @@ format = "python scripts/format.py"
 format-check = "python scripts/format.py --check ."
 lint = "python scripts/lint.py"
 lint-fix = "python scripts/lint.py --fix"
+check-rules = "python scripts/check_repo_rules.py"
 
 [target.linux-64.dependencies]
 c-compiler = "*"
