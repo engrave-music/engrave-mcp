@@ -1,8 +1,7 @@
 #include "music_window.h"
 
-#include <cctype>
-
 #include <loia/algo.h>
+#include <loia/ascii.h>
 #include <loia/fmt.h>
 #include <loia/optional.h>
 #include <loia/str_view.h>
@@ -48,10 +47,7 @@ loia::String id_tag(const loia::Optional<ElementId> &id, bool ids) { return id ?
 loia::String quote_text(loia::StrView text) { return '"' + escape_text(text, '"') + '"'; }
 
 bool is_token(loia::StrView text) {
-    return !text.empty() && loia::all_of(text.begin(), text.end(), [](char c) {
-        const auto uc = static_cast<unsigned char>(c);
-        return std::isalnum(uc) || uc == '_';
-    });
+    return !text.empty() && loia::all_of(text.begin(), text.end(), [](char c) { return loia::is_ascii_alnum(c) || c == '_'; });
 }
 
 // "s1v2", "s1" or "" for whichever of the staff and voice indices is set.

@@ -276,8 +276,8 @@
     "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/libpfm/4.11.0/MODULE.bazel": "not found",
     "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/libpng/1.6.59/MODULE.bazel": "217b68cdbda18c2efeac59fda3a0c05f375c02adc5a52b7c5c0fe3891ce5d795",
     "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/libpng/1.6.59/source.json": "1b438a8906818c644d279ba6f741740d5910f4d640e47e3f44315d395f82675d",
-    "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/loia/0.12.0/MODULE.bazel": "3b639ffd8896d3bb1d6ffbe302c326e344902e8be78c6012abaa65a73d5a74fe",
-    "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/loia/0.12.0/source.json": "89d11829c645588649b42d21d4c4d8faa779587d8b7198c5ed021ad417d79878",
+    "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/loia/0.13.0/MODULE.bazel": "85e608beacfd6369abb355f91a785e80699fc86246676f038a0a06e8adbe4232",
+    "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/loia/0.13.0/source.json": "3c9527d15b9bcdb4bb17434cd04f4ceeb34d11248083ae7331ea3e335dbafe5e",
     "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/nlohmann_json/3.6.1/MODULE.bazel": "not found",
     "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/pixman/0.46.4.engrave.1/MODULE.bazel": "14d90bf4e553be2c55b44edddb2bfe334bec7a702dbe0a8beb44c09756c3d020",
     "https://raw.githubusercontent.com/engrave-music/bazel-registry/main/modules/pixman/0.46.4.engrave.1/source.json": "4ff76f405031e9df077d366d00405b0abbc0fc00e7e9292e2feed9735f037f25",
@@ -396,7 +396,7 @@
   "moduleExtensions": {
     "@@engrave+//bazel:deps.bzl%engrave_deps": {
       "general": {
-        "bzlTransitiveDigest": "hqn4oexodOCrT/yJ4PJJLXSvRSlJSOeFKTYCKq5lx+U=",
+        "bzlTransitiveDigest": "NesLlI4/8RRFwndhNVHBhdnM/BMWvn6yIaDFWEvdx+4=",
         "usagesDigest": "If0CzBb6Li0k2v5bxuT7H1plCjul9WWk3f4aFrq1SVU=",
         "recordedInputs": [],
         "generatedRepoSpecs": {

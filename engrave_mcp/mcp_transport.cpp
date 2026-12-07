@@ -1,9 +1,7 @@
 #include "mcp_transport.h"
 
-#include <cctype>
 #include <cerrno>
 #include <cstdlib>
-#include <cstring>
 #include <exception>
 #include <stdexcept>
 
@@ -14,6 +12,7 @@
 #include <engrave/fs.h>
 #include <loia/algo.h>
 #include <loia/arc.h>
+#include <loia/ascii.h>
 #include <loia/atomic.h>
 #include <loia/charconv.h>
 #include <loia/env.h>
@@ -411,7 +410,7 @@ private:
         usize pos = 0;
         while (pos < size) {
             if (oversized) {
-                const void *newline = std::memchr(data + pos, '\n', size - pos);
+                const void *newline = loia::mem_chr(data + pos, '\n', size - pos);
                 if (newline == nullptr) {
                     return true;
                 }
@@ -429,7 +428,7 @@ private:
                 continue;
             }
 
-            const void *newline = std::memchr(data + pos, '\n', size - pos);
+            const void *newline = loia::mem_chr(data + pos, '\n', size - pos);
             const usize segment_end = newline ? static_cast<usize>(static_cast<const char *>(newline) - data) : size;
             const usize segment_size = segment_end - pos;
             const usize room = max_line_bytes - current.size();
@@ -1208,8 +1207,8 @@ private:
 
     asio::awaitable<bool> handle_line(loia::StrView line) {
         bool only_ws = true;
-        for (unsigned char ch : line) {
-            if (!std::isspace(ch)) {
+        for (char ch : line) {
+            if (!loia::is_ascii_space(ch)) {
                 only_ws = false;
                 break;
             }
