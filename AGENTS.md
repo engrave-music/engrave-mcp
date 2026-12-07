@@ -44,8 +44,8 @@ and playback engine originally forked from MuseScore core
   `libstdc++` headers. The codebase is actively migrating away from `libc++` to
   our own zero-STL `loia` library (`@loia`, `<loia/...>`). The engine build
   lives in `vendor/engrave` (`MODULE.bazel`, `BUILD.bazel`, `bazel/`); the host
-  build consumes `@engrave`. Validate on both native Windows (PowerShell,
-  `pixi run`) and native Linux — never use WSL.
+  build consumes `@engrave`. Validate on both native Windows (`pixi run` /
+  `scripts/verify_milestone.py`) and native Linux — never use WSL.
 - Build with `scripts/bbuild.py --profile <release|dist|debug|releasedbg|asan|tsan>` into
   `build/<profile>`. Do not bypass `scripts/bbuild.py`'s shared Bazel caches
   (`build/.bazel_repo_cache` and `build/.bazel_disk_cache`).
