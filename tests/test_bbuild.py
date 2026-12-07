@@ -721,6 +721,23 @@ class BazelServerMcpPreloadTests(unittest.TestCase):
                     [sys.executable, str(REPO_ROOT / "scripts/bbuild.py"), "--profile", "release", "preload"],
                 )
 
+    def test_sanitize_bazel_env_strips_sill_root_from_windows_path(self):
+        import _bazel_common
+
+        raw = {
+            "SILL_TOOLS_DIR": r"D:\Scoop\apps\sill\0.6.4\tools",
+            "PATH": r"D:\Scoop\apps\sill\0.6.4;D:\Scoop\apps\sill\0.6.4\tools;C:\Windows\System32",
+        }
+        cleaned = _bazel_common.sanitize_bazel_env(raw, is_windows=True)
+        self.assertEqual(cleaned["PATH"], r"D:\Scoop\apps\sill\0.6.4\tools;C:\Windows\System32")
+
+        # Explicit BAZEL_SH is respected without mutating PATH.
+        explicit = dict(raw, BAZEL_SH=r"D:\msys64\usr\bin\bash.exe")
+        self.assertEqual(_bazel_common.sanitize_bazel_env(explicit, is_windows=True)["PATH"], raw["PATH"])
+
+        # Non-Windows is untouched.
+        self.assertEqual(_bazel_common.sanitize_bazel_env(raw, is_windows=False)["PATH"], raw["PATH"])
+
 
 if __name__ == "__main__":
     sys.exit(unittest.main())

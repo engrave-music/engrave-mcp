@@ -21,7 +21,7 @@ _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 
-from _bazel_common import find_bazel as _find_bazel  # noqa: E402
+from _bazel_common import find_bazel as _find_bazel, sanitize_bazel_env  # noqa: E402
 
 PROFILES = ("release", "dist", "debug", "releasedbg", "asan", "tsan")
 MIB = 1024 * 1024
@@ -520,7 +520,7 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("prune-cache requires a positive --max-disk-cache-mb")
         root = Path(__file__).resolve().parents[1]
         pixi_prefix = root / ".pixi/envs/default"
-        env = dict(os.environ)
+        env = sanitize_bazel_env()
         extra_paths = [pixi_prefix / "Library/bin", pixi_prefix / "bin"]
         env["PATH"] = os.pathsep.join(str(p) for p in extra_paths if p.is_dir()) + os.pathsep + env.get("PATH", "")
         if args.shutdown:
@@ -553,7 +553,7 @@ def main(argv: list[str] | None = None) -> int:
     out_dir = (root / (args.build_directory or Path("build") / args.profile)).resolve()
     rev = engine_git_revision(root / "vendor/engrave")
 
-    env = dict(os.environ)
+    env = sanitize_bazel_env()
     extra_paths = [pixi_prefix / "Library/bin", pixi_prefix / "bin"]
     env["PATH"] = os.pathsep.join(str(p) for p in extra_paths if p.is_dir()) + os.pathsep + env.get("PATH", "")
 

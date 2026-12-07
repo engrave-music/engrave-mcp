@@ -2,8 +2,52 @@
 
 from __future__ import annotations
 
+import os
 import shutil
+from collections.abc import Mapping
 from pathlib import Path
+
+
+def _norm_win_dir(raw: str) -> str:
+    try:
+        return str(Path(raw).resolve()).casefold()
+    except OSError:
+        return os.path.normcase(os.path.normpath(raw))
+
+
+def sanitize_bazel_env(base_env: Mapping[str, str] | None = None, *, is_windows: bool | None = None) -> dict[str, str]:
+    """Return an environment for Bazel with stable Windows bash resolution.
+
+    On Windows, Bazel computes its JVM startup flag `-Dbazel.windows_unix_root`
+    from `BAZEL_SH` or the first `bash.exe` on `PATH`. The `sill` MCP shell
+    prepends its own directory (containing `bash.exe`) to `PATH` and sets
+    `SILL_TOOLS_DIR=<sill_root>/tools`; stripping `<sill_root>` from `PATH` when
+    `BAZEL_SH` is unset keeps startup options identical across `sill`, `pwsh`,
+    and `bazel-server` MCP so invocations share the warm Bazel JVM.
+    """
+    env = dict(os.environ if base_env is None else base_env)
+    nt = (os.name == "nt") if is_windows is None else is_windows
+    if not nt or env.get("BAZEL_SH", "").strip():
+        return env
+    sill_tools = env.get("SILL_TOOLS_DIR", "").strip()
+    if not sill_tools:
+        return env
+    path_key = next((key for key in env if key.upper() == "PATH"), None)
+    if path_key is None or not env[path_key]:
+        return env
+
+    sill_root_raw = os.path.dirname(os.path.normpath(sill_tools))
+    sill_roots = {os.path.normcase(sill_root_raw), _norm_win_dir(sill_root_raw)}
+    sep = ";" if nt else os.pathsep
+    kept = [
+        entry
+        for entry in env[path_key].split(sep)
+        if entry
+        and os.path.normcase(os.path.normpath(entry)) not in sill_roots
+        and _norm_win_dir(entry) not in sill_roots
+    ]
+    env[path_key] = sep.join(kept)
+    return env
 
 
 def find_bazel(root: Path) -> str:
