@@ -435,7 +435,11 @@ class BBuildTests(unittest.TestCase):
             order.append("prune")
             return (0, 0, 0)
 
+        env_without_cache = {
+            k: v for k, v in os.environ.items() if k not in {"ENGRAVE_BAZEL_DISK_CACHE", "ENGRAVE_BAZEL_REPO_CACHE"}
+        }
         with (
+            patch.dict(os.environ, env_without_cache, clear=True),
             patch.object(bbuild, "find_bazel", return_value="fake-bazel"),
             patch.object(bbuild.subprocess, "call", side_effect=fake_call),
             patch.object(bbuild, "prune_disk_cache", side_effect=fake_prune),

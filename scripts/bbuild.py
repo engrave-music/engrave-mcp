@@ -635,6 +635,7 @@ def main(argv: list[str] | None = None) -> int:
     if rc != 0:
         return rc
 
+    (root / "build").mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=root / "build", prefix=".bep-", suffix=".json", delete=False) as tf:
         bep_path = Path(tf.name)
     try:

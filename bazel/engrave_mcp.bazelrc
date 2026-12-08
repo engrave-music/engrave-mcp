@@ -5,6 +5,8 @@ common --experimental_repository_downloader_retries=10 --http_timeout_scaling=2
 common --repo_env=BAZEL_DO_NOT_DETECT_CPP_TOOLCHAIN=1
 common --cxxopt=-std=c++23 --host_cxxopt=-std=c++23
 build --cxxopt=-fno-exceptions
+build --@xclang//runtimes:source
+build --@xclang//runtimes:exceptions=False
 build --per_file_copt=fluidsynth[^/]*/src/.*\.cpp$@-fexceptions
 build --cxxopt=-DPUGIXML_NO_EXCEPTIONS
 build --cxxopt=-DGTEST_HAS_EXCEPTIONS=0
@@ -20,7 +22,8 @@ build:avx2 --copt=-march=x86-64-v3
 build:dist --config=release --copt=-flto=thin --linkopt=-flto=thin --features=thinlto_cache
 build:releasedbg -c opt --copt=-g --features=generate_pdb_file
 build:debug -c dbg
-build:asan -c fastbuild --strip=never --copt=-O1 --copt=-gline-tables-only --features=asan --features=ubsan
+# libclang_rt.asan_cxx.a references __cxa_begin_catch / __gxx_personality_v0.
+build:asan -c fastbuild --strip=never --copt=-O1 --copt=-gline-tables-only --features=asan --features=ubsan --@xclang//runtimes:exceptions=True
 # ThreadSanitizer for parallel synthesis, async encoding, background audio lane,
 # and multi-page PNG verification. xclang ships TSan runtimes for glibc Linux and
 # macOS only; Windows targets reject --features=tsan.

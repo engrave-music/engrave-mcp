@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
+import ntpath
 import os
 import shutil
 from collections.abc import Mapping
 from pathlib import Path
 
 
-def _norm_win_dir(raw: str) -> str:
-    try:
-        return str(Path(raw).resolve()).casefold()
-    except OSError:
-        return os.path.normcase(os.path.normpath(raw))
+def _norm_win_dir(raw: str, *, use_host_resolve: bool) -> str:
+    if use_host_resolve:
+        try:
+            return str(Path(raw).resolve()).casefold()
+        except OSError:
+            pass
+    return ntpath.normpath(raw).casefold()
 
 
 def sanitize_bazel_env(base_env: Mapping[str, str] | None = None, *, is_windows: bool | None = None) -> dict[str, str]:
@@ -36,15 +39,19 @@ def sanitize_bazel_env(base_env: Mapping[str, str] | None = None, *, is_windows:
     if path_key is None or not env[path_key]:
         return env
 
-    sill_root_raw = os.path.dirname(os.path.normpath(sill_tools))
-    sill_roots = {os.path.normcase(sill_root_raw), _norm_win_dir(sill_root_raw)}
-    sep = ";" if nt else os.pathsep
+    use_host_resolve = os.name == "nt"
+    sill_root_raw = ntpath.dirname(ntpath.normpath(sill_tools))
+    sill_roots = {
+        ntpath.normpath(sill_root_raw).casefold(),
+        _norm_win_dir(sill_root_raw, use_host_resolve=use_host_resolve),
+    }
+    sep = ";"
     kept = [
         entry
         for entry in env[path_key].split(sep)
         if entry
-        and os.path.normcase(os.path.normpath(entry)) not in sill_roots
-        and _norm_win_dir(entry) not in sill_roots
+        and ntpath.normpath(entry).casefold() not in sill_roots
+        and _norm_win_dir(entry, use_host_resolve=use_host_resolve) not in sill_roots
     ]
     env[path_key] = sep.join(kept)
     return env
