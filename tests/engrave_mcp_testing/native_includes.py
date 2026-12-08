@@ -128,19 +128,15 @@ ALLOWED_FILE_SYSTEM_HEADERS: dict[str, frozenset[str]] = {
     "tests/host_api_test_support.h": frozenset({"ostream"}),
 }
 
-# Standard C headers and minimal compiler-magic language-support headers allowed in host code.
+# Standard C headers allowed in host code (stdint.h, stddef.h, inttypes.h,
+# limits.h, and float.h are banned in favor of <loia/types.h> and <loia/limits.h>).
 SYSTEM_HEADERS = frozenset(
     [
         "assert.h",
         "errno.h",
         "fenv.h",
-        "float.h",
-        "inttypes.h",
-        "limits.h",
         "signal.h",
         "stdarg.h",
-        "stddef.h",
-        "stdint.h",
         "stdio.h",
         "stdlib.h",
         "string.h",
