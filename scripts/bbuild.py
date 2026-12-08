@@ -321,7 +321,7 @@ def generate_compdb(
                 cooked.extend(cfg_cache[rel_cfg])
                 i += 1
                 continue
-            if tok in {"-I", "-iquote", "-isystem"} and i + 1 < len(raw_args):
+            if tok in {"-I", "-iquote", "-isystem", "-stdlib++-isystem", "-idirafter"} and i + 1 < len(raw_args):
                 inc = raw_args[i + 1]
                 resolved_inc = _resolve_bazel_path(inc, execroot, output_base)
                 if (

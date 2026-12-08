@@ -1,7 +1,7 @@
 #include "mcp_transport.h"
 
-#include <cerrno>
-#include <cstdlib>
+#include <errno.h>
+#include <stdlib.h>
 
 #include <engrave/fs.h>
 #include <loia/algo.h>
@@ -28,7 +28,7 @@
 #if defined(_WIN32)
 #include <windows.h>
 #else
-#include <csignal>
+#include <signal.h>
 
 #include <fcntl.h>
 #include <poll.h>
@@ -1140,7 +1140,7 @@ private:
             append(cleaned ? "; owners cleaned; directories may remain\n" : "; cleanup timed out; staging may remain\n");
             loia::ignore = terminal_diagnostic(loia::StrView(buf, pos));
         }
-        std::_Exit(74);
+        _Exit(74);
     }
 
     void post_writer_exited() noexcept {
@@ -1721,7 +1721,7 @@ private:
                 if (!publication_gate.closing.load(loia::MemoryOrder::Acquire) && gate->active_publications == 0 &&
                     gate->active_stdout_writes == 0) {
                     if (target->execution->state.load(loia::MemoryOrder::Acquire) == ExecutionState::WATCHDOG_TERMINATING) {
-                        std::_Exit(70);
+                        _Exit(70);
                     }
                     return;
                 }
@@ -1739,7 +1739,7 @@ private:
                 target->execution->state.load(loia::MemoryOrder::Acquire) == ExecutionState::WATCHDOG_TERMINATING) {
                 auto gate = publication_gate.state.lock();
                 if (gate->active_publications == 0 && gate->active_stdout_writes == 0) {
-                    std::_Exit(70);
+                    _Exit(70);
                 }
             }
             fatal_shutdown("cannot schedule cancel watchdog fallback");
@@ -1822,7 +1822,7 @@ private:
                         }
                         if (!publication_gate.closing.load(loia::MemoryOrder::Acquire) &&
                             execution->state.load(loia::MemoryOrder::Acquire) == ExecutionState::WATCHDOG_TERMINATING) {
-                            std::_Exit(70);
+                            _Exit(70);
                         }
                     });
                     if (!spawned) {
@@ -2176,7 +2176,7 @@ private:
 int serve_stdio_async(UniqueFn<Json()> list_tools, UniqueFn<bool(loia::StrView)> tool_exists, AsyncToolCall call_tool,
                       UniqueFn<void() noexcept> shutdown) {
 #if !defined(_WIN32)
-    std::signal(SIGPIPE, SIG_IGN);
+    signal(SIGPIPE, SIG_IGN);
 #endif
 
     EventLoop loop;

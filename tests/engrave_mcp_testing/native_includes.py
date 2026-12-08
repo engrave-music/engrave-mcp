@@ -15,26 +15,46 @@ LITERAL = re.compile(r'^\s*([<"])([^">]+)([">])')
 FORBIDDEN_STL_HEADERS = frozenset(
     {
         "algorithm",
+        "any",
         "array",
         "atomic",
         "barrier",
         "bit",
         "bitset",
+        "cassert",
         "cctype",
+        "cerrno",
+        "cfenv",
         "cfloat",
         "charconv",
         "chrono",
+        "cinttypes",
+        "ciso646",
         "climits",
+        "clocale",
         "cmath",
+        "codecvt",
         "compare",
+        "complex",
         "concepts",
         "condition_variable",
         "coroutine",
+        "csetjmp",
+        "csignal",
+        "cstdarg",
         "cstddef",
         "cstdint",
         "cstdio",
+        "cstdlib",
         "cstring",
+        "ctgmath",
+        "ctime",
+        "cuchar",
+        "cwchar",
+        "cwctype",
         "deque",
+        "exception",
+        "execution",
         "expected",
         "filesystem",
         "format",
@@ -42,15 +62,23 @@ FORBIDDEN_STL_HEADERS = frozenset(
         "fstream",
         "functional",
         "future",
+        "iomanip",
+        "ios",
+        "iosfwd",
         "iostream",
         "istream",
         "iterator",
         "latch",
         "limits",
         "list",
+        "locale",
         "map",
+        "mdspan",
         "memory",
+        "memory_resource",
         "mutex",
+        "new",
+        "numbers",
         "numeric",
         "optional",
         "ostream",
@@ -58,26 +86,39 @@ FORBIDDEN_STL_HEADERS = frozenset(
         "queue",
         "random",
         "ranges",
+        "ratio",
         "regex",
+        "scoped_allocator",
         "semaphore",
         "set",
         "shared_mutex",
+        "source_location",
         "span",
+        "spanstream",
         "sstream",
         "stack",
+        "stacktrace",
+        "stdexcept",
+        "stdfloat",
         "stop_token",
+        "streambuf",
         "string",
         "string_view",
+        "strstream",
+        "syncstream",
         "system_error",
         "thread",
         "tuple",
         "type_traits",
+        "typeindex",
         "typeinfo",
         "unordered_map",
         "unordered_set",
         "utility",
+        "valarray",
         "variant",
         "vector",
+        "version",
     }
 )
 
@@ -86,56 +127,35 @@ ALLOWED_FILE_SYSTEM_HEADERS: dict[str, frozenset[str]] = {
     "tests/host_api_test_support.h": frozenset({"ostream"}),
 }
 
+# Standard C headers and minimal compiler-magic language-support headers allowed in host code.
 SYSTEM_HEADERS = frozenset(
     [
-        "any",
-        "cassert",
-        "cerrno",
-        "cfenv",
-        "cinttypes",
-        "ciso646",
-        "clocale",
-        "codecvt",
-        "complex",
-        "csetjmp",
-        "csignal",
-        "cstdarg",
-        "cstdlib",
-        "ctgmath",
-        "ctime",
-        "cuchar",
-        "cwchar",
-        "cwctype",
-        "exception",
-        "execution",
+        "assert.h",
+        "errno.h",
+        "fenv.h",
+        "float.h",
         "initializer_list",
-        "iomanip",
-        "ios",
-        "iosfwd",
-        "locale",
-        "mdspan",
-        "memory_resource",
-        "new",
-        "numbers",
-        "ratio",
-        "scoped_allocator",
-        "source_location",
-        "spanstream",
-        "stacktrace",
-        "stdexcept",
-        "stdfloat",
-        "streambuf",
-        "strstream",
-        "syncstream",
-        "typeindex",
-        "valarray",
-        "version",
+        "inttypes.h",
+        "limits.h",
+        "signal.h",
+        "stdarg.h",
+        "stddef.h",
+        "stdint.h",
+        "stdio.h",
+        "stdlib.h",
+        "string.h",
+        "time.h",
+    ]
+)
+
+# OS/platform headers: allowed only in implementation (.c/.cpp) files, never in headers.
+PLATFORM_HEADERS = frozenset(
+    [
         "Windows.h",
         "windows.h",
         "fcntl.h",
         "io.h",
         "poll.h",
-        "signal.h",
         "spawn.h",
         "unistd.h",
         "sys/prctl.h",
@@ -146,7 +166,11 @@ SYSTEM_HEADERS = frozenset(
     ]
 )
 
+HEADER_EXTENSIONS = frozenset({".h", ".hh", ".hpp", ".hxx", ".inl"})
+
 assert SYSTEM_HEADERS.isdisjoint(FORBIDDEN_STL_HEADERS)
+assert PLATFORM_HEADERS.isdisjoint(FORBIDDEN_STL_HEADERS)
+assert PLATFORM_HEADERS.isdisjoint(SYSTEM_HEADERS)
 
 
 def audit(native: Path, public: Path) -> list[str]:
@@ -197,8 +221,13 @@ def audit(native: Path, public: Path) -> list[str]:
                 candidate = (native / name).resolve()
                 allowed = candidate.is_relative_to(native_root) and candidate.is_file()
             elif safe:
+                is_header = source.suffix in HEADER_EXTENSIONS
+                if name in PLATFORM_HEADERS and is_header:
+                    errors.append(f"{source}:{number}: platform header {name!r} must not be included from a header")
+                    continue
                 allowed = (
                     (name in SYSTEM_HEADERS and name not in FORBIDDEN_STL_HEADERS)
+                    or (name in PLATFORM_HEADERS and not is_header)
                     or name in file_allowed
                     or name.startswith("loia/")
                     or name.startswith("gtest/")

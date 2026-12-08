@@ -1,7 +1,7 @@
 // Linux durability ordering and error visibility; link with --wrap=fsync.
 #include "publication.h"
 
-#include <cerrno>
+#include <errno.h>
 
 #include <engrave/fs.h>
 #include <gtest/gtest.h>

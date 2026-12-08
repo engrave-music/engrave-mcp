@@ -40,24 +40,31 @@ class IncludeBoundaryTest(unittest.TestCase):
                 "<bit>",
                 "<bitset>",
                 "<boost/asio.hpp>",
+                "<cassert>",
                 "<cctype>",
+                "<cerrno>",
                 "<cfloat>",
                 "<charconv>",
                 "<climits>",
                 "<cmath>",
                 "<compare>",
+                "<complex>",
                 "<concepts>",
                 "<coroutine>",
+                "<csignal>",
                 "<cstddef>",
                 "<cstdint>",
                 "<cstdio>",
+                "<cstdlib>",
                 "<cstring>",
+                "<ctime>",
                 "<deque>",
                 "<iterator>",
                 "<limits>",
                 "<list>",
                 "<map>",
                 "<memory>",
+                "<new>",
                 "<numeric>",
                 "<ostream>",
                 "<queue>",
@@ -121,6 +128,29 @@ class IncludeBoundaryTest(unittest.TestCase):
 
             bridge_h.write_text("#include <vector>\n", encoding="utf-8")
             self.assertEqual(len(audit(native, public)), 1)
+
+    def test_c_headers_allowed_and_platform_headers_forbidden_in_headers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            native = root / "native"
+            public = root / "public"
+            native.mkdir()
+            public.mkdir()
+
+            impl = native / "impl.cpp"
+            impl.write_text(
+                "#include <assert.h>\n#include <errno.h>\n#include <signal.h>\n"
+                "#include <stdlib.h>\n#include <windows.h>\n#include <unistd.h>\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(audit(native, public), [])
+
+            hdr = native / "bad.h"
+            for plat in ("<windows.h>", "<fcntl.h>", "<sys/stat.h>", "<unistd.h>"):
+                hdr.write_text(f"#include {plat}\n", encoding="utf-8")
+                errs = audit(native, public)
+                self.assertEqual(len(errs), 1, plat)
+                self.assertIn("platform header", errs[0])
 
 
 if __name__ == "__main__":

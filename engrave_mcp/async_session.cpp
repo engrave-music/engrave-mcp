@@ -1,6 +1,6 @@
 #include "async_session.h"
 
-#include <cstdlib>
+#include <stdlib.h>
 
 #include <engrave/fs.h>
 #include <loia/algo.h>
@@ -54,7 +54,7 @@ bool consume_test_trigger(loia::StrView env_name) {
 [[noreturn]] void fatal_post_failure(RequestExecution *execution, const char *reason) noexcept {
     if (execution && execution->abort_transport) execution->abort_transport(reason);
     loia::eprintln("mcp transport terminal: {}; exit 74", reason ? reason : "unknown");
-    std::_Exit(74);
+    _Exit(74);
 }
 
 // Commits an export to publication: excludes the watchdog's exit 70,
@@ -460,7 +460,7 @@ struct AsyncSession::Impl {
             }
             publication_gate.state_cv.notify_all();
             if (execution && execution->abort_transport) execution->abort_transport(fatal_report_failure);
-            std::_Exit(74);
+            _Exit(74);
         }
         finish_audio_task(*run, loia::move(outcome));
     }
@@ -827,7 +827,7 @@ struct AsyncSession::Impl {
             publication_gate.state_cv.notify_all();
             if (fatal_report_failure) {
                 if (state->abort_transport) state->abort_transport(fatal_report_failure);
-                std::_Exit(74);
+                _Exit(74);
             }
             complete(loia::move(outcome));
         });

@@ -207,6 +207,7 @@ cc_library(
         "engrave_mcp/event_loop.cpp",
         "engrave_mcp/mcp_transport.cpp",
         "engrave_mcp/server_main.cpp",
+        "engrave_mcp/terminal_diagnostic.cpp",
     ],
     additional_compiler_inputs = HOST_PCH_INPUTS,
     copts = HOST_PCH_COPTS,

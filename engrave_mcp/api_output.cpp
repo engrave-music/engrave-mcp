@@ -1,6 +1,6 @@
 #include "api_output.h"
 
-#include <cassert>
+#include <assert.h>
 
 #include <engrave/audio.h>
 #include <engrave/document.h>

@@ -1,6 +1,6 @@
 #include "publication.h"
 
-#include <cerrno>
+#include <errno.h>
 
 #include <loia/charconv.h>
 #include <loia/env.h>
