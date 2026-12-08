@@ -227,7 +227,15 @@ struct AsyncSession::Impl {
 
     ~Impl() {
         shutdown();
-        if (owner_thread.joinable()) owner_thread.join();
+        if (owner_thread.joinable() && owner_thread.id() != loia::this_thread::id()) {
+            owner_thread.join();
+        }
+    }
+
+    void join() noexcept {
+        if (owner_thread.joinable() && owner_thread.id() != loia::this_thread::id()) {
+            owner_thread.join();
+        }
     }
 
     loia::Arc<Impl> arc_from_this() const noexcept { return self_.upgrade().value(); }
@@ -496,6 +504,10 @@ struct AsyncSession::Impl {
     void audio_export(EventLoop &loop, ExportRequest request, loia::Arc<loia::Atomic<bool>> request_cancel, loia::TimePoint submitted,
                       loia::Arc<ExportTiming> timing, loia::Optional<loia::Arc<RequestExecution>> execution,
                       loia::Optional<loia::Arc<CancelSignal>> cancel, ToolCallCallback callback) {
+        if (cancel && (*cancel)->cancelled) {
+            callback(ToolCallOutcome::aborted());
+            return;
+        }
         if (auto refused = admit()) {
             callback(loia::move(*refused));
             return;
@@ -510,48 +522,71 @@ struct AsyncSession::Impl {
             .state = loia::move(state),
         });
         auto self = arc_from_this();
-        auto guard = loia::make_arc<EventLoop::WorkGuard>(loop.make_work_guard());
-        auto completion_handler = loia::make_arc<ToolCallCallback>(loia::move(callback));
-        // Weak: the owner or lane thread may drop the last AudioRun, and
+
+        // Preallocated completion state so run->complete posts an 8-byte SBO closure without
+        // heap allocation on the owner/audio thread; a real queue OOM returns false from try_post.
+        struct AudioCompletionState {
+            loia::Weak<Impl> weak;
+            loia::Weak<AudioRun> weak_run;
+            EventLoop::WorkGuard guard;
+            loia::Optional<loia::Arc<CancelSignal>> cancel;
+            ToolCallCallback callback;
+            ToolCallOutcome outcome = ToolCallOutcome::ok(Json{});
+            bool release_fallback = false;
+        };
+
+        auto comp = loia::make_arc<AudioCompletionState>(AudioCompletionState{
+            .weak = self,
+            .weak_run = run,
+            .guard = loop.make_work_guard(),
+            .cancel = cancel,
+            .callback = loia::move(callback),
+        });
+        // Weak inside `comp`: the owner or lane thread may drop the last AudioRun, and
         // ~Impl must never run there (it joins those threads).
-        const loia::Weak<Impl> weak = self;
-        const loia::Weak<AudioRun> weak_run = run;
         EventLoop *loop_ptr = &loop;
-        run->complete = [weak, weak_run, loop_ptr, guard, cancel, completion_handler](ToolCallOutcome outcome,
-                                                                                      bool release_fallback) mutable {
+        run->complete = [comp, loop_ptr](ToolCallOutcome outcome, bool release_fallback) mutable {
             if (consume_test_trigger("ENGRAVE_MCP_TEST_FAIL_AUDIO_COMPLETE_POST")) throw std::bad_alloc();
-            loop_ptr->post([weak, weak_run, guard, cancel, completion_handler, outcome = loia::move(outcome), release_fallback]() mutable {
-                if (const auto session = weak.upgrade()) {
-                    if (release_fallback) {
-                        if (const auto locked_run = weak_run.upgrade(); !locked_run || !(*locked_run)->lane_released) {
+            comp->outcome = loia::move(outcome);
+            comp->release_fallback = release_fallback;
+            auto deliver = [comp]() mutable {
+                if (const auto session = comp->weak.upgrade()) {
+                    if (comp->release_fallback) {
+                        if (const auto locked_run = comp->weak_run.upgrade(); !locked_run || !(*locked_run)->lane_released) {
                             if (locked_run) (*locked_run)->lane_released = true;
                             (*session)->release_audio_lane();
                         }
                     }
-                    if (cancel) (*cancel)->clear();
+                    if (comp->cancel) (*comp->cancel)->clear();
                     --(*session)->owner_pending;
-                } else if (cancel) {
-                    (*cancel)->clear();
+                } else if (comp->cancel) {
+                    (*comp->cancel)->clear();
                 }
-                if (*completion_handler) {
-                    auto cb = loia::move(*completion_handler);
-                    *completion_handler = {};
-                    cb(loia::move(outcome));
+                if (comp->callback) {
+                    auto cb = loia::move(comp->callback);
+                    comp->callback = {};
+                    cb(loia::move(comp->outcome));
                 }
-            });
+            };
+            static_assert(sizeof(deliver) <= EventLoop::Task::k_inline_bytes,
+                          "audio completion post closure must stay inline in EventLoop::Task SBO");
+            if (!loop_ptr->try_post(loia::move(deliver))) throw std::bad_alloc();
         };
         // Posted before the completion, so the lane is free when it resumes.
-        run->release_lane = [weak, weak_run, loop_ptr] {
+        run->release_lane = [comp, loop_ptr] {
             if (consume_test_trigger("ENGRAVE_MCP_TEST_FAIL_AUDIO_RELEASE_POST")) throw std::bad_alloc();
-            loop_ptr->post([weak, weak_run] {
-                if (const auto session = weak.upgrade()) {
-                    if (const auto locked_run = weak_run.upgrade()) {
+            auto release = [comp] {
+                if (const auto session = comp->weak.upgrade()) {
+                    if (const auto locked_run = comp->weak_run.upgrade()) {
                         if ((*locked_run)->lane_released) return;
                         (*locked_run)->lane_released = true;
                     }
                     (*session)->release_audio_lane();
                 }
-            });
+            };
+            static_assert(sizeof(release) <= EventLoop::Task::k_inline_bytes,
+                          "audio lane release post closure must stay inline in EventLoop::Task SBO");
+            if (!loop_ptr->try_post(loia::move(release))) throw std::bad_alloc();
         };
 
         struct AudioEnqueueGuard {
@@ -665,6 +700,10 @@ struct AsyncSession::Impl {
     void dispatch(EventLoop &loop, Function function, loia::Optional<loia::Arc<loia::Atomic<bool>>> running_cancel, bool preserve_completed,
                   loia::Optional<loia::Arc<RequestExecution>> execution, loia::Optional<loia::Arc<CancelSignal>> cancel,
                   ToolCallCallback callback) {
+        if (cancel && (*cancel)->cancelled) {
+            callback(ToolCallOutcome::aborted());
+            return;
+        }
         if (auto refused = admit()) {
             callback(loia::move(*refused));
             return;
@@ -678,30 +717,34 @@ struct AsyncSession::Impl {
         auto task = loia::make_arc<loia::Optional<Function>>(loia::move(function));
         auto completion_handler = loia::make_arc<ToolCallCallback>(loia::move(callback));
         EventLoop *loop_ptr = &loop;
-        auto complete = [self, loop_ptr, guard, cancel, completion_handler, running_cancel,
-                         preserve_completed](ToolCallOutcome outcome) mutable {
-            loop_ptr->post(
-                [self, guard, cancel, completion_handler, outcome = loia::move(outcome), running_cancel, preserve_completed]() mutable {
-                    if (!preserve_completed && outcome.kind == ToolCallOutcome::Kind::VALUE && running_cancel &&
-                        (*running_cancel)->load(loia::MemoryOrder::Acquire)) {
-                        outcome = ToolCallOutcome::aborted();
-                    }
-                    if (cancel) (*cancel)->clear();
-                    --self->owner_pending;
-                    if (*completion_handler) {
-                        auto cb = loia::move(*completion_handler);
-                        *completion_handler = {};
-                        cb(loia::move(outcome));
-                    }
-                });
+        auto deliver_on_session = [self, guard, cancel, completion_handler, running_cancel,
+                                   preserve_completed](ToolCallOutcome outcome) mutable noexcept {
+            if (!preserve_completed && outcome.kind == ToolCallOutcome::Kind::VALUE && running_cancel &&
+                (*running_cancel)->load(loia::MemoryOrder::Acquire)) {
+                outcome = ToolCallOutcome::aborted();
+            }
+            if (cancel) (*cancel)->clear();
+            --self->owner_pending;
+            if (*completion_handler) {
+                auto cb = loia::move(*completion_handler);
+                *completion_handler = {};
+                cb(loia::move(outcome));
+            }
         };
+        auto complete = [loop_ptr, deliver_on_session](ToolCallOutcome outcome) mutable {
+            loop_ptr->post([deliver_on_session, outcome = loia::move(outcome)]() mutable { deliver_on_session(loia::move(outcome)); });
+        };
+        auto queued_id = loia::make_arc<SerialQueue::TaskId>();
         if (cancel) {
-            (*cancel)->assign([state, task, complete, running_cancel]() mutable {
+            (*cancel)->assign([self, state, task, queued_id, deliver_on_session, running_cancel]() mutable {
                 if (running_cancel) (*running_cancel)->store(true, loia::MemoryOrder::Release);
                 auto queued = ExecutionState::QUEUED;
                 if (state->state.compare_exchange_strong(queued, ExecutionState::CANCELLED_QUEUED)) {
+                    // Evict the stale owner-queue entry and complete directly on the session
+                    // thread (avoiding a throwing post through CancelSignal::emit() noexcept).
+                    loia::ignore = self->owner_queue.cancel(*queued_id);
                     task->reset();
-                    complete(ToolCallOutcome::aborted());
+                    deliver_on_session(ToolCallOutcome::aborted());
                 }
             });
         }
@@ -720,7 +763,7 @@ struct AsyncSession::Impl {
             }
         } post_guard{self, cancel};
 
-        self->owner_queue.post([self, task, complete, state, running_cancel, preserve_completed]() mutable {
+        *queued_id = self->owner_queue.post([self, task, complete, state, running_cancel, preserve_completed]() mutable {
             auto queued = ExecutionState::QUEUED;
             bool dropped_closing = false;
             bool need_complete = false;
@@ -787,7 +830,10 @@ struct AsyncSession::Impl {
 AsyncSession::AsyncSession(engrave::EngineOptions options)
     : impl_(loia::make_arc_cyclic<Impl>([&](loia::Weak<Impl> self) { return Impl(loia::move(self), loia::move(options)); })) {}
 
-AsyncSession::~AsyncSession() { shutdown(); }
+AsyncSession::~AsyncSession() {
+    impl_->shutdown();
+    impl_->join();
+}
 
 void AsyncSession::shutdown() noexcept { impl_->shutdown(); }
 

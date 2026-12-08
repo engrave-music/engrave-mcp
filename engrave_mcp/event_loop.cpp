@@ -1,31 +1,67 @@
 #include "event_loop.h"
 
 #include <exception>
+#include <new>
+
+#include <loia/limits.h>
 
 namespace music {
 
-void SerialQueue::post(Task fn) {
-    bool notify = false;
+SerialQueue::TaskId SerialQueue::try_post(Task fn) noexcept {
+    // Construct `entry` outside the lock so a failed push destroys `fn` after unlocking.
+    Entry entry{.id = 0, .fn = loia::move(fn)};
     {
         auto state = state_.lock();
-        state->queue.push_back(loia::move(fn));
-        notify = state->waiting;
+        const u64 id = state->next_id;
+        entry.id = id;
+        if (!state->queue.try_push_back(loia::move(entry))) {
+            return {};
+        }
+        state->next_id = id + 1;
+        // Notify under lock so a waking consumer cannot finish draining and destroy `this` before notify_one runs.
+        if (state->waiting) cv_.notify_one();
+        return TaskId{id};
     }
-    if (notify) cv_.notify_one();
+}
+
+SerialQueue::TaskId SerialQueue::post(Task fn) {
+    const auto id = try_post(loia::move(fn));
+    if (!id) throw std::bad_alloc();
+    return id;
+}
+
+bool SerialQueue::cancel(TaskId id) noexcept {
+    if (!id) return false;
+    Task dropped;
+    bool found = false;
+    {
+        auto state = state_.lock();
+        const usize n = state->queue.size();
+        for (usize i = 0; i < n; ++i) {
+            Entry entry = loia::move(state->queue.front());
+            state->queue.pop_front();
+            if (!found && entry.id == id.value) {
+                dropped = loia::move(entry.fn);
+                found = true;
+            } else {
+                // Capacity is already sufficient because we popped before pushing back.
+                loia::ignore = state->queue.try_push_back(loia::move(entry));
+            }
+        }
+    }
+    // `dropped` is destroyed here, outside the mutex lock.
+    return found;
 }
 
 void SerialQueue::close() noexcept {
-    bool notify = false;
-    {
-        auto state = state_.lock();
-        state->closed = true;
-        notify = state->waiting;
-    }
-    if (notify) cv_.notify_one();
+    auto state = state_.lock();
+    state->closed = true;
+    // Hold `state` across notify_one so run() cannot return and let the caller destroy `this` mid-notify.
+    if (state->waiting) cv_.notify_one();
 }
 
 void SerialQueue::run() {
-    loia::Ring<Task> batch;
+    loia::Ring<Entry> batch;
     for (;;) {
         {
             auto state = state_.lock();
@@ -38,7 +74,7 @@ void SerialQueue::run() {
             loia::swap(batch, state->queue);
         }
         while (!batch.empty()) {
-            Task fn = loia::move(batch.front());
+            Task fn = loia::move(batch.front().fn);
             batch.pop_front();
             if (fn) fn();
         }
@@ -104,47 +140,67 @@ void EventLoop::add_work() noexcept {
 }
 
 void EventLoop::release_work() noexcept {
-    bool notify = false;
-    {
-        auto state = state_.lock();
-        if (state->work_count > 0) --state->work_count;
-        notify = state->waiting && state->work_count == 0 && state->queue.empty() && state->timers.empty();
+    auto state = state_.lock();
+    if (state->work_count > 0) --state->work_count;
+    // Hold `state` across notify_one so a waking run() cannot observe work_count == 0,
+    // return, and destroy `this` before notify_one finishes accessing `cv_`.
+    if (state->waiting && state->work_count == 0 && state->queue.empty() && state->timers.empty()) {
+        cv_.notify_one();
     }
-    if (notify) cv_.notify_one();
+}
+
+void EventLoop::reserve_timers(usize min_cap) {
+    auto state = state_.lock();
+    if (!state->timers.try_reserve(min_cap)) throw std::bad_alloc();
+}
+
+bool EventLoop::try_post(Task fn) noexcept {
+    auto state = state_.lock();
+    if (!state->queue.try_push_back(loia::move(fn))) {
+        return false;
+    }
+    if (state->waiting) cv_.notify_one();
+    return true;
 }
 
 void EventLoop::post(Task fn) {
-    bool notify = false;
-    {
-        auto state = state_.lock();
-        state->queue.push_back(loia::move(fn));
-        notify = state->waiting;
-    }
-    if (notify) cv_.notify_one();
+    if (!try_post(loia::move(fn))) throw std::bad_alloc();
 }
 
 EventLoop::TimerId EventLoop::schedule_after(loia::Duration delay, Task fn) {
     const auto now = loia::SteadyClock::now();
-    const auto deadline = delay.as_ns() > 0 ? now + delay : now;
-    TimerId id{};
-    bool notify = false;
+    const i64 now_ns = now.since_epoch().as_ns();
+    const i64 delay_ns = delay.as_ns();
+    loia::TimePoint deadline = now;
+    if (delay_ns > 0) {
+        const i64 max_ns = loia::max_value<i64>();
+        deadline = (now_ns > max_ns - delay_ns) ? loia::TimePoint(max_ns) : now + delay;
+    }
+    // Construct `entry` before acquiring `state_` so failed push destroys `fn` outside the lock.
+    TimerEntry entry{.deadline = deadline, .id = 0, .fn = loia::move(fn)};
+    u64 assigned = 0;
+    bool pushed = false;
     {
         auto state = state_.lock();
-        const u64 assigned = state->next_timer_id++;
+        assigned = state->next_timer_id;
+        entry.id = assigned;
         const bool was_empty = state->timers.empty();
-        state->timers.push_back(TimerEntry{.deadline = deadline, .id = assigned, .fn = loia::move(fn)});
-        sift_up(state->timers, state->timers.size() - 1);
-        id.value = assigned;
-        notify = state->waiting && (was_empty || state->timers[0].id == assigned);
+        if (state->timers.try_push_back(loia::move(entry))) {
+            pushed = true;
+            state->next_timer_id = assigned + 1;
+            sift_up(state->timers, state->timers.size() - 1);
+            if (state->waiting && (was_empty || state->timers[0].id == assigned)) {
+                cv_.notify_one();
+            }
+        }
     }
-    if (notify) cv_.notify_one();
-    return id;
+    if (!pushed) throw std::bad_alloc();
+    return TimerId{assigned};
 }
 
 bool EventLoop::cancel_timer(TimerId id) noexcept {
     if (!id) return false;
     Task dropped;
-    bool notify = false;
     bool found = false;
     {
         auto state = state_.lock();
@@ -153,19 +209,21 @@ bool EventLoop::cancel_timer(TimerId id) noexcept {
                 dropped = loia::move(state->timers[i].fn);
                 remove_timer_at(state->timers, i);
                 found = true;
-                notify = state->waiting && (i == 0 || state->timers.empty());
+                // Hold `state` across notify_one while keeping `dropped` destroyed after unlock.
+                if (state->waiting && (i == 0 || state->timers.empty())) {
+                    cv_.notify_one();
+                }
                 break;
             }
         }
     }
-    if (notify) cv_.notify_one();
-    // `dropped` is destroyed here, outside the mutex lock.
     return found;
 }
 
 void EventLoop::run(loia::FnRef<void(const char *)> on_error) {
     loia::Ring<Task> ready;
     for (;;) {
+        Task inline_timer;
         {
             auto state = state_.lock();
             for (;;) {
@@ -175,11 +233,19 @@ void EventLoop::run(loia::FnRef<void(const char *)> on_error) {
                 if (!state->timers.empty()) {
                     const auto now = loia::SteadyClock::now();
                     while (!state->timers.empty() && state->timers[0].deadline <= now) {
-                        ready.push_back(loia::move(state->timers[0].fn));
+                        if (ready.empty()) {
+                            inline_timer = loia::move(state->timers[0].fn);
+                            remove_timer_at(state->timers, 0);
+                            break;
+                        }
+                        if (!ready.try_reserve(ready.size() + 1)) {
+                            break;
+                        }
+                        loia::ignore = ready.try_push_back(loia::move(state->timers[0].fn));
                         remove_timer_at(state->timers, 0);
                     }
                 }
-                if (!ready.empty()) break;
+                if (inline_timer || !ready.empty()) break;
                 if (state->timers.empty() && state->work_count == 0) {
                     return;
                 }
@@ -197,10 +263,8 @@ void EventLoop::run(loia::FnRef<void(const char *)> on_error) {
                 state->waiting = false;
             }
         }
-        while (!ready.empty()) {
-            Task fn = loia::move(ready.front());
-            ready.pop_front();
-            if (!fn) continue;
+        auto invoke = [&](Task &fn) {
+            if (!fn) return;
             try {
                 fn();
             } catch (const std::exception &e) {
@@ -208,6 +272,14 @@ void EventLoop::run(loia::FnRef<void(const char *)> on_error) {
             } catch (...) {
                 on_error(nullptr);
             }
+        };
+        if (inline_timer) {
+            invoke(inline_timer);
+        }
+        while (!ready.empty()) {
+            Task fn = loia::move(ready.front());
+            ready.pop_front();
+            invoke(fn);
         }
     }
 }

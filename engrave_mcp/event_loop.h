@@ -15,8 +15,14 @@ namespace music {
 
 namespace detail {
 
+struct SerialQueueEntry {
+    u64 id = 0;
+    UniqueFn<void()> fn;
+};
+
 struct SerialQueueState {
-    loia::Ring<UniqueFn<void()>> queue;
+    loia::Ring<SerialQueueEntry> queue;
+    u64 next_id = 1;
     bool closed = false;
     bool waiting = false;
 };
@@ -24,11 +30,11 @@ struct SerialQueueState {
 struct EventLoopTimerEntry {
     loia::TimePoint deadline;
     u64 id = 0;
-    UniqueFn<void()> fn;
+    loia::UniqueFn<void(), 48> fn;
 };
 
 struct EventLoopState {
-    loia::Ring<UniqueFn<void()>> queue;
+    loia::Ring<loia::UniqueFn<void(), 48>> queue;
     loia::Vec<EventLoopTimerEntry> timers; // binary min-heap ordered by (deadline, id)
     u64 next_timer_id = 1;
     usize work_count = 0;
@@ -43,15 +49,31 @@ struct EventLoopState {
 struct SerialQueue {
     using Task = UniqueFn<void()>;
 
+    struct TaskId {
+        u64 value = 0;
+
+        explicit operator bool() const noexcept { return value != 0; }
+
+        bool operator==(const TaskId &) const noexcept = default;
+    };
+
     SerialQueue() = default;
     SerialQueue(const SerialQueue &) = delete;
     SerialQueue &operator=(const SerialQueue &) = delete;
 
-    void post(Task fn);
+    // Fallible enqueue returning TaskId (value 0 on allocation failure); does not trap on OOM.
+    [[nodiscard]] TaskId try_post(Task fn) noexcept;
+    TaskId post(Task fn);
+
+    // Physically evicts a queued task before the consumer dequeues it and destroys its
+    // closure outside the mutex. Returns true if the task was still pending and removed.
+    bool cancel(TaskId id) noexcept;
+
     void close() noexcept;
     void run();
 
 private:
+    using Entry = detail::SerialQueueEntry;
     using State = detail::SerialQueueState;
 
     loia::Mutex<State> state_;
@@ -88,7 +110,7 @@ struct CancelSignal {
 // Handles no OS file descriptors directly; I/O threads post events into it so wakeups stay in
 // userspace whenever the loop is already active.
 struct EventLoop {
-    using Task = UniqueFn<void()>;
+    using Task = loia::UniqueFn<void(), 48>;
 
     struct TimerId {
         u64 value = 0;
@@ -129,7 +151,13 @@ struct EventLoop {
 
     WorkGuard make_work_guard() noexcept { return WorkGuard(*this); }
 
+    // Pre-allocates timer heap capacity to avoid runtime allocation on cancellation watchdogs.
+    void reserve_timers(usize min_cap);
+
+    // Fallible enqueue returning false on allocation failure without trapping.
+    [[nodiscard]] bool try_post(Task fn) noexcept;
     void post(Task fn);
+
     TimerId schedule_after(loia::Duration delay, Task fn);
     bool cancel_timer(TimerId id) noexcept;
 

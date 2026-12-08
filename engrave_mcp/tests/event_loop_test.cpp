@@ -5,6 +5,7 @@
 #include <gtest/gtest.h>
 #include <loia/arc.h>
 #include <loia/atomic.h>
+#include <loia/limits.h>
 #include <loia/string.h>
 #include <loia/thread.h>
 #include <loia/time.h>
@@ -103,6 +104,60 @@ TEST(EventLoopTest, CancelSignalEmitAndLateAssign) {
     // Assigning after emit fires immediately once.
     sig->assign([&calls] { ++calls; });
     EXPECT_EQ(calls, 2);
+}
+
+TEST(EventLoopTest, SerialQueueCancelEvictsPendingTaskAndReleasesCapture) {
+    SerialQueue queue;
+    loia::Vec<int> seen;
+    auto sentinel = loia::make_arc<int>(42);
+    const loia::Weak<int> weak_sentinel = sentinel;
+
+    const auto id1 = queue.post([&] { seen.push_back(1); });
+    const auto id2 = queue.post([sentinel = loia::move(sentinel), &seen] { seen.push_back(2); });
+    const auto id3 = queue.post([&] { seen.push_back(3); });
+    ASSERT_TRUE(static_cast<bool>(id1));
+    ASSERT_FALSE(weak_sentinel.expired());
+
+    EXPECT_TRUE(queue.cancel(id2));
+    EXPECT_TRUE(weak_sentinel.expired());
+    EXPECT_FALSE(queue.cancel(id2));
+
+    queue.close();
+    queue.run();
+
+    ASSERT_EQ(seen.size(), 2u);
+    EXPECT_EQ(seen[0], 1);
+    EXPECT_EQ(seen[1], 3);
+    EXPECT_FALSE(queue.cancel(id3));
+}
+
+TEST(EventLoopTest, TimerMaxDurationSaturatesWithoutOverflow) {
+    EventLoop loop;
+    bool short_fired = false;
+    bool long_fired = false;
+
+    const auto far_id = loop.schedule_after(loia::Duration::ns(loia::max_value<i64>()), [&] { long_fired = true; });
+    loia::ignore = loop.schedule_after(loia::Duration::ms(2), [&] {
+        short_fired = true;
+        EXPECT_TRUE(loop.cancel_timer(far_id));
+    });
+
+    loop.run([](const char *) { FAIL() << "Unexpected handler exception"; });
+    EXPECT_TRUE(short_fired);
+    EXPECT_FALSE(long_fired);
+}
+
+TEST(EventLoopTest, WorkGuardReleaseFromWorkerDoesNotRaceLoopDestruction) {
+    for (int i = 0; i < 64; ++i) {
+        loia::Thread releaser;
+        {
+            EventLoop loop;
+            auto guard = loia::make_arc<EventLoop::WorkGuard>(loop.make_work_guard());
+            releaser = loia::Thread([guard = loia::move(guard)]() mutable { guard->reset(); });
+            loop.run([](const char *) { FAIL() << "Unexpected handler exception"; });
+        }
+        releaser.join();
+    }
 }
 
 }} // namespace music
