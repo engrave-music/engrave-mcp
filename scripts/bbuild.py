@@ -576,10 +576,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.playback_harness:
         common_flags.append("--@engrave//bazel:playback_harness=true")
 
-    build_flags = [
-        *common_flags,
-        f"--symlink_prefix={root / 'build' / f'.bazel-symlinks-{args.profile}'}/",
-    ]
+    build_flags = list(common_flags)
     if args.jobs:
         build_flags.append(f"--jobs={args.jobs}")
 
