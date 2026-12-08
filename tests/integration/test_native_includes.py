@@ -59,6 +59,7 @@ class IncludeBoundaryTest(unittest.TestCase):
                 "<cstring>",
                 "<ctime>",
                 "<deque>",
+                "<initializer_list>",
                 "<iterator>",
                 "<limits>",
                 "<list>",

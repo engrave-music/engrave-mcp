@@ -1,7 +1,6 @@
 #include "schema_defs.h"
 
-#include <initializer_list>
-
+#include <loia/initializer_list.h>
 #include <loia/io.h>
 #include <loia/span.h>
 #include <loia/str_view.h>
@@ -34,14 +33,14 @@ struct ToolDef {
     bool destructive;
 };
 
-[[gnu::noinline]] Json str_list(std::initializer_list<loia::StrView> values) {
+[[gnu::noinline]] Json str_list(loia::InitList<loia::StrView> values) {
     loia::JsonArray items;
     items.reserve(values.size());
     for (const loia::StrView v : values) items.emplace_back(v);
     return Json(loia::move(items));
 }
 
-[[gnu::noinline]] Json int_list(std::initializer_list<int> values) {
+[[gnu::noinline]] Json int_list(loia::InitList<int> values) {
     loia::JsonArray items;
     items.reserve(values.size());
     for (const int v : values) items.emplace_back(v);
@@ -55,14 +54,14 @@ struct ToolDef {
     return Json(loia::move(out));
 }
 
-[[gnu::noinline]] Json choices(std::initializer_list<loia::StrView> values) {
+[[gnu::noinline]] Json choices(loia::InitList<loia::StrView> values) {
     loia::JsonObject out = loia::JsonObject::sorted();
     out.set("type", "string");
     out.set("enum", str_list(values));
     return Json(loia::move(out));
 }
 
-[[gnu::noinline]] Json alternatives(std::initializer_list<SchemaBuilder> builders, const char *description) {
+[[gnu::noinline]] Json alternatives(loia::InitList<SchemaBuilder> builders, const char *description) {
     loia::JsonArray items;
     items.reserve(builders.size());
     for (const SchemaBuilder build : builders) items.push_back(build());
@@ -89,7 +88,7 @@ struct ToolDef {
     return Json(loia::move(out));
 }
 
-[[gnu::noinline]] Json object_from(loia::Span<const FieldSpec> fields, std::initializer_list<loia::StrView> required) {
+[[gnu::noinline]] Json object_from(loia::Span<const FieldSpec> fields, loia::InitList<loia::StrView> required) {
     loia::JsonObject props = loia::JsonObject::sorted();
     props.reserve(fields.size());
     for (const FieldSpec &field : fields) props.set(field.key, field.build());

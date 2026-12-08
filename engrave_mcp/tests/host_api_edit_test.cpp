@@ -1,11 +1,10 @@
-#include <initializer_list>
-
 #include <engrave/document.h>
 #include <loia/algo.h>
 #include <loia/atomic.h>
 #include <loia/charconv.h>
 #include <loia/expected.h>
 #include <loia/fmt.h>
+#include <loia/initializer_list.h>
 #include <loia/optional.h>
 #include <loia/utility.h>
 #include <loia/variant.h>
@@ -459,7 +458,7 @@ TEST_F(HostApiTest, ScoreEditExcerptScopesOrdinalsStylesAndOperands) {
     }
 
     // Excerpt staff 1 is the violin, which is master staff 2.
-    const auto scoped = [&](std::initializer_list<Json> ops, loia::Optional<bool> atomic = {}) {
+    const auto scoped = [&](loia::InitList<Json> ops, loia::Optional<bool> atomic = {}) {
         auto request = edit_ops(doc, ops);
         music::json_set(request, "excerpt", violin);
         if (atomic.has_value()) music::json_set(request, "atomic", *atomic);

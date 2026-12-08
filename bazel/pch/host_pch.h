@@ -3,6 +3,5 @@
 // Project headers are intentionally excluded so host header edits never invalidate the PCH.
 #pragma once
 
-#include <initializer_list>
-
+#include <loia/initializer_list.h>
 #include <loia/loia.h>

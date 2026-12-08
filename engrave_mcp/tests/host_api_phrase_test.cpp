@@ -1,9 +1,8 @@
-#include <initializer_list>
-
 #include <engrave/document.h>
 #include <engrave/engine.h>
 #include <loia/array.h>
 #include <loia/fmt.h>
+#include <loia/initializer_list.h>
 #include <loia/limits.h>
 #include <loia/optional.h>
 #include <loia/span.h>
@@ -127,7 +126,7 @@ TEST(Phrase, AllGraceDefaultsAndDurationSuffixes) {
     EXPECT_TRUE(chord.notes[1].tie_to_next);
     EXPECT_EQ(loia::get<SpelledPitch>(chord.notes[0].pitch).alter, -3);
     EXPECT_EQ(loia::get<SpelledPitch>(chord.notes[1].pitch).alter, 3);
-    const auto check_graces = [](const auto &graces, std::initializer_list<int> denominators) {
+    const auto check_graces = [](const auto &graces, loia::InitList<int> denominators) {
         ASSERT_EQ(graces.size(), denominators.size());
         loia::usize i = 0;
         for (const auto denominator : denominators) {

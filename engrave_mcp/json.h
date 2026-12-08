@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 
-#include <initializer_list>
-
+#include <loia/initializer_list.h>
 #include <loia/json.h>
 #include <loia/optional.h>
 #include <loia/str_view.h>
@@ -24,7 +23,7 @@ using JsonObject = loia::JsonObject;
 
 [[nodiscard]] inline Json make_object() noexcept { return Json::sorted_object(); }
 
-[[nodiscard]] inline Json json_obj(std::initializer_list<loia::Pair<loia::StrView, Json>> entries) {
+[[nodiscard]] inline Json json_obj(loia::InitList<loia::Pair<loia::StrView, Json>> entries) {
     loia::JsonObject map = loia::JsonObject::sorted();
     if (entries.size() == 0) return Json(loia::move(map));
     map.reserve(entries.size());
@@ -43,7 +42,7 @@ template <class... V>
     return Json(loia::move(elements));
 }
 
-[[nodiscard]] inline Json json_array(std::initializer_list<Json> values) {
+[[nodiscard]] inline Json json_array(loia::InitList<Json> values) {
     loia::JsonArray elements;
     if (values.size() > 0) {
         elements.reserve(values.size());

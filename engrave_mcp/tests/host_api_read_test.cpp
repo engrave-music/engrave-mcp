@@ -1,9 +1,8 @@
-#include <initializer_list>
-
 #include <engrave/document.h>
 #include <loia/algo.h>
 #include <loia/array.h>
 #include <loia/expected.h>
+#include <loia/initializer_list.h>
 #include <loia/utility.h>
 
 #include "tests/host_api_test_support.h"
@@ -402,7 +401,7 @@ TEST_F(HostApiTest, ExpressiveReadbackAcrossMarkingFamilies) {
         EXPECT_TRUE(ids.contains(part)) << part << "\n" << ids;
     }
 
-    const auto props = [](std::initializer_list<loia::Pair<const char *, Json>> values) {
+    const auto props = [](loia::InitList<loia::Pair<const char *, Json>> values) {
         Json list = music::make_array();
         for (const auto &[name, value] : values) music::json_push(list, json_obj({{"name", name}, {"value", value}}));
         return list;

@@ -1,12 +1,12 @@
 #pragma once
 
-#include <initializer_list>
 #include <ostream>
 
 #include <engrave/fs.h>
 #include <gtest/gtest.h>
 #include <loia/box.h>
 #include <loia/fmt.h>
+#include <loia/initializer_list.h>
 #include <loia/io.h>
 #include <loia/optional.h>
 #include <loia/str_view.h>
@@ -87,7 +87,7 @@ music::api::Result<engrave::Batch> decode_ops(const music::api::Json &ops, const
 
 music::api::Json pos(int measure, const char *offset = "0", int staff = 1, int voice = 1);
 music::api::Json enter_at(const music::api::Json &at, int pitch);
-music::api::Json edit_ops(const music::api::Json &doc, std::initializer_list<music::api::Json> ops);
+music::api::Json edit_ops(const music::api::Json &doc, loia::InitList<music::api::Json> ops);
 
 // A default score cut down to its first `bars` bars by an ordinal remove_measures.
 music::api::Json short_score(music::api::HostApi &api, int bars);
