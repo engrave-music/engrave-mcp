@@ -33,8 +33,6 @@ class StaticNoticeTests(unittest.TestCase):
                 "engine-LICENSE.txt",
                 "FluidR3Mono_License.md",
                 "freetype/FTL.TXT",
-                "deps/asio/LICENSE_1_0.txt",
-                "deps/asio/COPYING",
                 "deps/loia/LICENSE",
                 "deps/cairo/COPYING",
                 "deps/cairo/COPYING-LGPL-2.1",

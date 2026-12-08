@@ -29,6 +29,7 @@ FORBIDDEN_STL_HEADERS = frozenset(
         "compare",
         "concepts",
         "condition_variable",
+        "coroutine",
         "cstddef",
         "cstdint",
         "cstdio",
@@ -96,7 +97,6 @@ SYSTEM_HEADERS = frozenset(
         "clocale",
         "codecvt",
         "complex",
-        "coroutine",
         "csetjmp",
         "csignal",
         "cstdarg",
@@ -200,8 +200,6 @@ def audit(native: Path, public: Path) -> list[str]:
                 allowed = (
                     (name in SYSTEM_HEADERS and name not in FORBIDDEN_STL_HEADERS)
                     or name in file_allowed
-                    or name == "asio.hpp"
-                    or name.startswith("asio/")
                     or name.startswith("loia/")
                     or name.startswith("gtest/")
                 )

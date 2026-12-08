@@ -1,17 +1,10 @@
 #include "async_session.h"
 
 #include <cstdlib>
+#include <exception>
 #include <new>
 #include <stdexcept>
 
-#include <asio/associated_cancellation_slot.hpp>
-#include <asio/associated_executor.hpp>
-#include <asio/async_result.hpp>
-#include <asio/executor_work_guard.hpp>
-#include <asio/io_context.hpp>
-#include <asio/post.hpp>
-#include <asio/this_coro.hpp>
-#include <asio/use_awaitable.hpp>
 #include <engrave/fs.h>
 #include <loia/algo.h>
 #include <loia/arc.h>
@@ -44,13 +37,22 @@ namespace music {
 namespace {
 using namespace api;
 
-std::exception_ptr aborted() { return std::make_exception_ptr(asio::system_error(asio::error::operation_aborted)); }
-
 bool is_cancelled(const HostError &error) noexcept { return error.code == HostErrorCode::CANCELLED; }
 
 struct FatalReportFailure {
     const char *reason = nullptr;
 };
+
+ToolCallOutcome outcome_from_exception(const std::exception_ptr &error) noexcept {
+    if (!error) return ToolCallOutcome::error("Unknown application error");
+    try {
+        std::rethrow_exception(error);
+    } catch (const std::exception &e) {
+        return ToolCallOutcome::error(e.what() ? loia::String(e.what()) : loia::String("Unknown application error"));
+    } catch (...) {
+        return ToolCallOutcome::error("Unknown application error");
+    }
+}
 
 // One-shot test hook: if the env var names an existing file, remove it and return true.
 bool consume_test_trigger(loia::StrView env_name) {
@@ -134,7 +136,7 @@ struct AsyncSession::Impl {
         loia::Arc<ExportTiming> timing;
         loia::Optional<loia::Arc<RequestExecution>> execution;
         loia::Arc<RequestExecution> state; // execution, or a private state without one
-        UniqueFn<void(std::exception_ptr, Json, bool)> complete;
+        UniqueFn<void(ToolCallOutcome, bool)> complete;
         UniqueFn<void()> release_lane;
         // Session thread only: prevents double release when complete() falls back after a release_lane() post failure.
         bool lane_released = false;
@@ -143,12 +145,10 @@ struct AsyncSession::Impl {
 
     loia::Weak<Impl> self_;
     ExportLimits limits;
-    asio::io_context owner_io{1};
-    asio::executor_work_guard<asio::io_context::executor_type> owner_work{asio::make_work_guard(owner_io)};
+    SerialQueue owner_queue;
     // The audio lane runs prepared audio renders one at a time. Only the owner
     // thread posts to it, starts it and joins it, before destroying the Engine.
-    asio::io_context audio_io{1};
-    asio::executor_work_guard<asio::io_context::executor_type> audio_work{asio::make_work_guard(audio_io)};
+    SerialQueue audio_lane;
     loia::Optional<loia::Box<HostApi>> host;
     loia::Thread audio_thread;
     loia::Thread owner_thread;
@@ -156,7 +156,7 @@ struct AsyncSession::Impl {
     usize owner_pending = 0;
     bool closing = false;
     // Session thread: set from an audio export's dispatch to the owner until
-    // its PreparedAudio is destroyed. Queued audio exports never wait on owner_io.
+    // its PreparedAudio is destroyed. Queued audio exports never wait on owner_queue.
     bool audio_busy = false;
     loia::Ring<loia::Arc<AudioRun>> audio_queue;
     loia::Atomic<bool> stopping{false};
@@ -197,19 +197,19 @@ struct AsyncSession::Impl {
                     throw std::runtime_error(loia::format("{}: {}", json_enum_name(created.error().code), created.error().message).c_str());
                 }
                 host = loia::move(*created);
-                audio_thread = loia::Thread([this] { audio_io.run(); });
+                audio_thread = loia::Thread([this] { audio_lane.run(); });
                 signal_init(nullptr);
             } catch (...) {
-                audio_work.reset();
+                audio_lane.close();
                 if (audio_thread.joinable()) audio_thread.join();
                 host.reset();
                 signal_init(std::current_exception());
                 return;
             }
-            owner_io.run();
+            owner_queue.run();
             // Only owner handlers post to the lane, so it now drains and stops:
             // every PreparedAudio is destroyed before the Engine.
-            audio_work.reset();
+            audio_lane.close();
             audio_thread.join();
             host.reset(); // Engine and documents always die on their owner thread.
         });
@@ -249,7 +249,7 @@ struct AsyncSession::Impl {
         auto queued = loia::move(audio_queue);
         audio_queue.clear();
         for (const auto &run : queued) abort_queued(*run);
-        owner_work.reset();
+        owner_queue.close();
     }
 
     bool audio_cancelled(const AudioRun &run) const noexcept {
@@ -262,7 +262,7 @@ struct AsyncSession::Impl {
         auto queued = ExecutionState::QUEUED;
         if (!run.state->state.compare_exchange_strong(queued, ExecutionState::CANCELLED_QUEUED)) return;
         try {
-            run.complete(aborted(), Json{}, false);
+            run.complete(ToolCallOutcome::aborted(), false);
         } catch (...) {
             fatal_audio_post_failure(run.execution ? run.execution->get() : nullptr, "audio queued abort completion post failed");
         }
@@ -278,12 +278,13 @@ struct AsyncSession::Impl {
                 continue;
             }
             try {
-                asio::post(owner_io, [this, run] { prepare_audio(run); });
+                owner_queue.post([this, run] { prepare_audio(run); });
             } catch (...) {
                 auto queued = ExecutionState::QUEUED;
                 if (run->state->state.compare_exchange_strong(queued, ExecutionState::CANCELLED_QUEUED)) {
+                    const auto err = std::current_exception();
                     try {
-                        run->complete(std::current_exception(), Json{}, false);
+                        run->complete(outcome_from_exception(err), false);
                     } catch (...) {
                         fatal_audio_post_failure(run->execution ? run->execution->get() : nullptr,
                                                  "audio dispatch failure completion post failed");
@@ -304,7 +305,7 @@ struct AsyncSession::Impl {
 
     // Ends an audio export's active task on the thread that ran it last. Any
     // PreparedAudio is already destroyed, so the lane may be reused.
-    static void finish_audio_task(AudioRun &run, std::exception_ptr error, Json payload) noexcept {
+    static void finish_audio_task(AudioRun &run, ToolCallOutcome outcome) noexcept {
         {
             auto gate = publication_gate.state.lock();
             --gate->active_tasks;
@@ -319,7 +320,7 @@ struct AsyncSession::Impl {
             // Fall back to releasing the lane inside complete() on the session thread.
         }
         try {
-            run.complete(error, loia::move(payload), !release_posted);
+            run.complete(loia::move(outcome), !release_posted);
         } catch (...) {
             fatal_audio_post_failure(run.execution ? run.execution->get() : nullptr, "audio lane completion post failed");
         }
@@ -351,13 +352,13 @@ struct AsyncSession::Impl {
             } catch (...) {}
             if (need_complete) {
                 try {
-                    run->complete(aborted(), Json{}, !release_posted);
+                    run->complete(ToolCallOutcome::aborted(), !release_posted);
                 } catch (...) {}
             }
             return;
         }
         if (gate == PrepareGate::ALREADY_CANCELLED) {
-            // Cancelled while queued on owner_io; the session already completed it.
+            // Cancelled while queued on owner_queue; the session already completed it.
             try {
                 run->release_lane();
             } catch (...) {
@@ -366,49 +367,58 @@ struct AsyncSession::Impl {
             return;
         }
         std::exception_ptr error;
-        Json payload{};
+        ToolCallOutcome outcome = ToolCallOutcome::ok(Json{});
         try {
             run->timing->add("owner_dispatch", run->submitted);
-            if (stopping.load(loia::MemoryOrder::Acquire)) throw asio::system_error(asio::error::operation_aborted);
-            auto runtime = (*host)->runtime_options();
-            if (!runtime) {
-                payload = error_envelope(runtime.error());
+            if (stopping.load(loia::MemoryOrder::Acquire)) {
+                outcome = ToolCallOutcome::aborted();
             } else {
-                auto cancelled = [&] { return audio_cancelled(*run); };
-                auto result = (*host)->with_document(
-                    run->request.document, run->request.expected_revision, [&](engrave::Document &document) -> Result<void> {
-                        auto prepared =
-                            prepare_audio_export(document, run->request, limits, cancelled, run->submitted, *run->timing, *runtime);
-                        if (!prepared) return loia::Unexpected(loia::move(prepared.error()));
-                        run->prepared.emplace(loia::move(*prepared));
-                        return {};
-                    });
-                if (!result) {
-                    if (is_cancelled(result.error())) throw asio::system_error(asio::error::operation_aborted);
-                    payload = error_envelope(result.error());
+                auto runtime = (*host)->runtime_options();
+                if (!runtime) {
+                    outcome = ToolCallOutcome::ok(error_envelope(runtime.error()));
+                } else {
+                    auto cancelled = [&] { return audio_cancelled(*run); };
+                    auto result = (*host)->with_document(
+                        run->request.document, run->request.expected_revision, [&](engrave::Document &document) -> Result<void> {
+                            auto prepared =
+                                prepare_audio_export(document, run->request, limits, cancelled, run->submitted, *run->timing, *runtime);
+                            if (!prepared) return loia::Unexpected(loia::move(prepared.error()));
+                            run->prepared.emplace(loia::move(*prepared));
+                            return {};
+                        });
+                    if (!result) {
+                        if (is_cancelled(result.error())) {
+                            outcome = ToolCallOutcome::aborted();
+                        } else {
+                            outcome = ToolCallOutcome::ok(error_envelope(result.error()));
+                        }
+                    }
                 }
             }
         } catch (...) {
             error = std::current_exception();
         }
+        if (error) {
+            outcome = outcome_from_exception(error);
+        }
         if (run->prepared) {
             try {
                 // The active task carries over: active_tasks and EXECUTING stay
                 // set until the lane finishes, for exit 74 and the watchdog.
-                asio::post(audio_io, [this, run] { finish_audio(run); });
+                audio_lane.post([this, run] { finish_audio(run); });
                 return;
             } catch (...) {
                 run->prepared.reset();
-                error = std::current_exception();
+                outcome = outcome_from_exception(std::current_exception());
             }
         }
-        finish_audio_task(*run, error, loia::move(payload));
+        finish_audio_task(*run, loia::move(outcome));
     }
 
     // Audio lane: renders into staging, then publishes and reports.
     void finish_audio(const loia::Arc<AudioRun> &run) noexcept {
         std::exception_ptr error;
-        Json payload{};
+        ToolCallOutcome outcome = ToolCallOutcome::ok(Json{});
         const char *fatal_report_failure = nullptr;
         loia::Vec<loia::String> visible_paths;
         PublicationScope publication;
@@ -425,24 +435,31 @@ struct AsyncSession::Impl {
                 },
                 &visible_paths);
             if (!output) {
-                if (is_cancelled(output.error())) throw asio::system_error(asio::error::operation_aborted);
-                if (output.error().published_artifacts.empty()) output.error().published_artifacts = loia::move(visible_paths);
-                payload = error_envelope(output.error());
+                if (is_cancelled(output.error())) {
+                    outcome = ToolCallOutcome::aborted();
+                } else {
+                    if (output.error().published_artifacts.empty()) output.error().published_artifacts = loia::move(visible_paths);
+                    outcome = ToolCallOutcome::ok(error_envelope(output.error()));
+                }
             } else {
-                payload = loia::move(*output);
+                outcome = ToolCallOutcome::ok(loia::move(*output));
             }
-            if (publication.active() && execution && execution->report) {
-                fatal_report_failure = execution->report(loia::move(payload));
+            if (outcome.kind == ToolCallOutcome::Kind::VALUE && publication.active() && execution && execution->report) {
+                fatal_report_failure = execution->report(loia::move(outcome.value));
                 if (!fatal_report_failure) {
                     execution->mark_report_sent();
-                    payload = Json{};
+                    outcome.value = Json{};
                 }
             }
         } catch (...) {
             error = std::current_exception();
         }
-        if (error && publication.active() && execution && execution->state.load() == ExecutionState::PUBLISHING && execution->report) {
+        if ((error || outcome.kind == ToolCallOutcome::Kind::ABORTED) && publication.active() && execution &&
+            execution->state.load() == ExecutionState::PUBLISHING && execution->report) {
             fatal_report_failure = execution->report(Json{}); // terminal: trustworthy report unavailable
+        }
+        if (error) {
+            outcome = outcome_from_exception(error);
         }
         run->prepared.reset();
         publication.release();
@@ -456,29 +473,33 @@ struct AsyncSession::Impl {
             if (execution && execution->abort_transport) execution->abort_transport(fatal_report_failure);
             std::_Exit(74);
         }
-        finish_audio_task(*run, error, loia::move(payload));
+        finish_audio_task(*run, loia::move(outcome));
     }
 
     // Session thread, before an export or tool call joins the owner queue: a closing
     // session aborts the call, and a full queue answers with a ResourceLimit envelope.
-    loia::Optional<Json> admit() {
-        if (closing) throw asio::system_error(asio::error::operation_aborted);
+    loia::Optional<ToolCallOutcome> admit() {
+        if (closing) return ToolCallOutcome::aborted();
         if (publication_gate.closing.load(loia::MemoryOrder::Acquire)) {
             test_marker("ADMISSION_REFUSED_CLOSING");
-            throw asio::system_error(asio::error::operation_aborted);
+            return ToolCallOutcome::aborted();
         }
         if (owner_pending >= owner_queue_limit) {
-            return error_envelope(HostError{.code = HostErrorCode::RESOURCE_LIMIT,
-                                            .message = loia::format("Engine queue full (limit {})", owner_queue_limit)});
+            return ToolCallOutcome::ok(error_envelope(HostError{
+                .code = HostErrorCode::RESOURCE_LIMIT, .message = loia::format("Engine queue full (limit {})", owner_queue_limit)}));
         }
         return loia::nullopt;
     }
 
     // While the lane is busy the export waits in audio_queue, so cancelling it
     // never touches the owner or the lane.
-    asio::awaitable<Json> audio_export(ExportRequest request, loia::Arc<loia::Atomic<bool>> request_cancel, loia::TimePoint submitted,
-                                       loia::Arc<ExportTiming> timing, loia::Optional<loia::Arc<RequestExecution>> execution) {
-        if (auto refused = admit()) co_return loia::move(*refused);
+    void audio_export(EventLoop &loop, ExportRequest request, loia::Arc<loia::Atomic<bool>> request_cancel, loia::TimePoint submitted,
+                      loia::Arc<ExportTiming> timing, loia::Optional<loia::Arc<RequestExecution>> execution,
+                      loia::Optional<loia::Arc<CancelSignal>> cancel, ToolCallCallback callback) {
+        if (auto refused = admit()) {
+            callback(loia::move(*refused));
+            return;
+        }
         auto state = execution ? *execution : loia::make_arc<RequestExecution>();
         auto run = loia::make_arc<AudioRun>(AudioRun{
             .request = loia::move(request),
@@ -489,99 +510,97 @@ struct AsyncSession::Impl {
             .state = loia::move(state),
         });
         auto self = arc_from_this();
-        auto token = asio::use_awaitable;
-        co_return co_await asio::async_initiate<decltype(token), void(std::exception_ptr, Json)>(
-            [self, run](auto handler) mutable {
-                auto executor = asio::get_associated_executor(handler);
-                auto guard = loia::make_arc<decltype(asio::make_work_guard(executor))>(asio::make_work_guard(executor));
-                auto slot = asio::get_associated_cancellation_slot(handler);
-                auto completion_handler = loia::make_arc<decltype(handler)>(loia::move(handler));
-                // Weak: the owner or lane thread may drop the last AudioRun, and
-                // ~Impl must never run there (it joins those threads).
-                const loia::Weak<Impl> weak = self;
-                const loia::Weak<AudioRun> weak_run = run;
-                run->complete = [weak, weak_run, executor, guard, slot, completion_handler](std::exception_ptr error, Json result,
-                                                                                            bool release_fallback) mutable {
-                    if (consume_test_trigger("ENGRAVE_MCP_TEST_FAIL_AUDIO_COMPLETE_POST")) throw std::bad_alloc();
-                    asio::post(executor, [weak, weak_run, guard, slot, completion_handler, error, release_fallback,
-                                          result = loia::move(result)]() mutable {
-                        if (const auto session = weak.upgrade()) {
-                            if (release_fallback) {
-                                if (const auto locked_run = weak_run.upgrade(); !locked_run || !(*locked_run)->lane_released) {
-                                    if (locked_run) (*locked_run)->lane_released = true;
-                                    (*session)->release_audio_lane();
-                                }
-                            }
-                            if (slot.is_connected()) slot.clear();
-                            --(*session)->owner_pending;
-                        } else if (slot.is_connected()) {
-                            slot.clear();
-                        }
-                        (*completion_handler)(error, loia::move(result));
-                    });
-                };
-                // Posted before the completion, so the lane is free when it resumes.
-                run->release_lane = [weak, weak_run, executor] {
-                    if (consume_test_trigger("ENGRAVE_MCP_TEST_FAIL_AUDIO_RELEASE_POST")) throw std::bad_alloc();
-                    asio::post(executor, [weak, weak_run] {
-                        if (const auto session = weak.upgrade()) {
-                            if (const auto locked_run = weak_run.upgrade()) {
-                                if ((*locked_run)->lane_released) return;
-                                (*locked_run)->lane_released = true;
-                            }
+        auto guard = loia::make_arc<EventLoop::WorkGuard>(loop.make_work_guard());
+        auto completion_handler = loia::make_arc<ToolCallCallback>(loia::move(callback));
+        // Weak: the owner or lane thread may drop the last AudioRun, and
+        // ~Impl must never run there (it joins those threads).
+        const loia::Weak<Impl> weak = self;
+        const loia::Weak<AudioRun> weak_run = run;
+        EventLoop *loop_ptr = &loop;
+        run->complete = [weak, weak_run, loop_ptr, guard, cancel, completion_handler](ToolCallOutcome outcome,
+                                                                                      bool release_fallback) mutable {
+            if (consume_test_trigger("ENGRAVE_MCP_TEST_FAIL_AUDIO_COMPLETE_POST")) throw std::bad_alloc();
+            loop_ptr->post([weak, weak_run, guard, cancel, completion_handler, outcome = loia::move(outcome), release_fallback]() mutable {
+                if (const auto session = weak.upgrade()) {
+                    if (release_fallback) {
+                        if (const auto locked_run = weak_run.upgrade(); !locked_run || !(*locked_run)->lane_released) {
+                            if (locked_run) (*locked_run)->lane_released = true;
                             (*session)->release_audio_lane();
                         }
-                    });
-                };
-                struct AudioEnqueueGuard {
-                    loia::Arc<Impl> &self;
-                    loia::Arc<AudioRun> &run;
-                    decltype(slot) &cancel_slot;
-                    bool queued = false;
-                    bool slot_assigned = false;
-                    bool committed = false;
-
-                    ~AudioEnqueueGuard() noexcept {
-                        if (!committed) {
-                            if (slot_assigned && cancel_slot.is_connected()) cancel_slot.clear();
-                            if (queued) erase_audio_run(self->audio_queue, run);
-                        }
                     }
-                } enqueue_guard{self, run, slot};
-                self->audio_queue.push_back(run);
-                enqueue_guard.queued = true;
-                if (slot.is_connected()) {
-                    slot.assign([self, run](asio::cancellation_type type) {
-                        if (type == asio::cancellation_type::none) return;
-                        run->cancel->store(true, loia::MemoryOrder::Release);
-                        auto state = ExecutionState::QUEUED;
-                        if (!run->state->state.compare_exchange_strong(state, ExecutionState::CANCELLED_QUEUED)) return;
-                        // Still in audio_queue, or queued on owner_io where
-                        // prepare_audio observes the cancellation and frees the lane.
-                        erase_audio_run(self->audio_queue, run);
-                        try {
-                            run->complete(aborted(), Json{}, false);
-                        } catch (...) {
-                            fatal_audio_post_failure(run->execution ? run->execution->get() : nullptr,
-                                                     "audio queued cancel completion post failed");
-                        }
-                    });
-                    enqueue_guard.slot_assigned = true;
+                    if (cancel) (*cancel)->clear();
+                    --(*session)->owner_pending;
+                } else if (cancel) {
+                    (*cancel)->clear();
                 }
-                ++self->owner_pending;
-                enqueue_guard.committed = true;
-                if (self->audio_busy) test_marker("AUDIO_LANE_QUEUED");
-                self->start_audio();
-            },
-            token);
+                if (*completion_handler) {
+                    auto cb = loia::move(*completion_handler);
+                    *completion_handler = {};
+                    cb(loia::move(outcome));
+                }
+            });
+        };
+        // Posted before the completion, so the lane is free when it resumes.
+        run->release_lane = [weak, weak_run, loop_ptr] {
+            if (consume_test_trigger("ENGRAVE_MCP_TEST_FAIL_AUDIO_RELEASE_POST")) throw std::bad_alloc();
+            loop_ptr->post([weak, weak_run] {
+                if (const auto session = weak.upgrade()) {
+                    if (const auto locked_run = weak_run.upgrade()) {
+                        if ((*locked_run)->lane_released) return;
+                        (*locked_run)->lane_released = true;
+                    }
+                    (*session)->release_audio_lane();
+                }
+            });
+        };
+
+        struct AudioEnqueueGuard {
+            loia::Arc<Impl> &self;
+            loia::Arc<AudioRun> &run;
+            loia::Optional<loia::Arc<CancelSignal>> &cancel_sig;
+            bool queued = false;
+            bool slot_assigned = false;
+            bool committed = false;
+
+            ~AudioEnqueueGuard() noexcept {
+                if (!committed) {
+                    if (slot_assigned && cancel_sig) (*cancel_sig)->clear();
+                    if (queued) erase_audio_run(self->audio_queue, run);
+                }
+            }
+        } enqueue_guard{self, run, cancel};
+
+        self->audio_queue.push_back(run);
+        enqueue_guard.queued = true;
+        if (cancel) {
+            (*cancel)->assign([self, run] {
+                run->cancel->store(true, loia::MemoryOrder::Release);
+                auto state = ExecutionState::QUEUED;
+                if (!run->state->state.compare_exchange_strong(state, ExecutionState::CANCELLED_QUEUED)) return;
+                // Still in audio_queue, or queued on owner_queue where
+                // prepare_audio observes the cancellation and frees the lane.
+                erase_audio_run(self->audio_queue, run);
+                try {
+                    run->complete(ToolCallOutcome::aborted(), false);
+                } catch (...) {
+                    fatal_audio_post_failure(run->execution ? run->execution->get() : nullptr,
+                                             "audio queued cancel completion post failed");
+                }
+            });
+            enqueue_guard.slot_assigned = true;
+        }
+        ++self->owner_pending;
+        enqueue_guard.committed = true;
+        if (self->audio_busy) test_marker("AUDIO_LANE_QUEUED");
+        self->start_audio();
     }
 
     // Keeps catch (...) limited to std::current_exception() (reporting and
     // rethrow run outside catch$) so Win64 ASan unwinds cleanly alongside
     // -mllvm -asan-stack-dynamic-alloca=0.
-    [[gnu::noinline]] Json run_live_export(const ExportRequest &request, const loia::Arc<loia::Atomic<bool>> &request_cancel,
-                                           const loia::Arc<ExportTiming> &timing, loia::TimePoint submitted,
-                                           const loia::Optional<loia::Arc<RequestExecution>> &execution) {
+    [[gnu::noinline]] ToolCallOutcome run_live_export(const ExportRequest &request, const loia::Arc<loia::Atomic<bool>> &request_cancel,
+                                                      const loia::Arc<ExportTiming> &timing, loia::TimePoint submitted,
+                                                      const loia::Optional<loia::Arc<RequestExecution>> &execution) {
         timing->add("owner_dispatch", submitted);
         Json payload;
         loia::Vec<loia::String> visible_paths;
@@ -589,7 +608,7 @@ struct AsyncSession::Impl {
         auto *exec_ptr = execution ? execution->get() : nullptr;
         const auto deadline = submitted + limits.deadline;
         auto runtime = (*host)->runtime_options();
-        if (!runtime) return error_envelope(runtime.error());
+        if (!runtime) return ToolCallOutcome::ok(error_envelope(runtime.error()));
         std::exception_ptr caught;
         const char *fatal_failure = nullptr;
         bool cancelled_result = false;
@@ -626,7 +645,7 @@ struct AsyncSession::Impl {
                     fatal_failure = failure;
                 } else {
                     exec_ptr->mark_report_sent();
-                    return Json{};
+                    return ToolCallOutcome::ok(Json{});
                 }
             }
         } catch (...) {
@@ -637,121 +656,131 @@ struct AsyncSession::Impl {
             fatal_failure = exec_ptr->report(Json{});
         }
         if (fatal_failure) throw FatalReportFailure{fatal_failure};
-        if (caught) std::rethrow_exception(caught);
-        if (cancelled_result) throw asio::system_error(asio::error::operation_aborted);
-        return payload;
+        if (caught) return outcome_from_exception(caught);
+        if (cancelled_result) return ToolCallOutcome::aborted();
+        return ToolCallOutcome::ok(loia::move(payload));
     }
 
     template <class Function>
-    asio::awaitable<Json> dispatch(Function function, loia::Optional<loia::Arc<loia::Atomic<bool>>> running_cancel = {},
-                                   bool preserve_completed = false, loia::Optional<loia::Arc<RequestExecution>> execution = {}) {
-        if (auto refused = admit()) co_return loia::move(*refused);
+    void dispatch(EventLoop &loop, Function function, loia::Optional<loia::Arc<loia::Atomic<bool>>> running_cancel, bool preserve_completed,
+                  loia::Optional<loia::Arc<RequestExecution>> execution, loia::Optional<loia::Arc<CancelSignal>> cancel,
+                  ToolCallCallback callback) {
+        if (auto refused = admit()) {
+            callback(loia::move(*refused));
+            return;
+        }
         auto self = arc_from_this();
-        auto token = asio::use_awaitable;
-        co_return co_await asio::async_initiate<decltype(token), void(std::exception_ptr, Json)>(
-            [self, function = loia::move(function), running_cancel, preserve_completed, execution](auto handler) mutable {
-                auto executor = asio::get_associated_executor(handler);
-                auto work = asio::make_work_guard(executor);
-                auto slot = asio::get_associated_cancellation_slot(handler);
-                // Each dispatch owns its cancellation, execution state and completion.
-                // The session thread releases queued closures immediately; a stale
-                // owner-queue entry can only observe Cancelled and return.
-                auto state = execution ? *execution : loia::make_arc<RequestExecution>();
-                auto task = loia::make_arc<loia::Optional<Function>>(loia::move(function));
-                auto completion_handler = loia::make_arc<decltype(handler)>(loia::move(handler));
-                auto guard = loia::make_arc<decltype(work)>(loia::move(work));
-                auto complete = [self, executor, guard, slot, completion_handler, running_cancel,
-                                 preserve_completed](std::exception_ptr error, Json result) mutable {
-                    asio::post(executor, [self, guard, slot, completion_handler, error, running_cancel, preserve_completed,
-                                          result = loia::move(result)]() mutable {
-                        if (!preserve_completed && !error && running_cancel && (*running_cancel)->load(loia::MemoryOrder::Acquire)) {
-                            error = aborted();
-                        }
-                        if (slot.is_connected()) slot.clear();
-                        --self->owner_pending;
-                        (*completion_handler)(error, loia::move(result));
-                    });
-                };
-                if (slot.is_connected()) {
-                    slot.assign([state, task, complete, running_cancel](asio::cancellation_type type) mutable {
-                        if (type == asio::cancellation_type::none) return;
-                        if (running_cancel) (*running_cancel)->store(true, loia::MemoryOrder::Release);
-                        auto queued = ExecutionState::QUEUED;
-                        if (state->state.compare_exchange_strong(queued, ExecutionState::CANCELLED_QUEUED)) {
-                            task->reset();
-                            complete(aborted(), Json{});
-                        }
-                    });
-                }
-                ++self->owner_pending;
-                struct PostGuard {
-                    loia::Arc<Impl> &self;
-                    decltype(slot) &cancel_slot;
-                    bool committed = false;
-
-                    ~PostGuard() noexcept {
-                        if (!committed) {
-                            --self->owner_pending;
-                            if (cancel_slot.is_connected()) cancel_slot.clear();
-                        }
+        auto guard = loia::make_arc<EventLoop::WorkGuard>(loop.make_work_guard());
+        // Each dispatch owns its cancellation, execution state and completion.
+        // The session thread releases queued closures immediately; a stale
+        // owner-queue entry can only observe Cancelled and return.
+        auto state = execution ? *execution : loia::make_arc<RequestExecution>();
+        auto task = loia::make_arc<loia::Optional<Function>>(loia::move(function));
+        auto completion_handler = loia::make_arc<ToolCallCallback>(loia::move(callback));
+        EventLoop *loop_ptr = &loop;
+        auto complete = [self, loop_ptr, guard, cancel, completion_handler, running_cancel,
+                         preserve_completed](ToolCallOutcome outcome) mutable {
+            loop_ptr->post(
+                [self, guard, cancel, completion_handler, outcome = loia::move(outcome), running_cancel, preserve_completed]() mutable {
+                    if (!preserve_completed && outcome.kind == ToolCallOutcome::Kind::VALUE && running_cancel &&
+                        (*running_cancel)->load(loia::MemoryOrder::Acquire)) {
+                        outcome = ToolCallOutcome::aborted();
                     }
-                } post_guard{self, slot};
-                asio::post(self->owner_io, [self, task, complete, state, running_cancel, preserve_completed]() mutable {
-                    auto queued = ExecutionState::QUEUED;
-                    bool dropped_closing = false;
-                    bool need_complete = false;
-                    bool proceed = false;
-                    {
-                        auto gate = publication_gate.state.lock();
-                        if (publication_gate.closing.load(loia::MemoryOrder::Acquire)) {
-                            dropped_closing = true;
-                            need_complete = state->state.compare_exchange_strong(queued, ExecutionState::CANCELLED_QUEUED);
-                        } else if (state->state.compare_exchange_strong(queued, ExecutionState::EXECUTING)) {
-                            ++gate->active_tasks;
-                            proceed = true;
-                        }
+                    if (cancel) (*cancel)->clear();
+                    --self->owner_pending;
+                    if (*completion_handler) {
+                        auto cb = loia::move(*completion_handler);
+                        *completion_handler = {};
+                        cb(loia::move(outcome));
                     }
-                    if (dropped_closing) {
-                        test_marker("OWNER_DROPPED_CLOSING");
-                        if (need_complete) {
-                            task->reset();
-                            complete(aborted(), Json{});
-                        }
-                        return;
-                    }
-                    if (!proceed) return;
-                    std::exception_ptr error;
-                    Json result{};
-                    const char *fatal_report_failure = nullptr;
-                    try {
-                        if (self->stopping.load(loia::MemoryOrder::Acquire)) throw asio::system_error(asio::error::operation_aborted);
-                        result = (**task)();
-                        if (!preserve_completed && running_cancel && (*running_cancel)->load(loia::MemoryOrder::Acquire)) {
-                            throw asio::system_error(asio::error::operation_aborted);
-                        }
-                    } catch (const FatalReportFailure &fatal) {
-                        fatal_report_failure = fatal.reason;
-                    } catch (...) {
-                        error = std::current_exception();
-                    }
-                    task->reset();
-
-                    {
-                        auto gate = publication_gate.state.lock();
-                        --gate->active_tasks;
-                        state->state.store(ExecutionState::FINISHED, loia::MemoryOrder::Release);
-                    }
-                    publication_gate.state_cv.notify_all();
-                    if (fatal_report_failure) {
-                        if (state->abort_transport) state->abort_transport(fatal_report_failure);
-                        std::_Exit(74);
-                    }
-                    complete(error, loia::move(result));
                 });
-                post_guard.committed = true;
-                test_marker("OWNER_ENQUEUED");
-            },
-            token);
+        };
+        if (cancel) {
+            (*cancel)->assign([state, task, complete, running_cancel]() mutable {
+                if (running_cancel) (*running_cancel)->store(true, loia::MemoryOrder::Release);
+                auto queued = ExecutionState::QUEUED;
+                if (state->state.compare_exchange_strong(queued, ExecutionState::CANCELLED_QUEUED)) {
+                    task->reset();
+                    complete(ToolCallOutcome::aborted());
+                }
+            });
+        }
+        ++self->owner_pending;
+
+        struct PostGuard {
+            loia::Arc<Impl> &self;
+            loia::Optional<loia::Arc<CancelSignal>> &cancel_sig;
+            bool committed = false;
+
+            ~PostGuard() noexcept {
+                if (!committed) {
+                    --self->owner_pending;
+                    if (cancel_sig) (*cancel_sig)->clear();
+                }
+            }
+        } post_guard{self, cancel};
+
+        self->owner_queue.post([self, task, complete, state, running_cancel, preserve_completed]() mutable {
+            auto queued = ExecutionState::QUEUED;
+            bool dropped_closing = false;
+            bool need_complete = false;
+            bool proceed = false;
+            {
+                auto gate = publication_gate.state.lock();
+                if (publication_gate.closing.load(loia::MemoryOrder::Acquire)) {
+                    dropped_closing = true;
+                    need_complete = state->state.compare_exchange_strong(queued, ExecutionState::CANCELLED_QUEUED);
+                } else if (state->state.compare_exchange_strong(queued, ExecutionState::EXECUTING)) {
+                    ++gate->active_tasks;
+                    proceed = true;
+                }
+            }
+            if (dropped_closing) {
+                test_marker("OWNER_DROPPED_CLOSING");
+                if (need_complete) {
+                    task->reset();
+                    complete(ToolCallOutcome::aborted());
+                }
+                return;
+            }
+            if (!proceed) return;
+            std::exception_ptr error;
+            ToolCallOutcome outcome = ToolCallOutcome::ok(Json{});
+            const char *fatal_report_failure = nullptr;
+            try {
+                if (self->stopping.load(loia::MemoryOrder::Acquire)) {
+                    outcome = ToolCallOutcome::aborted();
+                } else {
+                    outcome = (**task)();
+                    if (!preserve_completed && outcome.kind == ToolCallOutcome::Kind::VALUE && running_cancel &&
+                        (*running_cancel)->load(loia::MemoryOrder::Acquire)) {
+                        outcome = ToolCallOutcome::aborted();
+                    }
+                }
+            } catch (const FatalReportFailure &fatal) {
+                fatal_report_failure = fatal.reason;
+            } catch (...) {
+                error = std::current_exception();
+            }
+            task->reset();
+
+            {
+                auto gate = publication_gate.state.lock();
+                --gate->active_tasks;
+                state->state.store(ExecutionState::FINISHED, loia::MemoryOrder::Release);
+            }
+            publication_gate.state_cv.notify_all();
+            if (fatal_report_failure) {
+                if (state->abort_transport) state->abort_transport(fatal_report_failure);
+                std::_Exit(74);
+            }
+            if (error) {
+                outcome = outcome_from_exception(error);
+            }
+            complete(loia::move(outcome));
+        });
+        post_guard.committed = true;
+        test_marker("OWNER_ENQUEUED");
     }
 };
 
@@ -762,12 +791,19 @@ AsyncSession::~AsyncSession() { shutdown(); }
 
 void AsyncSession::shutdown() noexcept { impl_->shutdown(); }
 
-asio::awaitable<Json> AsyncSession::call(loia::String name, Json arguments, loia::Optional<loia::Arc<RequestExecution>> execution) {
+void AsyncSession::call(EventLoop &loop, loia::String name, Json arguments, loia::Optional<loia::Arc<RequestExecution>> execution,
+                        loia::Optional<loia::Arc<CancelSignal>> cancel, ToolCallCallback callback) {
     auto self = impl_;
     if (loia::this_thread::id() != self->session_thread) throw std::logic_error("AsyncSession called from non-session thread");
-    if (self->closing) throw asio::system_error(asio::error::operation_aborted);
+    if (self->closing) {
+        callback(ToolCallOutcome::aborted());
+        return;
+    }
     if (test_hooks_enabled()) {
-        if (name == "test_owner_state") co_return json_obj({{"ok", true}, {"busy", self->test_owner_busy.load()}});
+        if (name == "test_owner_state") {
+            callback(ToolCallOutcome::ok(json_obj({{"ok", true}, {"busy", self->test_owner_busy.load()}})));
+            return;
+        }
         if (name == "test_owner_sleep") {
             loia::String barrier;
             if (const auto *b = arguments["barrier"].try_string()) barrier = *b;
@@ -775,33 +811,40 @@ asio::awaitable<Json> AsyncSession::call(loia::String name, Json arguments, loia
             if (const auto v = arguments["ms"].try_f64()) {
                 ms = static_cast<i64>(loia::clamp(*v, 1.0, 60000.0));
             }
-            co_return co_await self->dispatch([self, ms, barrier = loia::move(barrier)] {
-                struct ClearBusy {
-                    loia::Atomic<bool> &busy;
-                    ~ClearBusy() { busy.store(false); }
-                };
-                self->test_owner_busy.store(true);
-                const ClearBusy clear_busy{self->test_owner_busy};
-                if (!barrier.empty()) {
-                    const auto deadline = loia::SteadyClock::now() + loia::Duration::s(30);
-                    while (!engrave::fs::exists(barrier)) {
-                        if (self->stopping.load(loia::MemoryOrder::Acquire)) {
-                            throw asio::system_error(asio::error::operation_aborted);
+            self->dispatch(
+                loop,
+                [self, ms, barrier = loia::move(barrier)]() -> ToolCallOutcome {
+                    struct ClearBusy {
+                        loia::Atomic<bool> &busy;
+                        ~ClearBusy() { busy.store(false); }
+                    };
+                    self->test_owner_busy.store(true);
+                    const ClearBusy clear_busy{self->test_owner_busy};
+                    if (!barrier.empty()) {
+                        const auto deadline = loia::SteadyClock::now() + loia::Duration::s(30);
+                        while (!engrave::fs::exists(barrier)) {
+                            if (self->stopping.load(loia::MemoryOrder::Acquire)) {
+                                return ToolCallOutcome::aborted();
+                            }
+                            if (loia::SteadyClock::now() >= deadline) {
+                                return ToolCallOutcome::error("test owner barrier timed out");
+                            }
+                            loia::this_thread::sleep_for(loia::Duration::ms(1));
                         }
-                        if (loia::SteadyClock::now() >= deadline) {
-                            throw std::runtime_error("test owner barrier timed out");
-                        }
-                        loia::this_thread::sleep_for(loia::Duration::ms(1));
+                        return ToolCallOutcome::ok(json_obj({{"ok", true}, {"barrier", barrier}}));
                     }
-                    return json_obj({{"ok", true}, {"barrier", barrier}});
-                }
-                loia::this_thread::sleep_for(loia::Duration::ms(ms));
-                return json_obj({{"ok", true}, {"slept_ms", ms}});
-            });
+                    loia::this_thread::sleep_for(loia::Duration::ms(ms));
+                    return ToolCallOutcome::ok(json_obj({{"ok", true}, {"slept_ms", ms}}));
+                },
+                loia::nullopt, false, loia::nullopt, loia::move(cancel), loia::move(callback));
+            return;
         }
     }
     const auto *spec = find_tool(name);
-    if (!spec) co_return error_envelope(HostError{.code = HostErrorCode::INVALID_ARGUMENT, .message = "Unknown tool"});
+    if (!spec) {
+        callback(ToolCallOutcome::ok(error_envelope(HostError{.code = HostErrorCode::INVALID_ARGUMENT, .message = "Unknown tool"})));
+        return;
+    }
     const auto handler = spec->handler;
     const auto submitted = loia::SteadyClock::now();
     loia::Optional<loia::Arc<loia::Atomic<bool>>> request_cancel;
@@ -811,31 +854,48 @@ asio::awaitable<Json> AsyncSession::call(loia::String name, Json arguments, loia
     }
     if (spec->handler == HandlerId::EXPORT) {
         auto request = decode_export(arguments);
-        if (!request) co_return error_envelope(request.error());
+        if (!request) {
+            callback(ToolCallOutcome::ok(error_envelope(request.error())));
+            return;
+        }
         auto timing = loia::make_arc<ExportTiming>("live", request->destination.path);
-        auto cancel = *request_cancel;
-        Json payload;
+        auto req_cancel = *request_cancel;
+        auto finish_cb = loia::make_arc<ToolCallCallback>(loia::move(callback));
+        ToolCallCallback wrapped = [execution, timing, finish_cb](ToolCallOutcome outcome) mutable {
+            if (outcome.kind == ToolCallOutcome::Kind::VALUE && execution && (*execution)->was_reported() &&
+                has_test_env("ENGRAVE_MCP_TEST_THROW_AFTER_REPORT")) {
+                outcome = ToolCallOutcome::error("Injected post-report completion failure");
+            }
+            timing->finish();
+            if (*finish_cb) {
+                auto cb = loia::move(*finish_cb);
+                *finish_cb = {};
+                cb(loia::move(outcome));
+            }
+        };
         if (request->kind == ExportKind::AUDIO) {
-            payload = co_await self->audio_export(loia::move(*request), loia::move(cancel), submitted, timing, execution);
+            self->audio_export(loop, loia::move(*request), loia::move(req_cancel), submitted, timing, execution, loia::move(cancel),
+                               loia::move(wrapped));
         } else {
-            payload = co_await self->dispatch([self, request = *request, cancel = loia::move(cancel), timing, submitted,
-                                               execution] { return self->run_live_export(request, cancel, timing, submitted, execution); },
-                                              request_cancel, true, execution);
+            self->dispatch(
+                loop,
+                [self, request = *request, req_cancel = loia::move(req_cancel), timing, submitted, execution] {
+                    return self->run_live_export(request, req_cancel, timing, submitted, execution);
+                },
+                request_cancel, true, execution, loia::move(cancel), loia::move(wrapped));
         }
-        if (execution && (*execution)->was_reported() && has_test_env("ENGRAVE_MCP_TEST_THROW_AFTER_REPORT")) {
-            throw std::runtime_error("Injected post-report completion failure");
-        }
-        timing->finish();
-        co_return payload;
+        return;
     }
-    co_return co_await self->dispatch(
-        [self, handler, request_cancel, arguments = loia::move(arguments)] {
+    self->dispatch(
+        loop,
+        [self, handler, request_cancel, arguments = loia::move(arguments)]() -> ToolCallOutcome {
             auto result = (*self->host)->call(handler, arguments, request_cancel ? request_cancel->get() : nullptr);
             if (request_cancel && result["error"]["code"].str_or() == json_enum_name(HostErrorCode::CANCELLED)) {
-                throw asio::system_error(asio::error::operation_aborted);
+                return ToolCallOutcome::aborted();
             }
-            return result;
+            return ToolCallOutcome::ok(loia::move(result));
         },
-        request_cancel, true);
+        request_cancel, true, loia::nullopt, loia::move(cancel), loia::move(callback));
 }
+
 } // namespace music

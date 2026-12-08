@@ -20,7 +20,7 @@ class IncludeBoundaryTest(unittest.TestCase):
             source = native / "test.cpp"
             source.write_text(
                 '#include "local.h"\n#include <engrave/engine.h>\n'
-                "#include <asio/awaitable.hpp>\n#include <loia/fn.h>\n#include <loia/vec.h>\n"
+                "#include <loia/fn.h>\n#include <loia/vec.h>\n"
                 "#include <loia/hash_map.h>\n#include <loia/variant.h>\n#include <loia/dyn.h>\n"
             )
             self.assertEqual(audit(native, public), [])
@@ -34,6 +34,8 @@ class IncludeBoundaryTest(unittest.TestCase):
                 "<global/types.h>",
                 "<algorithm>",
                 "<array>",
+                "<asio.hpp>",
+                "<asio/awaitable.hpp>",
                 "<atomic>",
                 "<bit>",
                 "<bitset>",
@@ -45,6 +47,7 @@ class IncludeBoundaryTest(unittest.TestCase):
                 "<cmath>",
                 "<compare>",
                 "<concepts>",
+                "<coroutine>",
                 "<cstddef>",
                 "<cstdint>",
                 "<cstdio>",

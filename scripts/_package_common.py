@@ -23,8 +23,6 @@ REQUIRED_HOST_NOTICES = (
     "codecs/opus/COPYING",
     "codecs/opusenc/COPYING",
     "codecs/opusenc/RESAMPLE-COPYING",
-    "deps/asio/COPYING",
-    "deps/asio/LICENSE_1_0.txt",
     "deps/loia/LICENSE",
     "deps/cairo/COPYING",
     "deps/cairo/COPYING-LGPL-2.1",

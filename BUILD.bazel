@@ -195,23 +195,17 @@ cc_library(
     srcs = [
         "engrave_mcp/api_output.cpp",
         "engrave_mcp/async_session.cpp",
+        "engrave_mcp/event_loop.cpp",
         "engrave_mcp/mcp_transport.cpp",
         "engrave_mcp/server_main.cpp",
     ],
     additional_compiler_inputs = HOST_PCH_INPUTS,
     copts = HOST_PCH_COPTS,
-    linkopts = HOST_LINKOPTS + select({
-        "@engrave//bazel:windows_msvc": [
-            "-Wl,ws2_32.lib",
-            "-Wl,mswsock.lib",
-        ],
-        "//conditions:default": [],
-    }),
+    linkopts = HOST_LINKOPTS,
     deps = [
         ":document_store",
         ":host_headers",
         ":host_publication",
-        "@asio",
         "@loia",
     ],
 )
@@ -247,6 +241,7 @@ alias(
 cc_binary(
     name = "host_api_test",
     srcs = [
+        "engrave_mcp/tests/event_loop_test.cpp",
         "engrave_mcp/tests/host_api_contract_test.cpp",
         "engrave_mcp/tests/host_api_edit_test.cpp",
         "engrave_mcp/tests/host_api_export_test.cpp",

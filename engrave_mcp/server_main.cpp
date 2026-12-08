@@ -145,8 +145,9 @@ int run_server(int argc, char **argv) {
                 if (api::find_tool(name)) return true;
                 return hooks && (name == "test_owner_state" || name == "test_owner_sleep");
             },
-            [&session](loia::String name, Json args, loia::Arc<RequestExecution> execution) {
-                return session.call(loia::move(name), loia::move(args), loia::move(execution));
+            [&session](EventLoop &loop, loia::String name, Json args, loia::Arc<RequestExecution> execution, loia::Arc<CancelSignal> cancel,
+                       ToolCallCallback callback) {
+                session.call(loop, loia::move(name), loia::move(args), loia::move(execution), loia::move(cancel), loia::move(callback));
             },
             [&session] { session.shutdown(); });
     } catch (const std::exception &e) {
