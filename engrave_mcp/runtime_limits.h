@@ -10,7 +10,7 @@ namespace music::api {
 inline constexpr usize transport_request_limit = 4 * 1024 * 1024;
 // One JSON-RPC response line, including its newline.
 inline constexpr usize transport_response_limit = 16 * 1024 * 1024;
-// Host-built error messages (exception text, destinations) stay within this many bytes.
+// Host-built error messages (error text, destinations) stay within this many bytes.
 inline constexpr usize diagnostic_max_bytes = 16384;
 
 // Argument limits published in tools.json and enforced by the decoders.

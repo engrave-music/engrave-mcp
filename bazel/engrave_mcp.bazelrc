@@ -9,6 +9,7 @@ build --@xclang//runtimes:source
 build --@xclang//runtimes:exceptions=False
 build --per_file_copt=fluidsynth[^/]*/src/.*\.cpp$@-fexceptions
 build --cxxopt=-DPUGIXML_NO_EXCEPTIONS
+build --cxxopt=-DPUGIXML_NO_STL
 build --cxxopt=-DGTEST_HAS_EXCEPTIONS=0
 build --incompatible_strict_action_env
 build --experimental_disk_cache_gc_max_size=20G

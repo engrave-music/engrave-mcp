@@ -454,7 +454,7 @@ struct HostApi::Impl {
 
     engrave::EngineOptions asset_options() const { return build_asset_options(options, assets); }
 
-    // Owner-thread check, then argument decoding, then fn(args) inside the exception boundary.
+    // Owner-thread check, then argument decoding, then fn(args) inside the error-envelope boundary.
     template <class Args, class Fn>
     Json run(const Json &j, Result<Args> (*decode)(const Json &), Fn &&fn) {
         return boundary([&]() -> Result<Json> {

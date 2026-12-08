@@ -85,7 +85,7 @@ inline void json_merge(Json &target, const Json &source) {
 
 [[nodiscard]] inline loia::String replace_invalid_utf8(loia::StrView text) { return loia::repair_utf8(text); }
 
-// Non-throwing parse: the transport classifies errors from the result.
+// Returns nullopt on invalid JSON; the transport classifies errors from the result.
 [[nodiscard]] loia::Optional<Json> parse_json(loia::StrView text);
 
 // Serialize with wire UTF-8 repair and sorted object keys; indent < 0 is compact.

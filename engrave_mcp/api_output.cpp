@@ -652,7 +652,7 @@ struct ExportContext {
         const auto revision = loia::format("{}", source_revision);
         Json success =
             json_obj({{"ok", true}, {"source_revision", revision}, {"artifacts", loia::move(all)}, {"export_warnings", encode(warnings)}});
-        // Export exceptions below are bounded to our 16 KiB diagnostic cap,
+        // Export failure messages below are bounded to our 16 KiB diagnostic cap,
         // not the schema's larger message ceiling. Control bytes maximize JSON
         // escaping, including the duplicated text form.
         Json partial = json_obj({{"ok", false},
