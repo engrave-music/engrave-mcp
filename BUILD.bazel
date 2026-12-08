@@ -33,7 +33,8 @@ ARCH_COPTS = select({
     "//conditions:default": [],
 })
 
-HOST_BASE_COPTS = [
+HOST_COPTS = [
+    "-fno-exceptions",
     "-Wno-deprecated-declarations",
 ] + ARCH_COPTS + select({
     "@engrave//bazel:windows_pdb": [
@@ -48,10 +49,6 @@ HOST_BASE_COPTS = [
         "-pthread",
     ],
 })
-
-HOST_COPTS = HOST_BASE_COPTS + [
-    "-fno-exceptions",
-]
 
 HOST_PCH_INPUTS = select({
     "@engrave//bazel:pch_enabled": [
@@ -141,19 +138,6 @@ cc_library(
     ],
 )
 
-# Temporary Stage 2 EH bridge: compiled WITHOUT -fno-exceptions and WITHOUT :host_pch.
-# Deleted in Stage 3 once vendor/engrave compiles with -fno-exceptions.
-cc_library(
-    name = "engine_eh_bridge",
-    srcs = ["engrave_mcp/engine_eh_bridge.cpp"],
-    copts = HOST_BASE_COPTS,
-    deps = [
-        ":host_headers",
-        "@loia",
-        "@engrave",
-    ],
-)
-
 cc_library(
     name = "document_store",
     srcs = [
@@ -167,7 +151,6 @@ cc_library(
     additional_compiler_inputs = HOST_PCH_INPUTS,
     copts = HOST_PCH_COPTS,
     deps = [
-        ":engine_eh_bridge",
         ":host_headers",
         ":host_publication",
         ":tool_registry",
@@ -230,7 +213,6 @@ cc_library(
     linkopts = HOST_LINKOPTS,
     deps = [
         ":document_store",
-        ":engine_eh_bridge",
         ":host_headers",
         ":host_publication",
         "@loia",

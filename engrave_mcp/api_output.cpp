@@ -2,7 +2,10 @@
 
 #include <cassert>
 
+#include <engrave/audio.h>
+#include <engrave/document.h>
 #include <engrave/fs.h>
+#include <engrave/output.h>
 #include <engrave/testing/write470.h>
 #include <loia/algo.h>
 #include <loia/atomic.h>
@@ -30,7 +33,6 @@
 #include "api_json_internal.h"
 #include "audio_budget.h"
 #include "containers.h"
-#include "engine_eh_bridge.h"
 #include "export_timing.h"
 #include "publication.h"
 #include "publication_gate.h"
@@ -252,10 +254,9 @@ Result<engrave::SoundFontSelection> resolve_soundfont(const engrave::SoundFontSe
 
 Result<engrave::AudioOptions> effective_mix(engrave::Document &document, const ExportRequest &request, const RuntimeOptions &runtime) {
     auto result = request.audio_options;
-    auto defaults_bridged = engine_eh::audio_tracks(document, result.score);
-    if (!defaults_bridged) return loia::Unexpected(loia::move(defaults_bridged.error()));
-    if (!*defaults_bridged) return loia::Unexpected(api_error(defaults_bridged->error()));
-    const auto &defaults = **defaults_bridged;
+    auto defaults_res = document.audio_tracks(result.score);
+    if (!defaults_res) return loia::Unexpected(api_error(defaults_res.error()));
+    const auto &defaults = *defaults_res;
     if (defaults.tracks.size() > 256) return loia::Unexpected(host_error(HostErrorCode::RESOURCE_LIMIT, "audio track count exceeds 256"));
     result.master_volume_db = result.master_volume_db.value_or(defaults.master.volume_db);
     result.master_balance = result.master_balance.value_or(defaults.master.balance);
@@ -789,10 +790,8 @@ Result<PreparedAudioExport> prepare_audio_export(engrave::Document &document, co
     // prepare_audio polls this during setup only and keeps no copy.
     const auto poll = [&] { return context.poll(cancelled); };
     options.cancelled = engrave::FnRef<bool()>(poll);
-    auto prepared_bridged = engine_eh::prepare_audio(document, options);
-    if (!prepared_bridged) return context.fail(loia::move(prepared_bridged.error()), cancelled);
-    if (!*prepared_bridged) return context.fail(api_error(prepared_bridged->error()), cancelled);
-    auto &prepared = *prepared_bridged;
+    auto prepared = document.prepare_audio(options);
+    if (!prepared) return context.fail(api_error(prepared.error()), cancelled);
     state->source_revision = prepared->source_revision();
     state->mime = audio_mime(options.format);
     state->audio.emplace(loia::move(*prepared));
@@ -813,13 +812,11 @@ Result<Json> finish_audio_export(PreparedAudioExport prepared, FnRef<bool()> can
     const auto path = engrave::fs::join(context.cleanup.stage, "output");
     context.audio_running = true;
     const auto poll = [&] { return context.poll(cancelled); };
-    auto audio_bridged = engine_eh::run_audio(*state->audio, path, engrave::FnRef<bool()>(poll));
+    auto audio = state->audio->run(path, engrave::FnRef<bool()>(poll));
     context.audio_running = false;
     // Frees the Engine's audio render before any publication or report.
     state->audio.reset();
-    if (!audio_bridged) return context.fail(loia::move(audio_bridged.error()), cancelled);
-    if (!*audio_bridged) return context.fail(api_error(audio_bridged->error()), cancelled);
-    auto &audio = *audio_bridged;
+    if (!audio) return context.fail(api_error(audio.error()), cancelled);
     const auto size = engrave::fs::file_size(path);
     if (!size || !audio->bytes || audio->bytes > state->limit || *size != audio->bytes) {
         return context.fail(host_error(HostErrorCode::ENGINE_FAILURE, "invalid audio byte count"), cancelled);
@@ -852,10 +849,8 @@ Result<Json> live_export(engrave::Document &document, const ExportRequest &reque
         auto start = ExportTiming::Clock::now();
         auto options = request.score_options;
         options.capture = capture;
-        auto output_bridged = engine_eh::export_score_with_warnings(document, options);
-        if (!output_bridged) return fail(loia::move(output_bridged.error()));
-        if (!*output_bridged) return fail(api_error(output_bridged->error()));
-        auto &output = *output_bridged;
+        auto output = document.export_score_with_warnings(options);
+        if (!output) return fail(api_error(output.error()));
         timing.add("engine_call", start);
         context.warnings = loia::move(output->warnings);
         const char *mime = "audio/midi";
@@ -869,10 +864,8 @@ Result<Json> live_export(engrave::Document &document, const ExportRequest &reque
         if (auto ok = write("output", mime, output->bytes); !ok) return fail(loia::move(ok.error()));
     } else if (request.kind == ExportKind::POSITIONS) {
         auto start = ExportTiming::Clock::now();
-        auto positions_bridged = engine_eh::positions(document, request.position_kind, request.position_score, capture);
-        if (!positions_bridged) return fail(loia::move(positions_bridged.error()));
-        if (!*positions_bridged) return fail(api_error(positions_bridged->error()));
-        auto &positions = *positions_bridged;
+        auto positions = document.positions(request.position_kind, request.position_score, capture);
+        if (!positions) return fail(api_error(positions.error()));
         timing.add("engine_call", start);
         start = ExportTiming::Clock::now();
         auto bytes = position_json(*positions, capture);
@@ -881,10 +874,9 @@ Result<Json> live_export(engrave::Document &document, const ExportRequest &reque
         if (auto ok = write("output", "application/json", *bytes); !ok) return fail(loia::move(ok.error()));
     } else {
         auto start = ExportTiming::Clock::now();
-        auto count_bridged = engine_eh::page_count(document, request.render_options.score);
-        if (!count_bridged) return fail(loia::move(count_bridged.error()));
-        if (!*count_bridged) return fail(api_error(count_bridged->error()));
-        const auto count = **count_bridged;
+        auto count_res = document.page_count(request.render_options.score);
+        if (!count_res) return fail(api_error(count_res.error()));
+        const auto count = *count_res;
         auto options = request.render_options;
         options.cancelled = capture.cancelled;
         const auto last = options.last_page < 0 ? count - 1 : options.last_page;
@@ -897,10 +889,8 @@ Result<Json> live_export(engrave::Document &document, const ExportRequest &reque
             if (auto ok = context.check(cancelled); !ok) return fail(loia::move(ok.error()));
             start = ExportTiming::Clock::now();
             options.max_bytes = limits.output_bytes - context.total;
-            auto output_bridged = engine_eh::render(document, options);
-            if (!output_bridged) return fail(loia::move(output_bridged.error()));
-            if (!*output_bridged) return fail(api_error(output_bridged->error()));
-            auto &output = *output_bridged;
+            auto output = document.render(options);
+            if (!output) return fail(api_error(output.error()));
             timing.add("engine_call", start);
             if (auto ok = write("output", "application/pdf", output->document); !ok) return fail(loia::move(ok.error()));
         } else {
@@ -912,10 +902,8 @@ Result<Json> live_export(engrave::Document &document, const ExportRequest &reque
                 options.first_page = page;
                 options.last_page = loia::min(last, page + batch - 1);
                 options.max_bytes = limits.output_bytes - context.total;
-                auto output_bridged = engine_eh::render(document, options);
-                if (!output_bridged) return fail(loia::move(output_bridged.error()));
-                if (!*output_bridged) return fail(api_error(output_bridged->error()));
-                auto &output = *output_bridged;
+                auto output = document.render(options);
+                if (!output) return fail(api_error(output.error()));
                 timing.add("engine_call", start);
                 if (output->pages.size() != static_cast<usize>(options.last_page - page + 1)) {
                     return fail(host_error(HostErrorCode::ENGINE_FAILURE, "renderer returned invalid page count"));

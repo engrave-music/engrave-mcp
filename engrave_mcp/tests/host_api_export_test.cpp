@@ -1,3 +1,4 @@
+#include <engrave/document.h>
 #include <engrave/fs.h>
 #include <loia/expected.h>
 #include <loia/fmt.h>
@@ -6,7 +7,6 @@
 
 #include "api_json_internal.h"
 #include "arguments.h"
-#include "engine_eh_bridge.h"
 #include "export_timing.h"
 #include "json_enum.h"
 #include "tests/host_api_test_support.h"
@@ -36,10 +36,9 @@ TEST_F(HostApiTest, OnlyUncompressedScoreFilesMayExceedTheByteInputLimit) {
     const auto exported = [&](engrave::Format format) {
         loia::String bytes;
         const auto done = api.with_document(doc, {}, [&](engrave::Document &d) -> music::api::Result<void> {
-            auto bridged = music::api::engine_eh::export_score(d, {.format = format});
-            if (!bridged) return loia::Unexpected(loia::move(bridged.error()));
-            if (!*bridged) return loia::Unexpected(music::api::api_error(bridged->error()));
-            bytes.assign(reinterpret_cast<const char *>((*bridged)->data()), (*bridged)->size());
+            auto exported = d.export_score({.format = format});
+            if (!exported) return loia::Unexpected(music::api::api_error(exported.error()));
+            bytes.assign(reinterpret_cast<const char *>(exported->data()), exported->size());
             return {};
         });
         if (!done) ADD_FAILURE() << done.error().message;
@@ -152,11 +151,10 @@ TEST(HostApi, ToolContractOpenDataAndRecovery) {
                                         })) &&
                 reached)
         << "healthy document was not recovered after callback failure";
-    // An engine_eh error returned from inside with_document must also unwind the borrowed Guard cleanly.
+    // An engine error returned from inside with_document must also unwind the borrowed Guard cleanly.
     auto eh_failed = host.with_document(music::json_sv(recovery_doc), {}, [](engrave::Document &d) -> music::api::Result<void> {
-        auto bridged = music::api::engine_eh::outline(d, engrave::ScoreSel{engrave::ElementId{0x1234, 0x5678}});
-        if (!bridged) return loia::Unexpected(loia::move(bridged.error()));
-        if (!*bridged) return loia::Unexpected(music::api::api_error(bridged->error()));
+        auto out = d.outline(engrave::ScoreSel{engrave::ElementId{0x1234, 0x5678}});
+        if (!out) return loia::Unexpected(music::api::api_error(out.error()));
         return {};
     });
     ASSERT_FALSE(eh_failed);
@@ -168,7 +166,7 @@ TEST(HostApi, ToolContractOpenDataAndRecovery) {
                                             return {};
                                         })) &&
                 reborrowed)
-        << "document remained borrowed after engine_eh error inside with_document";
+        << "document remained borrowed after engine error inside with_document";
     const Json style = json_obj({{"op", "set_style"}, {"style", "staffDistance"}, {"value", 9.0}});
     ok(host, "score_edit", json_obj({{"document", recovery_doc}, {"ops", music::json_array({style})}}));
     ok(host, "score_close", json_obj({{"document", recovery_doc}}));

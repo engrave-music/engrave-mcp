@@ -1,5 +1,6 @@
 #include <initializer_list>
 
+#include <engrave/document.h>
 #include <loia/algo.h>
 #include <loia/atomic.h>
 #include <loia/charconv.h>
@@ -10,7 +11,6 @@
 #include <loia/variant.h>
 
 #include "arguments.h"
-#include "engine_eh_bridge.h"
 #include "json_enum.h"
 #include "tests/host_api_test_support.h"
 
@@ -46,10 +46,9 @@ loia::Optional<double> exported_page_width(HostApi &api, const Json &doc, loia::
             options.score.excerpt = engrave::element_id_from_string(music::json_sv(*excerpt));
             if (!options.score.excerpt) return loia::Unexpected(music::api::detail::invalid_error("excerpt is not an EID"));
         }
-        auto bridged = music::api::engine_eh::export_score(d, options);
-        if (!bridged) return loia::Unexpected(loia::move(bridged.error()));
-        if (!*bridged) return loia::Unexpected(music::api::api_error(bridged->error()));
-        xml.assign(reinterpret_cast<const char *>((*bridged)->data()), (*bridged)->size());
+        auto exported = d.export_score(options);
+        if (!exported) return loia::Unexpected(music::api::api_error(exported.error()));
+        xml.assign(reinterpret_cast<const char *>(exported->data()), exported->size());
         return {};
     });
     if (!exported) {

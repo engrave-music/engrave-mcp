@@ -1,3 +1,4 @@
+#include <engrave/document.h>
 #include <loia/algo.h>
 #include <loia/atomic.h>
 #include <loia/expected.h>
@@ -7,7 +8,6 @@
 #include <loia/utility.h>
 #include <loia/variant.h>
 
-#include "engine_eh_bridge.h"
 #include "op_defs.h"
 #include "tests/host_api_test_support.h"
 
@@ -477,10 +477,9 @@ TEST(HostApi, ToolContractScoreEditAndCheckpoints) {
     auto export_mscx = [&](const Json &token) {
         loia::Vec<loia::u8> out;
         auto res = host.with_document(music::json_sv(token), {}, [&](engrave::Document &d) -> music::api::Result<void> {
-            auto bridged = music::api::engine_eh::export_score(d, {.format = engrave::Format::MSCX});
-            if (!bridged) return loia::Unexpected(loia::move(bridged.error()));
-            if (!*bridged) return loia::Unexpected(music::api::api_error(bridged->error()));
-            out = loia::move(**bridged);
+            auto exported = d.export_score({.format = engrave::Format::MSCX});
+            if (!exported) return loia::Unexpected(music::api::api_error(exported.error()));
+            out = loia::move(*exported);
             return {};
         });
         if (!res) ADD_FAILURE() << res.error().message;

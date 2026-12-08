@@ -1,5 +1,7 @@
 #include <initializer_list>
 
+#include <engrave/document.h>
+#include <engrave/engine.h>
 #include <loia/array.h>
 #include <loia/fmt.h>
 #include <loia/limits.h>
@@ -7,7 +9,6 @@
 #include <loia/span.h>
 #include <loia/variant.h>
 
-#include "engine_eh_bridge.h"
 #include "music_window.h"
 #include "phrase.h"
 #include "tests/host_api_test_support.h"
@@ -151,10 +152,9 @@ TEST(Phrase, AtomicWritesPreserveNotation) {
     ASSERT_FALSE(g_args.empty());
     engrave::EngineOptions options;
     options.resources = require_fs(engrave::fs::absolute(g_args.front()), "absolute resources");
-    auto engine_bridged = music::api::engine_eh::create_engine(options);
-    ASSERT_TRUE(engine_bridged) << engine_bridged.error().message.c_str();
-    ASSERT_TRUE(*engine_bridged) << engine_bridged->error().message.c_str();
-    auto &engine = **engine_bridged;
+    auto engine_res = engrave::Engine::create(options);
+    ASSERT_TRUE(engine_res) << engine_res.error().message.c_str();
+    auto &engine = *engine_res;
     constexpr loia::StrView clarinet = R"(<museScore version="4.70"><Score><Division>480</Division>
 <Part id="1"><Staff/><trackName>Clarinet</trackName><Instrument id="clarinet">
 <transposeDiatonic>-1</transposeDiatonic><transposeChromatic>-2</transposeChromatic></Instrument></Part>
@@ -167,25 +167,21 @@ TEST(Phrase, AtomicWritesPreserveNotation) {
 <Staff id="1"><Measure><voice><Rest><durationType>measure</durationType></Rest></voice></Measure></Staff></Score></museScore>)";
     auto check_readback = [&](loia::StrView source, const char *content, bool drums) {
         auto bytes = loia::as_bytes(loia::Span<const char>(source.data(), source.size()));
-        auto doc_bridged = music::api::engine_eh::open(*engine, bytes, {.format = engrave::Format::MSCX});
-        ASSERT_TRUE(doc_bridged) << doc_bridged.error().message.c_str();
-        ASSERT_TRUE(*doc_bridged) << doc_bridged->error().message.c_str();
-        auto &doc = **doc_bridged;
-        auto outline_bridged = music::api::engine_eh::outline(*doc);
-        ASSERT_TRUE(outline_bridged) << outline_bridged.error().message.c_str();
-        ASSERT_TRUE(*outline_bridged) << outline_bridged->error().message.c_str();
-        auto &outline = **outline_bridged;
+        auto doc_res = engine->open(bytes, {.format = engrave::Format::MSCX});
+        ASSERT_TRUE(doc_res) << doc_res.error().message.c_str();
+        auto &doc = *doc_res;
+        auto outline_res = doc->outline();
+        ASSERT_TRUE(outline_res) << outline_res.error().message.c_str();
+        auto &outline = *outline_res;
         const Json lane = json_obj({{"measure", 1}, {"pitch_mode", "written"}, {"content", content}});
         auto phrase = decode_lanes(music::json_array({lane}), outline, {});
         ASSERT_TRUE(phrase) << phrase.error().message.c_str();
-        auto edit_bridged = music::api::engine_eh::write_phrase(*doc, *phrase, {1, engrave::EditMode::Atomic});
-        ASSERT_TRUE(edit_bridged) << edit_bridged.error().message.c_str();
-        ASSERT_TRUE(*edit_bridged) << edit_bridged->error().message.c_str();
-        ASSERT_FALSE((*edit_bridged)->rejection) << (*edit_bridged)->rejection->error.message.c_str();
-        auto read_bridged = music::api::engine_eh::read_music(*doc, {.measure_count = outline.measure_count});
-        ASSERT_TRUE(read_bridged) << read_bridged.error().message.c_str();
-        ASSERT_TRUE(*read_bridged) << read_bridged->error().message.c_str();
-        auto window = music::api::music_result(**read_bridged, false);
+        auto edit_res = doc->write_phrase(*phrase, {1, engrave::EditMode::Atomic});
+        ASSERT_TRUE(edit_res) << edit_res.error().message.c_str();
+        ASSERT_FALSE(edit_res->rejection) << edit_res->rejection->error.message.c_str();
+        auto read_res = doc->read_music({.measure_count = outline.measure_count});
+        ASSERT_TRUE(read_res) << read_res.error().message.c_str();
+        auto window = music::api::music_result(*read_res, false);
         const auto note = window["measures"][0]["voices"][0]["events"][0]["notes"][0];
         if (drums) {
             EXPECT_EQ(json_at(note, "drum"), 36);

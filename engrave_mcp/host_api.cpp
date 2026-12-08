@@ -1,6 +1,14 @@
 #include "host_api.h"
 
+#include <engrave/audio.h>
+#include <engrave/describe.h>
+#include <engrave/document.h>
+#include <engrave/edit.h>
+#include <engrave/engine.h>
 #include <engrave/fs.h>
+#include <engrave/music.h>
+#include <engrave/output.h>
+#include <engrave/query.h>
 #include <loia/algo.h>
 #include <loia/array.h>
 #include <loia/atomic.h>
@@ -15,7 +23,6 @@
 #include "api_json_internal.h"
 #include "arguments.h"
 #include "containers.h"
-#include "engine_eh_bridge.h"
 #include "music_window.h"
 #include "op_defs.h"
 #include "phrase.h"
@@ -49,24 +56,22 @@ loia::Unexpected<HostError> document_error(const engrave::Error &error, const lo
 }
 
 template <class T>
-Result<T> unwrap_engine(Result<engrave::Result<T>> bridged) {
-    if (!bridged) return loia::Unexpected(loia::move(bridged.error()));
-    if (!*bridged) return loia::Unexpected(api_error(bridged->error()));
+Result<T> unwrap_engine(engrave::Result<T> result) {
+    if (!result) return loia::Unexpected(api_error(result.error()));
     if constexpr (loia::is_void_v<T>) {
         return {};
     } else {
-        return loia::move(**bridged);
+        return loia::move(*result);
     }
 }
 
 template <class T>
-Result<T> unwrap_doc(Result<engrave::Result<T>> bridged, const loia::String &token) {
-    if (!bridged) return loia::Unexpected(loia::move(bridged.error()));
-    if (!*bridged) return document_error(bridged->error(), token);
+Result<T> unwrap_doc(engrave::Result<T> result, const loia::String &token) {
+    if (!result) return document_error(result.error(), token);
     if constexpr (loia::is_void_v<T>) {
         return {};
     } else {
-        return loia::move(**bridged);
+        return loia::move(*result);
     }
 }
 
@@ -220,14 +225,12 @@ Json encoded_array(const loia::Vec<T> &values) {
 Result<Json> describe(engrave::Engine &engine, args_wire::RuntimeScope scope, loia::StrView type) {
     using args_wire::RuntimeScope;
     if (scope == RuntimeScope::TYPES) {
-        LOIA_TRY_LET(auto types, engine_eh::describe(engine));
-        return json_obj({{"scope", "types"}, {"types", encoded_array(types)}});
+        return json_obj({{"scope", "types"}, {"types", encoded_array(engine.describe())}});
     }
     if (scope == RuntimeScope::STYLES) {
-        LOIA_TRY_LET(auto styles, engine_eh::describe_styles(engine));
-        return json_obj({{"scope", "styles"}, {"styles", encoded_array(styles)}});
+        return json_obj({{"scope", "styles"}, {"styles", encoded_array(engine.describe_styles())}});
     }
-    LOIA_TRY_LET(auto info, unwrap_engine(engine_eh::describe(engine, type)));
+    LOIA_TRY_LET(auto info, unwrap_engine(engine.describe(type)));
     return json_obj({{"scope", "type"}, {"type", encode(info)}});
 }
 
@@ -317,8 +320,7 @@ Result<Json> build_runtime_info(engrave::Engine &engine, const engrave::EngineOp
     using args_wire::RuntimeScope;
     Json catalog = make_object();
     if (args.scope == RuntimeScope::TEMPLATES) {
-        LOIA_TRY_LET(auto tmpls, engine_eh::templates(engine));
-        json_set(catalog, "templates", encoded_array(tmpls));
+        json_set(catalog, "templates", encoded_array(engine.templates()));
     }
     if (args.scope == RuntimeScope::TYPE || args.scope == RuntimeScope::TYPES || args.scope == RuntimeScope::STYLES) {
         LOIA_TRY_LET(auto description, describe(engine, args.scope, args.type.has_value() ? args.type.value().view() : loia::StrView{}));
@@ -330,7 +332,7 @@ Result<Json> build_runtime_info(engrave::Engine &engine, const engrave::EngineOp
         json_set(catalog, "ops", loia::move(ops));
     }
     if (args.scope == RuntimeScope::INSTRUMENTS) {
-        LOIA_TRY_LET(auto engine_instruments, engine_eh::instruments(engine));
+        const auto engine_instruments = engine.instruments();
         loia::JsonArray instruments;
         const auto query = args.query.has_value() ? ascii_lower(args.query.value()) : loia::String{};
         for (const auto &i : engine_instruments) {
@@ -354,7 +356,7 @@ Result<Json> build_runtime_info(engrave::Engine &engine, const engrave::EngineOp
         }
         json_set(catalog, "instruments", Json(loia::move(instruments)));
     }
-    LOIA_TRY_LET(auto caps, engine_eh::capabilities(engine));
+    auto caps = engine.capabilities();
     caps.soundfonts = opts.soundfonts;
     loia::JsonArray fonts;
     fonts.reserve(opts.fonts.size());
@@ -418,7 +420,7 @@ struct HostApi::Impl {
     Result<Json> publish(loia::Box<engrave::Document> doc) {
         if (next == 0) return loia::Unexpected(host_error(HostErrorCode::RESOURCE_LIMIT, "document token space exhausted"));
         auto token = loia::format("doc-{}-{}", session, next++);
-        LOIA_TRY_LET(auto outline, unwrap_engine(engine_eh::outline(*doc)));
+        LOIA_TRY_LET(auto outline, unwrap_engine(doc->outline()));
         Json out = json_obj({{"ok", true},
                              {"outline", encode(outline)},
                              {"document", token},
@@ -438,8 +440,8 @@ struct HostApi::Impl {
 
     Result<const ValueCatalogue *> value_catalogue() {
         if (!catalogue) {
-            LOIA_TRY_LET(auto types, engine_eh::describe(*engine));
-            LOIA_TRY_LET(auto styles, engine_eh::describe_styles(*engine));
+            const auto types = engine->describe();
+            const auto styles = engine->describe_styles();
             ValueCatalogue built;
             for (const auto &t : types) {
                 for (const auto &p : t.props) built.properties.emplace(p.name, p.kind);
@@ -502,7 +504,7 @@ Result<loia::Box<HostApi>> HostApi::create(const engrave::EngineOptions &options
         if (!abs) return loia::Unexpected(host_error(HostErrorCode::IO, abs.error().message));
         resolved_options.cache_dir = loia::move(*abs);
     }
-    LOIA_TRY_LET(auto engine, unwrap_engine(engine_eh::create_engine(build_asset_options(resolved_options, assets))));
+    LOIA_TRY_LET(auto engine, unwrap_engine(engrave::Engine::create(build_asset_options(resolved_options, assets))));
     auto impl =
         loia::make_box<Impl>(loia::move(session_nonce), loia::move(resolved_options), limits, loia::move(assets), loia::move(engine));
     return loia::make_box<HostApi>(PrivateTag{}, loia::move(impl));
@@ -542,10 +544,10 @@ Json HostApi::open(const Json &j) {
         auto opened = [&]() -> Result<loia::Box<engrave::Document>> {
             if (args.path.has_value()) {
                 LOIA_TRY_VOID(check_utf8_path(*args.path));
-                return unwrap_engine(engine_eh::open(*impl_->engine, *args.path, options));
+                return unwrap_engine(impl_->engine->open(*args.path, options));
             }
             LOIA_TRY_LET(auto bytes, base64(*args.data));
-            return unwrap_engine(engine_eh::open(*impl_->engine, bytes, options));
+            return unwrap_engine(impl_->engine->open(bytes, options));
         }();
         LOIA_TRY_LET(auto doc, loia::move(opened));
         return impl_->publish(loia::move(doc));
@@ -567,7 +569,7 @@ Json HostApi::create_document(const Json &j) {
         o.subtitle = loia::move(args.subtitle);
         o.composer = loia::move(args.composer);
         o.lyricist = loia::move(args.lyricist);
-        LOIA_TRY_LET(auto doc, unwrap_engine(engine_eh::create_document(*impl_->engine, o)));
+        LOIA_TRY_LET(auto doc, unwrap_engine(impl_->engine->create_document(o)));
         return impl_->publish(loia::move(doc));
     });
 }
@@ -585,7 +587,7 @@ Json HostApi::close(const Json &j) {
 
 Json HostApi::outline(const Json &j) {
     return impl_->with_doc(j, detail::decode_score_outline, [&](args_wire::ScoreOutlineArgs &args, engrave::Document &doc) -> Result<Json> {
-        LOIA_TRY_LET(auto result, unwrap_doc(engine_eh::outline(doc, opt_score(args.excerpt)), args.document));
+        LOIA_TRY_LET(auto result, unwrap_doc(doc.outline(opt_score(args.excerpt)), args.document));
         return json_obj({{"ok", true}, {"revision", revision_json(doc.revision())}, {"outline", encode(result)}});
     });
 }
@@ -597,7 +599,7 @@ Json HostApi::query(const Json &j) {
             case args_wire::QueryMode::ELEMENTS: {
                 engrave::Query q = args.query.has_value() ? detail::query_from_wire(loia::move(args.query).value()) : engrave::Query{};
                 if (args.excerpt.has_value()) q.score.excerpt = args.excerpt.value();
-                LOIA_TRY_LET(auto out, unwrap_doc(engine_eh::query(doc, q), args.document));
+                LOIA_TRY_LET(auto out, unwrap_doc(doc.query(q), args.document));
                 json_merge(result, encode(out));
                 break;
             }
@@ -608,17 +610,17 @@ Json HostApi::query(const Json &j) {
                     props.reserve(args.props.value().size());
                     for (auto &p : args.props.value()) props.push_back(loia::move(p.value));
                 }
-                LOIA_TRY_LET(auto out, unwrap_doc(engine_eh::get(doc, target, props), args.document));
+                LOIA_TRY_LET(auto out, unwrap_doc(doc.get(target, props), args.document));
                 json_set(result, "properties", encoded_array(out));
                 break;
             }
             case args_wire::QueryMode::PAGE_COUNT: {
-                LOIA_TRY_LET(auto out, unwrap_doc(engine_eh::page_count(doc, opt_score(args.excerpt)), args.document));
+                LOIA_TRY_LET(auto out, unwrap_doc(doc.page_count(opt_score(args.excerpt)), args.document));
                 json_set(result, "pages", out);
                 break;
             }
             case args_wire::QueryMode::AUDIO_TRACKS: {
-                LOIA_TRY_LET(auto out, unwrap_doc(engine_eh::audio_tracks(doc, opt_score(args.excerpt)), args.document));
+                LOIA_TRY_LET(auto out, unwrap_doc(doc.audio_tracks(opt_score(args.excerpt)), args.document));
                 json_set(result, "audio_tracks", encode(out));
                 break;
             }
@@ -642,7 +644,7 @@ Json HostApi::read_music(const Json &j) {
             for (const auto &s : args.staves) range.staves.push_back(s.value - 1);
             range.voices.reserve(args.voices.size());
             for (const auto &v : args.voices) range.voices.push_back(v.value - 1);
-            LOIA_TRY_LET(auto window, unwrap_doc(engine_eh::read_music(doc, range), args.document));
+            LOIA_TRY_LET(auto window, unwrap_doc(doc.read_music(range), args.document));
             return music_result(window, args.include_ids);
         });
 }
@@ -654,11 +656,10 @@ Json HostApi::write_phrase(const Json &j, const loia::Atomic<bool> *cancelled) {
                 return document_error(HostErrorCode::CANCELLED, "phrase write cancelled before execution", args.document);
             }
             const auto score = opt_score(args.excerpt);
-            LOIA_TRY_LET(auto outline, unwrap_doc(engine_eh::outline(doc, score), args.document));
+            LOIA_TRY_LET(auto outline, unwrap_doc(doc.outline(score), args.document));
             LOIA_TRY_LET(auto phrase, decode_phrase(args.lanes, outline, score));
             const CancelPoll cancel{cancelled};
-            LOIA_TRY_LET(auto edited, engine_eh::write_phrase(
-                                          doc, phrase, {opt_revision(args.expected_revision), engrave::EditMode::Atomic, cancel.fn()}));
+            auto edited = doc.write_phrase(phrase, {opt_revision(args.expected_revision), engrave::EditMode::Atomic, cancel.fn()});
             if (!edited || edited->rejection) {
                 auto error = api_error(edited ? edited->rejection->error : edited.error());
                 error.document = args.document;
@@ -685,11 +686,7 @@ Json HostApi::edit(const Json &j, const loia::Atomic<bool> *cancelled) {
         if (args.excerpt.has_value()) batch->scope = engrave::ScoreSel{args.excerpt.value()};
         const auto mode = args.atomic ? engrave::EditMode::Atomic : engrave::EditMode::Prefix;
         const CancelPoll cancel{cancelled};
-        auto bridged = engine_eh::edit(doc, *batch, engrave::EditOptions{opt_revision(args.expected_revision), mode, cancel.fn()});
-        if (!bridged) {
-            return document_error(HostErrorCode::ENGINE_FAILURE, loia::move(bridged.error().message), args.document);
-        }
-        auto &out = *bridged;
+        auto out = doc.edit(*batch, engrave::EditOptions{opt_revision(args.expected_revision), mode, cancel.fn()});
         if (!out) {
             auto e = api_error(out.error());
             e.document = args.document;
@@ -723,21 +720,21 @@ Json HostApi::checkpoint(const Json &j, const loia::Atomic<bool> *cancelled) {
     return impl_->with_doc(j, detail::decode_checkpoint, [&](args_wire::CheckpointArgs &args, engrave::Document &doc) -> Result<Json> {
         const CancelPoll cancel{cancelled};
         return run_checkpoint_op(args.name, doc, args.document,
-                                 [&](engrave::Document &d, loia::StrView name) { return engine_eh::checkpoint(d, name, cancel.fn()); });
+                                 [&](engrave::Document &d, loia::StrView name) { return d.checkpoint(name, cancel.fn()); });
     });
 }
 
 Json HostApi::restore_checkpoint(const Json &j) {
     return impl_->with_doc(j, detail::decode_checkpoint, [&](args_wire::CheckpointArgs &args, engrave::Document &doc) -> Result<Json> {
         return run_checkpoint_op(args.name, doc, args.document,
-                                 [](engrave::Document &d, loia::StrView name) { return engine_eh::restore_checkpoint(d, name); });
+                                 [](engrave::Document &d, loia::StrView name) { return d.restore_checkpoint(name); });
     });
 }
 
 Json HostApi::drop_checkpoint(const Json &j) {
     return impl_->with_doc(j, detail::decode_checkpoint, [&](args_wire::CheckpointArgs &args, engrave::Document &doc) -> Result<Json> {
         return run_checkpoint_op(args.name, doc, args.document,
-                                 [](engrave::Document &d, loia::StrView name) { return engine_eh::drop_checkpoint(d, name); });
+                                 [](engrave::Document &d, loia::StrView name) { return d.drop_checkpoint(name); });
     });
 }
 
@@ -778,13 +775,13 @@ Json HostApi::configure(const Json &j) {
                 soundfonts.push_back(loia::move(f));
             }
             for (const auto &previous : assets.soundfonts) previous_paths.push_back(previous->file);
-            LOIA_TRY_VOID(unwrap_engine(engine_eh::set_soundfonts(*impl_->engine, paths)));
+            LOIA_TRY_VOID(unwrap_engine(impl_->engine->set_soundfonts(paths)));
         }
         if (new_font) {
-            auto applied = unwrap_engine(engine_eh::add_font(*impl_->engine, (*new_font)->file));
+            auto applied = unwrap_engine(impl_->engine->add_font((*new_font)->file));
             if (!applied) {
                 if (replace_soundfonts) {
-                    auto restored = unwrap_engine(engine_eh::set_soundfonts(*impl_->engine, previous_paths));
+                    auto restored = unwrap_engine(impl_->engine->set_soundfonts(previous_paths));
                     if (!restored) {
                         return loia::Unexpected(
                             host_error(HostErrorCode::ENGINE_FAILURE, "SoundFont rollback failed: " + restored.error().message));
