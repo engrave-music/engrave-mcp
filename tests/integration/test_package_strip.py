@@ -134,11 +134,13 @@ def check_package(packager: Path, source: Path, directory: Path, no_strip: bool,
         lower_imports = {name.lower() for name in imports}
         assert {"cairo.dll", "freetype.dll", "zlib.dll", "libpng16.dll"}.isdisjoint(lower_imports), imports
         validate_windows_imports(executable)
-        assert symbols == 0, f"unexpected COFF symbols in MSVC PE binary: {symbols}"
         debug_sections = [name for name in section_names if name.startswith(".debug")]
-        assert not debug_sections, f"unexpected DWARF debug sections in MSVC PE binary: {debug_sections}"
-        assert sha256(executable) == source_sha256
-        if not no_strip:
+        if no_strip:
+            assert symbols > 0, "expected unstripped COFF symbols with --no-strip"
+            assert sha256(executable) == source_sha256
+        else:
+            assert symbols == 0, f"unexpected COFF symbols after strip: {symbols}"
+            assert not debug_sections, f"unexpected debug sections after strip: {debug_sections}"
             manifest_check = REPO_ROOT / "tests/integration/test_windows_manifest.py"
             subprocess.run([sys.executable, str(manifest_check), str(executable)], check=True)
     else:
@@ -210,8 +212,7 @@ def main() -> None:
         root = Path(directory)
         stripped = check_package(packager, source, root / "stripped", False, source_sha256)
         unstripped = check_package(packager, source, root / "unstripped", True, source_sha256)
-        if not windows:
-            assert stripped.stat().st_size < unstripped.stat().st_size
+        assert stripped.stat().st_size < unstripped.stat().st_size
 
         soundfont = stripped.parent / "soundfonts/FluidR3Mono_GM.sf3"
         if soundfont.is_file():

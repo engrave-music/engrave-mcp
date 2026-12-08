@@ -13,7 +13,6 @@
 #include <windows.h>
 #include <aclapi.h>
 #include <sddl.h>
-#pragma comment(lib, "advapi32.lib")
 #else
 #include <sys/stat.h>
 #endif

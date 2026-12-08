@@ -36,18 +36,9 @@ ARCH_COPTS = select({
 HOST_COPTS = [
     "-Wno-deprecated-declarations",
 ] + ARCH_COPTS + select({
-    "@engrave//bazel:windows_msvc": [
-        "-fstrict-aliasing",
-        "-fno-wrapv",
-    ],
-    "//conditions:default": [],
-}) + select({
-    # ASan's dynamic stack alloca disables Win64 reserved call frames, causing LLVM to emit
-    # dynamic `subq $0x20, %rsp` before calls inside WinEH catch$ funclets and corrupting
-    # RtlVirtualUnwind establisher frame lookup on rethrow.
-    "@engrave//bazel:asan_msvc": [
-        "-mllvm",
-        "-asan-stack-dynamic-alloca=0",
+    "@engrave//bazel:windows_pdb": [
+        "-gcodeview",
+        "-gno-codeview-command-line",
     ],
     "//conditions:default": [],
 }) + select({
@@ -72,11 +63,17 @@ HOST_PCH_COPTS = HOST_COPTS + select({
 })
 
 HOST_LINKOPTS = select({
-    "@engrave//bazel:windows_msvc": ["-Wl,/STACK:16777216"],
+    "@platforms//os:windows": ["-Wl,--stack,16777216"],
     "//conditions:default": ["-pthread"],
 }) + select({
-    "@engrave//bazel:opt_msvc_gc": ["-Wl,/OPT:SAFEICF"],
-    "@engrave//bazel:opt_linux_gc": ["-Wl,--icf=safe"],
+    "@engrave//bazel:opt_gc": ["-Wl,--icf=safe"],
+    "//conditions:default": [],
+}) + select({
+    "@engrave//bazel:windows_pdb": [
+        "-Wl,--pdb=",
+        "-Wl,--Xlink=/pdbaltpath:%_PDB%",
+        "-Wl,--Xlink=/pdbsourcepath:.",
+    ],
     "//conditions:default": [],
 })
 
@@ -180,7 +177,7 @@ cc_library(
     srcs = ["engrave_mcp/publication.cpp"],
     copts = HOST_COPTS,
     linkopts = select({
-        "@engrave//bazel:windows_msvc": ["-Wl,advapi32.lib"],
+        "@platforms//os:windows": ["-ladvapi32"],
         "//conditions:default": [],
     }),
     deps = [

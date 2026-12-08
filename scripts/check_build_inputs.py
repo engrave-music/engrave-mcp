@@ -59,7 +59,7 @@ def validate(project_root: Path, source_root: Path) -> list[str]:
         if not path.is_file():
             errors.append(f"missing {label}: {path}")
 
-    win_sdk_re = re.compile(r"xclang\.windows_sdk\(\s*accept_license\s*=\s*True\s*\)")
+    win_sdk_re = re.compile(r"xclang\.windows_sdk\(")
     host_mod = project_root / "MODULE.bazel"
     eng_mod = source_root / "MODULE.bazel"
     if host_mod.is_file() and eng_mod.is_file():
@@ -74,14 +74,16 @@ def validate(project_root: Path, source_root: Path) -> list[str]:
                 errors.append(f"missing {dep} bazel_dep pin in host or engine MODULE.bazel")
             elif hv != ev:
                 errors.append(f"{dep} version mismatch: host {hv!r} != engine {ev!r}")
-        if not win_sdk_re.search(host_text):
-            errors.append("missing xclang.windows_sdk(accept_license = True) in host MODULE.bazel")
-        if not win_sdk_re.search(eng_text):
-            errors.append("missing xclang.windows_sdk(accept_license = True) in engine MODULE.bazel")
+        if win_sdk_re.search(host_text):
+            errors.append("unexpected xclang.windows_sdk in host MODULE.bazel (MinGW target does not use Windows SDK)")
+        if win_sdk_re.search(eng_text):
+            errors.append(
+                "unexpected xclang.windows_sdk in engine MODULE.bazel (MinGW target does not use Windows SDK)"
+            )
 
     expected_rc_flags = (
         "--registry=https://raw.githubusercontent.com/engrave-music/bazel-registry/main",
-        "--platforms=@xclang//platforms:x86_64-pc-windows-msvc",
+        "--platforms=@xclang//platforms:x86_64-w64-mingw32",
         "--@harfbuzz//:freetype=@freetype",
     )
     for label, rc_path in (
@@ -101,15 +103,6 @@ def validate(project_root: Path, source_root: Path) -> list[str]:
         ev = eng_ver.read_text(encoding="utf-8").strip()
         if hv != ev:
             errors.append(f".bazelversion mismatch: host {hv!r} != engine {ev!r}")
-
-    host_build = project_root / "BUILD.bazel"
-    if host_build.is_file():
-        build_text = host_build.read_text(encoding="utf-8")
-        if "@engrave//bazel:asan_msvc" not in build_text or "-asan-stack-dynamic-alloca=0" not in build_text:
-            errors.append(
-                "host BUILD.bazel must pass -asan-stack-dynamic-alloca=0 under @engrave//bazel:asan_msvc "
-                "(Win64 ASan WinEH catch$ unwind safety)"
-            )
 
     manifest_path = project_root / "engrave_mcp" / "utf8.manifest"
     if manifest_path.is_file():

@@ -85,7 +85,7 @@ def _uri_to_path(uri: str) -> Path | None:
     return Path(raw)
 
 
-def stage_bep_outputs(bep_path: Path, out_dir: Path) -> int:
+def stage_bep_outputs(bep_path: Path, out_dir: Path, *, stage_sibling_pdbs: bool = False) -> int:
     named_sets: dict[str, dict] = {}
     root_ids: dict[str, list[str]] = {
         "default": [],
@@ -129,6 +129,24 @@ def stage_bep_outputs(bep_path: Path, out_dir: Path) -> int:
 
     out_dir.mkdir(parents=True, exist_ok=True)
     staged_names: set[str] = set()
+
+    def _stage_file(src: Path) -> None:
+        name = src.name.casefold() if os.name == "nt" else src.name
+        if name in staged_names:
+            return
+        staged_names.add(name)
+        dst = out_dir / src.name
+        if dst.exists():
+            try:
+                if dst.stat().st_mtime_ns == src.stat().st_mtime_ns and dst.stat().st_size == src.stat().st_size:
+                    return
+            except OSError:
+                pass
+            os.chmod(dst, 0o755)
+            dst.unlink()
+        shutil.copy2(src, dst)
+        os.chmod(dst, 0o755)
+
     for src in files:
         if not src.is_file():
             continue
@@ -138,21 +156,11 @@ def stage_bep_outputs(bep_path: Path, out_dir: Path) -> int:
             shared_library = src.suffix == ".so" or ".so." in src.name
             if not shared_library and (src.suffix in {".a", ".o", ".h", ".pch"} or not os.access(src, os.X_OK)):
                 continue
-        name = src.name.casefold() if os.name == "nt" else src.name
-        if name in staged_names:
-            continue
-        staged_names.add(name)
-        dst = out_dir / src.name
-        if dst.exists():
-            try:
-                if dst.stat().st_mtime_ns == src.stat().st_mtime_ns and dst.stat().st_size == src.stat().st_size:
-                    continue
-            except OSError:
-                pass
-            os.chmod(dst, 0o755)
-            dst.unlink()
-        shutil.copy2(src, dst)
-        os.chmod(dst, 0o755)
+        _stage_file(src)
+        if os.name == "nt" and stage_sibling_pdbs and src.suffix.lower() == ".exe":
+            sibling_pdb = src.with_suffix(".pdb")
+            if sibling_pdb.is_file():
+                _stage_file(sibling_pdb)
     return 0
 
 
@@ -571,6 +579,10 @@ def main(argv: list[str] | None = None) -> int:
         common_flags.append(f"--repo_env=XCLANG_THINLTO_CACHE={thinlto_cache}")
         if os.name != "nt":
             common_flags.append(f"--sandbox_writable_path={thinlto_cache}")
+    if os.name == "nt" and args.profile == "releasedbg":
+        # MinGW xclang emits PDBs via -Wl,--pdb= without declaring them in Bazel's pdb_file output group;
+        # avoid disk-cache hits on the link step so the sibling PDB is always materialized beside the exe.
+        common_flags.append("--modify_execution_info=CppLink=+no-remote-cache")
     if args.no_pch:
         common_flags.append("--@engrave//bazel:pch=false")
     if args.playback_harness:
@@ -642,7 +654,11 @@ def main(argv: list[str] | None = None) -> int:
         )
         if rc != 0:
             return rc
-        rc = stage_bep_outputs(bep_path, out_dir)
+        rc = stage_bep_outputs(
+            bep_path,
+            out_dir,
+            stage_sibling_pdbs=(os.name == "nt" and args.profile in ("releasedbg", "debug")),
+        )
         if rc != 0:
             return rc
     finally:

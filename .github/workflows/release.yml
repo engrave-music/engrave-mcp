@@ -191,8 +191,8 @@ jobs:
           $forbidden = Get-ChildItem -LiteralPath "$bundle/licenses" -Recurse | Where-Object { $_.Name -match 'GPLv2\.TXT|fdk-aac|vc14_runtime|vcredist' }
           if ($forbidden) { throw "Unexpected packaged license notices: $($forbidden.FullName -join ', ')" }
           if ($IsWindows) {
-            $vcDlls = Get-ChildItem -LiteralPath $bundle -Filter '*.dll' | Where-Object { $_.Name -match '^(vcruntime|msvcp|concrt|vcamp|vccorlib|vcomp)' }
-            if ($vcDlls) { throw "Unexpected bundled MSVC runtime DLLs: $($vcDlls.Name -join ', ')" }
+            $runtimeDlls = Get-ChildItem -LiteralPath $bundle -Filter '*.dll' | Where-Object { $_.Name -match '^(vcruntime|msvcp|concrt|vcamp|vccorlib|vcomp|libgcc|libstdc\+\+|libwinpthread|libc\+\+)' }
+            if ($runtimeDlls) { throw "Unexpected bundled runtime DLLs: $($runtimeDlls.Name -join ', ')" }
             & $py tests/integration/test_windows_manifest.py $binary
           }
 

@@ -170,6 +170,43 @@ class BBuildTests(unittest.TestCase):
             else:
                 self.assertFalse((out_dir / "engrave-mcp.pdb").exists())
 
+    def test_stage_bep_outputs_stages_sibling_pdb_on_windows(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            src_dir = root / "bazel-out/bin"
+            src_dir.mkdir(parents=True)
+            ext = ".exe" if os.name == "nt" else ""
+            exe_file = src_dir / f"engrave-mcp{ext}"
+            pdb_file = src_dir / "engrave-mcp.pdb"
+            exe_file.write_bytes(b"binary-payload")
+            pdb_file.write_bytes(b"sibling-pdb-payload")
+            os.chmod(exe_file, 0o755)
+
+            bep_events = [
+                {
+                    "id": {"namedSet": {"id": "0"}},
+                    "namedSetOfFiles": {"files": [{"uri": exe_file.as_uri()}]},
+                },
+                {
+                    "completed": {
+                        "outputGroup": [
+                            {"name": "default", "fileSets": [{"id": "0"}]},
+                        ]
+                    }
+                },
+            ]
+            bep_path = root / "bep.json"
+            bep_path.write_text("\n".join(json.dumps(ev) for ev in bep_events) + "\n", encoding="utf-8")
+
+            out_dir = root / "build/releasedbg"
+            rc = bbuild.stage_bep_outputs(bep_path, out_dir, stage_sibling_pdbs=True)
+            self.assertEqual(rc, 0)
+            self.assertTrue((out_dir / f"engrave-mcp{ext}").is_file())
+            if os.name == "nt":
+                self.assertEqual((out_dir / "engrave-mcp.pdb").read_bytes(), b"sibling-pdb-payload")
+            else:
+                self.assertFalse((out_dir / "engrave-mcp.pdb").exists())
+
     def test_releasedbg_and_debug_profiles_request_pdb_output_group(self):
         for profile, expect_pdb in (("releasedbg", True), ("debug", True), ("release", False)):
             captured: list[list[str]] = []

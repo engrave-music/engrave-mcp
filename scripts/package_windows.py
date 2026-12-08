@@ -5,9 +5,12 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 import struct
+import subprocess
 from pathlib import Path
 
+from _bazel_common import find_bazel, sanitize_bazel_env
 from _package_common import (
     collect_package_notices,
     resolve_engine_root,
@@ -16,8 +19,37 @@ from _package_common import (
     stage_soundfont,
     validate_soundfont,
 )
+from bbuild import PROFILES, profile_output_base
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def find_llvm_strip() -> str:
+    pixi_prefix = ROOT / ".pixi/envs/default"
+    candidates: list[Path] = [pixi_prefix / "Library/bin/llvm-strip.exe"]
+    for profile in PROFILES:
+        ob = profile_output_base(ROOT, profile)
+        if ob is not None and (ob / "external").is_dir():
+            candidates.extend(sorted((ob / "external").glob("*xclang_x86_64-w64-mingw32/bin/llvm-strip.exe")))
+    for candidate in candidates:
+        if candidate.is_file():
+            return str(candidate)
+    tool = shutil.which("llvm-strip.exe")
+    if tool is not None:
+        return tool
+    try:
+        bazel = find_bazel(pixi_prefix)
+        env = sanitize_bazel_env()
+        extra_paths = [pixi_prefix / "Library/bin", pixi_prefix / "bin"]
+        env["PATH"] = os.pathsep.join(str(p) for p in extra_paths if p.is_dir()) + os.pathsep + env.get("PATH", "")
+        out = subprocess.check_output([bazel, "info", "output_base"], cwd=ROOT, env=env, text=True).strip()
+        if out:
+            for candidate in sorted((Path(out) / "external").glob("*xclang_x86_64-w64-mingw32/bin/llvm-strip.exe")):
+                if candidate.is_file():
+                    return str(candidate)
+    except (FileNotFoundError, OSError, subprocess.CalledProcessError):
+        pass
+    raise RuntimeError("llvm-strip is required; build with xclang, put llvm-strip.exe on PATH, or pass --no-strip")
 
 
 def _pe_imported_dlls(binary: Path) -> list[str]:
@@ -70,6 +102,15 @@ WINDOWS_MSVC_RUNTIME_PREFIXES = (
 )
 
 
+WINDOWS_FORBIDDEN_RUNTIME_PREFIXES = (
+    *WINDOWS_MSVC_RUNTIME_PREFIXES,
+    "libgcc",
+    "libstdc++",
+    "libwinpthread",
+    "libc++",
+)
+
+
 def is_msvc_runtime_dll(name: str) -> bool:
     return name.lower().startswith(WINDOWS_MSVC_RUNTIME_PREFIXES)
 
@@ -78,7 +119,9 @@ def validate_windows_imports(binary: Path, system_dir: Path | None = None) -> No
     system = system_dir or (Path(os.environ["SystemRoot"]) / "System32")
     for name in _pe_imported_dlls(binary):
         key = name.lower()
-        if key.startswith(("api-ms-", "ext-ms-")) or is_msvc_runtime_dll(key):
+        if key.startswith(WINDOWS_FORBIDDEN_RUNTIME_PREFIXES):
+            raise RuntimeError(f"Unexpected runtime DLL dependency: {name} from {binary.name}")
+        if key.startswith(("api-ms-", "ext-ms-")):
             continue
         if not (system / name).is_file():
             raise RuntimeError(f"Unexpected non-system DLL dependency: {name} from {binary.name}")
@@ -88,11 +131,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", type=Path, default=ROOT / "artifacts/windows-package")
     parser.add_argument("--binary", type=Path, help="Override the built executable")
-    parser.add_argument(
-        "--no-strip",
-        action="store_true",
-        help="Accepted for compatibility; MSVC release binaries carry debug symbols externally in PDB files",
-    )
+    parser.add_argument("--no-strip", action="store_true", help="Keep symbols in the packaged executable")
     parser.add_argument(
         "--source-root",
         type=Path,
@@ -126,11 +165,15 @@ def main():
     source_binary = (args.binary or ROOT / "build/release/engrave-mcp.exe").resolve()
     if not source_binary.is_file():
         raise RuntimeError(f"Missing Windows executable: {source_binary}")
+    strip = None if args.no_strip else find_llvm_strip()
     output.mkdir(parents=True, exist_ok=True)
 
     executable = output / "engrave-mcp.exe"
     shutil.copy2(source_binary, executable)
     unstripped_executable_sha256 = hashlib.sha256(executable.read_bytes()).hexdigest()
+    if strip is not None:
+        executable.chmod(executable.stat().st_mode | stat.S_IWUSR)
+        subprocess.run([strip, "--strip-all", str(executable)], check=True)
     validate_windows_imports(executable)
 
     stage_engine_assets(engine_root, output / "assets")

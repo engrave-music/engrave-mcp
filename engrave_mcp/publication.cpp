@@ -18,7 +18,6 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <aclapi.h>
-#pragma comment(lib, "advapi32.lib")
 #else
 #include <fcntl.h>
 #include <sys/stat.h>
