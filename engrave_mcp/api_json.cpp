@@ -507,6 +507,7 @@ HostErrorCode host_code(engrave::ErrorCode code) noexcept {
         case EDIT_REJECTED: return HostErrorCode::EDIT_REJECTED;
         case POISONED: return HostErrorCode::POISONED;
         case CANCELLED: return HostErrorCode::CANCELLED;
+        case ENGINE_FAILURE: return HostErrorCode::ENGINE_FAILURE;
     }
     return HostErrorCode::ENGINE_FAILURE;
 }

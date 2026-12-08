@@ -1,9 +1,9 @@
 #pragma once
 
-#include <stdexcept>
-
 #include <loia/env.h>
+#include <loia/expected.h>
 #include <loia/fmt.h>
+#include <loia/io.h>
 #include <loia/string.h>
 #include <loia/utility.h>
 
@@ -27,19 +27,24 @@ inline void add_modern_result_fields(Json &result) {
 }
 
 // The text cap leaves room for the typed payload within the wire budget.
-inline Json make_tool_result(Json payload, bool publication = false) {
+[[nodiscard]] inline loia::Expected<Json, loia::String> make_tool_result(Json payload, bool publication = false) {
     if (test_hooks_enabled() && publication && loia::env::has("ENGRAVE_MCP_TEST_THROW_WRAPPER")) {
-        throw std::runtime_error("Injected failure inside completed export wrapper");
+        return loia::err(loia::String("Injected failure inside completed export wrapper"));
     }
     loia::String text;
     if (const Json *summary = payload.find("summary")) {
-        text = json_string(*summary);
+        const auto *s = summary->try_string();
+        if (!s) return loia::err(loia::String("tool summary must be a string"));
+        text = *s;
         json_erase(payload, "summary");
     }
     if (text.empty()) text = music::dump_json(payload);
     if (text.size() > (256u * 1024u)) {
         if (const loia::JsonRef e = payload["error"]) {
-            text = loia::format("{}: {}", json_sv(e["code"]), json_sv(e["message"]));
+            const auto code = e["code"].try_str();
+            const auto message = e["message"].try_str();
+            if (!code || !message) return loia::err(loia::String("tool error requires string code and message"));
+            text = loia::format("{}: {}", *code, *message);
         } else {
             text = "Result exceeds the text budget. Read structuredContent or request a smaller range.";
             for (const auto &[key, field] : payload.members()) {
@@ -68,7 +73,9 @@ inline Json make_tool_result(Json payload, bool publication = false) {
 inline usize export_report_bound(const Json &payload) {
     // Budget the full payload as text so the bound remains monotonic when a
     // smaller visible subset falls below the text cutoff.
-    auto result = make_tool_result(payload);
+    auto result_res = make_tool_result(payload);
+    if (!result_res) loia::panic(result_res.error());
+    auto result = loia::move(*result_res);
     if (auto *content = result.find("content")) {
         if (auto *arr = content->try_array(); arr && !arr->empty()) {
             json_set((*arr)[0], "text", music::dump_json(payload));

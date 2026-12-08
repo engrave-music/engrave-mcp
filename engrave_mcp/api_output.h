@@ -56,8 +56,8 @@ struct RuntimeOptions {
 Result<ExportRequest> decode_export(const Json &);
 Json encode(const Artifact &);
 
-enum class PublicationAdmission { COMMITTED, CANCELLED, DEADLINE_EXCEEDED };
-using BeginPublication = FnRef<PublicationAdmission(FnRef<bool()> deadline_expired)>;
+enum class PublicationAdmission { COMMITTED, CANCELLED, DEADLINE_EXCEEDED, PREPARE_FAILED };
+using BeginPublication = FnRef<PublicationAdmission(FnRef<bool()> deadline_expired, const Json &success_payload, usize report_bound)>;
 
 // Audio requests run prepare_audio_export and finish_audio_export back to back.
 Result<Json> live_export(engrave::Document &, const ExportRequest &, const ExportLimits &, FnRef<bool()> cancelled,

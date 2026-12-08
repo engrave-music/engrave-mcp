@@ -1,5 +1,3 @@
-#include <stdexcept>
-
 #include <engrave/fs.h>
 #include <loia/expected.h>
 #include <loia/fmt.h>
@@ -8,6 +6,7 @@
 
 #include "api_json_internal.h"
 #include "arguments.h"
+#include "engine_eh_bridge.h"
 #include "export_timing.h"
 #include "json_enum.h"
 #include "tests/host_api_test_support.h"
@@ -37,9 +36,10 @@ TEST_F(HostApiTest, OnlyUncompressedScoreFilesMayExceedTheByteInputLimit) {
     const auto exported = [&](engrave::Format format) {
         loia::String bytes;
         const auto done = api.with_document(doc, {}, [&](engrave::Document &d) -> music::api::Result<void> {
-            auto out = d.export_score({.format = format});
-            if (!out) return loia::Unexpected(music::api::api_error(out.error()));
-            bytes.assign(reinterpret_cast<const char *>(out->data()), out->size());
+            auto bridged = music::api::engine_eh::export_score(d, {.format = format});
+            if (!bridged) return loia::Unexpected(loia::move(bridged.error()));
+            if (!*bridged) return loia::Unexpected(music::api::api_error(bridged->error()));
+            bytes.assign(reinterpret_cast<const char *>((*bridged)->data()), (*bridged)->size());
             return {};
         });
         if (!done) ADD_FAILURE() << done.error().message;
@@ -139,8 +139,9 @@ TEST(HostApi, ToolContractOpenDataAndRecovery) {
     // lifetime guard without access to the engine's private edit hooks.
     auto recovery = ok(host, "score_open", json_obj({{"path", path_text(paths.linked_input)}}));
     const auto recovery_doc = json_at(recovery, "document");
-    auto failed = host.with_document(music::json_sv(recovery_doc), {},
-                                     [](engrave::Document &) -> music::api::Result<void> { throw std::runtime_error("callback failure"); });
+    auto failed = host.with_document(music::json_sv(recovery_doc), {}, [](engrave::Document &) -> music::api::Result<void> {
+        return loia::Unexpected(music::api::HostError{.code = HostErrorCode::ENGINE_FAILURE, .message = "callback failure"});
+    });
     ASSERT_TRUE(!failed && failed.error().code == HostErrorCode::ENGINE_FAILURE) << "callback failure was not reported";
     ok(host, "score_query", json_obj({{"document", recovery_doc}, {"mode", "audio_tracks"}}));
     bool reached = false;
@@ -151,6 +152,23 @@ TEST(HostApi, ToolContractOpenDataAndRecovery) {
                                         })) &&
                 reached)
         << "healthy document was not recovered after callback failure";
+    // An engine_eh error returned from inside with_document must also unwind the borrowed Guard cleanly.
+    auto eh_failed = host.with_document(music::json_sv(recovery_doc), {}, [](engrave::Document &d) -> music::api::Result<void> {
+        auto bridged = music::api::engine_eh::outline(d, engrave::ScoreSel{engrave::ElementId{0x1234, 0x5678}});
+        if (!bridged) return loia::Unexpected(loia::move(bridged.error()));
+        if (!*bridged) return loia::Unexpected(music::api::api_error(bridged->error()));
+        return {};
+    });
+    ASSERT_FALSE(eh_failed);
+    EXPECT_EQ(eh_failed.error().code, HostErrorCode::NOT_FOUND);
+    bool reborrowed = false;
+    ASSERT_TRUE(bool(host.with_document(music::json_sv(recovery_doc), {},
+                                        [&](engrave::Document &) -> music::api::Result<void> {
+                                            reborrowed = true;
+                                            return {};
+                                        })) &&
+                reborrowed)
+        << "document remained borrowed after engine_eh error inside with_document";
     const Json style = json_obj({{"op", "set_style"}, {"style", "staffDistance"}, {"value", 9.0}});
     ok(host, "score_edit", json_obj({{"document", recovery_doc}, {"ops", music::json_array({style})}}));
     ok(host, "score_close", json_obj({{"document", recovery_doc}}));
@@ -289,7 +307,7 @@ TEST(HostApi, ToolContractLiveExportAndCancellation) {
             music::api::ExportTiming timing("test", cancel_target);
             auto output = music::api::live_export(
                 document, *cancel_req, {}, [] { return false; }, music::api::ExportTiming::Clock::now(), timing, *retained,
-                [](music::FnRef<bool()>) { return music::api::PublicationAdmission::CANCELLED; });
+                [](music::FnRef<bool()>, const Json &, music::usize) { return music::api::PublicationAdmission::CANCELLED; });
             if (output) {
                 return loia::Unexpected(music::api::HostError{.code = HostErrorCode::ENGINE_FAILURE, .message = "expected Cancelled"});
             }
@@ -308,7 +326,7 @@ TEST(HostApi, ToolContractLiveExportAndCancellation) {
                 music::api::ExportTiming timing("test", deadline_target);
                 auto output = music::api::live_export(
                     document, *deadline_req, {}, [] { return false; }, music::api::ExportTiming::Clock::now(), timing, *retained,
-                    [](music::FnRef<bool()>) { return music::api::PublicationAdmission::DEADLINE_EXCEEDED; });
+                    [](music::FnRef<bool()>, const Json &, music::usize) { return music::api::PublicationAdmission::DEADLINE_EXCEEDED; });
                 if (output) {
                     return loia::Unexpected(
                         music::api::HostError{.code = HostErrorCode::ENGINE_FAILURE, .message = "expected DeadlineExceeded"});

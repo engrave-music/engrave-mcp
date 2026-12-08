@@ -1,8 +1,7 @@
 #include "registry.h"
 
-#include <stdexcept>
-
 #include <loia/array.h>
+#include <loia/io.h>
 
 #include "containers.h"
 
@@ -44,13 +43,21 @@ const Json &definition(loia::StrView name) {
     for (const auto &tool : schemas().elements()) {
         if (tool["name"].str_or() == name) return tool;
     }
-    throw std::logic_error("missing tool definition");
+    loia::panic("missing tool definition");
 }
 } // namespace
 
-loia::String ToolSpec::description() const { return json_string(json_at(definition(name), "description")); }
+loia::String ToolSpec::description() const {
+    const auto *desc = definition(name)["description"].try_string();
+    if (!desc) loia::panic("missing tool description");
+    return *desc;
+}
 
-const Json &ToolSpec::input_schema() const { return json_at(definition(name), "inputSchema"); }
+const Json &ToolSpec::input_schema() const {
+    const Json *schema = definition(name).find("inputSchema");
+    if (!schema) loia::panic("missing tool inputSchema");
+    return *schema;
+}
 
 loia::Span<const ToolSpec> registry() noexcept { return specs; }
 
@@ -67,12 +74,16 @@ Json tools_json() {
     return tools;
 }
 
-void validate_registry() {
-    if (schemas().size() != specs.size()) throw std::logic_error("tool count mismatch");
+loia::Expected<void, loia::StrView> validate_registry() noexcept {
+    if (schemas().size() != specs.size()) return loia::Unexpected(loia::StrView("tool count mismatch"));
     HashSet<loia::String> names;
     for (const auto &tool : schemas().elements()) {
-        const auto name = json_string(tool["name"]);
-        if (!names.insert(name).second || !find_tool(name)) throw std::logic_error("duplicate or unknown schema definition");
+        const auto name = tool["name"].try_str();
+        if (!name) return loia::Unexpected(loia::StrView("schema definition missing string name"));
+        if (!names.insert(loia::String(*name)).second || !find_tool(*name)) {
+            return loia::Unexpected(loia::StrView("duplicate or unknown schema definition"));
+        }
     }
+    return {};
 }
 } // namespace music::api

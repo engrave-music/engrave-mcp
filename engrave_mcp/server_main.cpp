@@ -1,7 +1,5 @@
 #include "server_main.h"
 
-#include <exception>
-
 #include <engrave/fs.h>
 #include <loia/arc.h>
 #include <loia/io.h>
@@ -82,81 +80,79 @@ int run_server(int argc, char **argv) {
         loia::eprintln("Cannot configure binary stdio");
         return 1;
     }
-    try {
-        loia::String exe_dir;
-        if (cli->resources.empty()) {
-            const auto exe_path = current_executable_path();
-            if (!exe_path) {
-                loia::eprintln("{}", exe_path.error().message);
-                return 1;
-            }
+    loia::String exe_dir;
+    if (cli->resources.empty()) {
+        const auto exe_path = current_executable_path();
+        if (!exe_path) {
+            loia::eprintln("{}", exe_path.error().message);
+            return 1;
+        }
+        exe_dir = loia::String(engrave::fs::parent_path(*exe_path));
+    } else if (cli->soundfont.empty()) {
+        if (const auto exe_path = current_executable_path()) {
             exe_dir = loia::String(engrave::fs::parent_path(*exe_path));
-        } else if (cli->soundfont.empty()) {
-            if (const auto exe_path = current_executable_path()) {
-                exe_dir = loia::String(engrave::fs::parent_path(*exe_path));
-            }
         }
-        engrave::EngineOptions options;
-        if (cli->resources.empty()) {
-            options.resources = engrave::fs::join(exe_dir, "assets");
-        } else {
-            auto abs = engrave::fs::absolute(cli->resources);
-            if (!abs) {
-                loia::eprintln("{}", abs.error().message);
-                return 1;
-            }
-            options.resources = loia::move(*abs);
+    }
+    engrave::EngineOptions options;
+    if (cli->resources.empty()) {
+        options.resources = engrave::fs::join(exe_dir, "assets");
+    } else {
+        auto abs = engrave::fs::absolute(cli->resources);
+        if (!abs) {
+            loia::eprintln("{}", abs.error().message);
+            return 1;
         }
-        if (!cli->soundfont.empty()) {
-            auto abs = engrave::fs::absolute(cli->soundfont);
-            if (!abs) {
-                loia::eprintln("{}", abs.error().message);
-                return 1;
-            }
-            options.soundfonts.push_back(loia::move(*abs));
-        } else if (!exe_dir.empty()) {
-            const auto default_soundfont = engrave::fs::join(exe_dir, "soundfonts", "FluidR3Mono_GM.sf3");
-            if (engrave::fs::is_regular_file(default_soundfont)) {
-                options.soundfonts.push_back(default_soundfont);
-            }
+        options.resources = loia::move(*abs);
+    }
+    if (!cli->soundfont.empty()) {
+        auto abs = engrave::fs::absolute(cli->soundfont);
+        if (!abs) {
+            loia::eprintln("{}", abs.error().message);
+            return 1;
         }
-        AsyncSession session(loia::move(options));
-        const bool hooks = test_hooks_enabled();
-        return serve_stdio_async(
-            [hooks] {
-                auto tools = api::tools_json();
-                if (hooks) {
-                    json_push(tools, json_obj({{"name", "test_owner_state"},
-                                               {"description", "Test-only owner-thread state"},
-                                               {"inputSchema", json_obj({{"type", "object"}, {"additionalProperties", false}})}}));
-                    json_push(tools,
-                              json_obj({{"name", "test_owner_sleep"},
-                                        {"description", "Test-only owner-thread stall"},
-                                        {"inputSchema",
-                                         json_obj({{"type", "object"},
-                                                   {"properties",
-                                                    json_obj({{"ms", json_obj({{"type", "integer"}, {"minimum", 1}, {"maximum", 60000}})},
-                                                              {"barrier", json_obj({{"type", "string"}})}})},
-                                                   {"additionalProperties", false}})}}));
-                }
-                return tools;
-            },
-            [hooks](loia::StrView name) {
-                if (api::find_tool(name)) return true;
-                return hooks && (name == "test_owner_state" || name == "test_owner_sleep");
-            },
-            [&session](EventLoop &loop, loia::String name, Json args, loia::Arc<RequestExecution> execution, loia::Arc<CancelSignal> cancel,
-                       ToolCallCallback callback) {
-                session.call(loop, loia::move(name), loia::move(args), loia::move(execution), loia::move(cancel), loia::move(callback));
-            },
-            [&session] { session.shutdown(); });
-    } catch (const std::exception &e) {
-        loia::eprintln("{}", e.what());
-        return 1;
-    } catch (...) {
-        loia::eprintln("Unexpected error");
+        options.soundfonts.push_back(loia::move(*abs));
+    } else if (!exe_dir.empty()) {
+        const auto default_soundfont = engrave::fs::join(exe_dir, "soundfonts", "FluidR3Mono_GM.sf3");
+        if (engrave::fs::is_regular_file(default_soundfont)) {
+            options.soundfonts.push_back(default_soundfont);
+        }
+    }
+    auto session_res = AsyncSession::create(loia::move(options));
+    if (!session_res) {
+        loia::eprintln("{}", session_res.error());
         return 1;
     }
+    auto &session = *session_res;
+    const bool hooks = test_hooks_enabled();
+    return serve_stdio_async(
+        [hooks] {
+            auto tools = api::tools_json();
+            if (hooks) {
+                json_push(tools, json_obj({{"name", "test_owner_state"},
+                                           {"description", "Test-only owner-thread state"},
+                                           {"inputSchema", json_obj({{"type", "object"}, {"additionalProperties", false}})}}));
+                json_push(
+                    tools,
+                    json_obj(
+                        {{"name", "test_owner_sleep"},
+                         {"description", "Test-only owner-thread stall"},
+                         {"inputSchema",
+                          json_obj({{"type", "object"},
+                                    {"properties", json_obj({{"ms", json_obj({{"type", "integer"}, {"minimum", 1}, {"maximum", 60000}})},
+                                                             {"barrier", json_obj({{"type", "string"}})}})},
+                                    {"additionalProperties", false}})}}));
+            }
+            return tools;
+        },
+        [hooks](loia::StrView name) {
+            if (api::find_tool(name)) return true;
+            return hooks && (name == "test_owner_state" || name == "test_owner_sleep");
+        },
+        [&session](EventLoop &loop, loia::String name, Json args, loia::Arc<RequestExecution> execution, loia::Arc<CancelSignal> cancel,
+                   ToolCallCallback callback) {
+            session.call(loop, loia::move(name), loia::move(args), loia::move(execution), loia::move(cancel), loia::move(callback));
+        },
+        [&session]() noexcept { session.shutdown(); });
 }
 
 } // namespace music

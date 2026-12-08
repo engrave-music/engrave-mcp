@@ -1,6 +1,9 @@
 #pragma once
 
 #include <loia/atomic.h>
+#include <loia/span.h>
+#include <loia/str_view.h>
+#include <loia/string.h>
 #include <loia/sync.h>
 
 #include "json.h"
@@ -91,11 +94,21 @@ struct RequestResponseState {
     bool cancel_before_publication = false;
 };
 
+struct PublishedReport {
+    enum class Kind { SUCCESS, ERROR, UNAVAILABLE };
+
+    Kind kind = Kind::UNAVAILABLE;
+    loia::StrView error_code;
+    loia::StrView error_message;
+    loia::Span<const loia::String> published_artifacts;
+};
+
 struct RequestExecution {
     using ResponseState = RequestResponseState;
 
     loia::Atomic<ExecutionState> state{ExecutionState::QUEUED};
-    UniqueFn<const char *(Json)> report;
+    UniqueFn<bool(const Json &, usize) noexcept> prepare_report;
+    UniqueFn<const char *(const PublishedReport &) noexcept> report;
     UniqueFn<void(const char *)> abort_transport;
     mutable loia::Mutex<ResponseState> response;
 

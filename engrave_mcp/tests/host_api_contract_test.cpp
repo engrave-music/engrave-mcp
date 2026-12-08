@@ -7,6 +7,7 @@
 #include <loia/utility.h>
 #include <loia/variant.h>
 
+#include "engine_eh_bridge.h"
 #include "op_defs.h"
 #include "tests/host_api_test_support.h"
 
@@ -476,9 +477,10 @@ TEST(HostApi, ToolContractScoreEditAndCheckpoints) {
     auto export_mscx = [&](const Json &token) {
         loia::Vec<loia::u8> out;
         auto res = host.with_document(music::json_sv(token), {}, [&](engrave::Document &d) -> music::api::Result<void> {
-            auto saved = d.export_score({.format = engrave::Format::MSCX});
-            if (!saved) return loia::Unexpected(music::api::api_error(saved.error()));
-            out = loia::move(*saved);
+            auto bridged = music::api::engine_eh::export_score(d, {.format = engrave::Format::MSCX});
+            if (!bridged) return loia::Unexpected(loia::move(bridged.error()));
+            if (!*bridged) return loia::Unexpected(music::api::api_error(bridged->error()));
+            out = loia::move(**bridged);
             return {};
         });
         if (!res) ADD_FAILURE() << res.error().message;

@@ -1,9 +1,8 @@
 // Direct regression for the private staging and publication ACL contract.
-#include <stdexcept>
-
 #include <engrave/fs.h>
 #include <gtest/gtest.h>
 #include <loia/fmt.h>
+#include <loia/io.h>
 #include <loia/str_view.h>
 #include <loia/string.h>
 #include <loia/utility.h>
@@ -24,20 +23,25 @@
 namespace {
 
 #ifdef _WIN32
-engrave::fs::WideString to_wide_or_throw(loia::StrView path) {
+engrave::fs::WideString to_wide_or_fail(loia::StrView path) {
     auto wide = engrave::fs::to_wide(path);
-    if (!wide) throw std::runtime_error(wide.error().message.c_str());
+    if (!wide) {
+        ADD_FAILURE() << wide.error().message.c_str();
+        loia::panic(wide.error().message);
+    }
     return loia::move(*wide);
 }
 
 music::HashSet<loia::String> dacl_sids(loia::StrView path, bool *protected_dacl = nullptr) {
-    const auto wpath = to_wide_or_throw(path);
+    const auto wpath = to_wide_or_fail(path);
     PACL dacl = nullptr;
     PSECURITY_DESCRIPTOR descriptor = nullptr;
     const auto result =
         GetNamedSecurityInfoW(wpath.c_str(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, &dacl, nullptr, &descriptor);
     if (result != ERROR_SUCCESS) {
-        throw std::runtime_error(loia::format("GetNamedSecurityInfoW failed ({})", static_cast<loia::u32>(result)).c_str());
+        const auto msg = loia::format("GetNamedSecurityInfoW failed ({})", static_cast<loia::u32>(result));
+        ADD_FAILURE() << msg.c_str();
+        loia::panic(msg);
     }
 
     struct FreeDescriptor {
@@ -77,13 +81,15 @@ music::HashSet<loia::String> dacl_sids(loia::StrView path, bool *protected_dacl 
 }
 
 loia::String dacl_sddl(loia::StrView path) {
-    const auto wpath = to_wide_or_throw(path);
+    const auto wpath = to_wide_or_fail(path);
     PACL dacl = nullptr;
     PSECURITY_DESCRIPTOR descriptor = nullptr;
     const auto result =
         GetNamedSecurityInfoW(wpath.c_str(), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, &dacl, nullptr, &descriptor);
     if (result != ERROR_SUCCESS) {
-        throw std::runtime_error(loia::format("GetNamedSecurityInfoW failed ({})", static_cast<loia::u32>(result)).c_str());
+        const auto msg = loia::format("GetNamedSecurityInfoW failed ({})", static_cast<loia::u32>(result));
+        ADD_FAILURE() << msg.c_str();
+        loia::panic(msg);
     }
 
     struct FreeDescriptor {
@@ -105,7 +111,10 @@ loia::String dacl_sddl(loia::StrView path) {
     if (!text) return {};
     auto sddl = engrave::fs::from_wide_z(text);
     LocalFree(text);
-    if (!sddl) throw std::runtime_error(sddl.error().message.c_str());
+    if (!sddl) {
+        ADD_FAILURE() << sddl.error().message.c_str();
+        loia::panic(sddl.error().message);
+    }
     return loia::move(*sddl);
 }
 
@@ -120,7 +129,7 @@ void check_private_acl(loia::StrView stage, bool require_protected = true) {
 }
 
 void grant_users_full(loia::StrView path, bool protect = false) {
-    const auto wpath = to_wide_or_throw(path);
+    const auto wpath = to_wide_or_fail(path);
     loia::Vec<wchar_t> mutable_wpath;
     mutable_wpath.reserve(wpath.size() + 1);
     mutable_wpath.append_range(wpath.view());
@@ -216,7 +225,9 @@ TEST(Staging, WindowsPathGrammar) {
 TEST(Staging, PrivateDirectoryAndPublicationAcl) {
     const auto temp = engrave::fs::temp_directory_path();
     ASSERT_TRUE(temp);
-    const auto parent = music::unique_child_name(*temp, "engrave-staging-test-");
+    const auto parent_res = music::unique_child_name(*temp, "engrave-staging-test-");
+    ASSERT_TRUE(parent_res) << parent_res.error().message.c_str();
+    const auto &parent = *parent_res;
     ASSERT_TRUE(engrave::fs::create_directories(parent).is_ok());
 
     struct Cleanup {

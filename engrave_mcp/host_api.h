@@ -31,7 +31,7 @@ public:
     HostApi &operator=(const HostApi &) = delete;
 
     // Routes a registered tool to its handler. score_export runs through live_export
-    // on the session's owner queue instead, so HandlerId::EXPORT throws std::logic_error.
+    // on the session's owner queue instead, so HandlerId::EXPORT panics.
     Json call(HandlerId, const Json &arguments, const loia::Atomic<bool> *cancelled = nullptr);
 
     Json open(const Json &); // Engine::open rejects native scores with mscVersion < 460

@@ -2,12 +2,12 @@
 
 #include <initializer_list>
 #include <ostream>
-#include <stdexcept>
 
 #include <engrave/fs.h>
 #include <gtest/gtest.h>
 #include <loia/box.h>
 #include <loia/fmt.h>
+#include <loia/io.h>
 #include <loia/optional.h>
 #include <loia/str_view.h>
 #include <loia/string.h>
@@ -16,6 +16,7 @@
 
 #include "api_json.h"
 #include "host_api.h"
+#include "tests/test_json.h"
 
 namespace loia {
 // GTest failure messages stream loia text.
@@ -30,12 +31,20 @@ extern loia::Vec<loia::String> g_args;
 
 template <class T>
 T require_fs(engrave::fs::Result<T> r, loia::StrView context) {
-    if (!r.is_ok()) throw std::runtime_error(loia::format("{}: {}", context, r.error().message).c_str());
+    if (!r.is_ok()) {
+        const auto msg = loia::format("{}: {}", context, r.error().message);
+        ADD_FAILURE() << msg;
+        loia::panic(msg);
+    }
     return loia::move(*r);
 }
 
 inline void require_fs(engrave::fs::Result<void> r, loia::StrView context) {
-    if (!r) throw std::runtime_error(loia::format("{}: {}", context, r.error().message).c_str());
+    if (!r) {
+        const auto msg = loia::format("{}: {}", context, r.error().message);
+        ADD_FAILURE() << msg;
+        loia::panic(msg);
+    }
 }
 
 struct ScratchDir {

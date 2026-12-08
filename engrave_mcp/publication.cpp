@@ -1,7 +1,6 @@
 #include "publication.h"
 
 #include <cerrno>
-#include <stdexcept>
 
 #include <loia/charconv.h>
 #include <loia/env.h>
@@ -114,10 +113,10 @@ loia::IoError make_errno_error(int error, loia::StrView what) { return loia::io_
 
 loia::IoResult<loia::String> current_executable_path() { return loia::env::exe_path(); }
 
-loia::String unique_child_name(loia::StrView parent, loia::StrView prefix) {
+loia::IoResult<loia::String> unique_child_name(loia::StrView parent, loia::StrView prefix) {
     u8 bytes[16]{};
     if (!loia::os_random_bytes(loia::Span<u8>(bytes))) {
-        throw std::runtime_error("OS random source failed");
+        return loia::Unexpected(loia::IoError{.code = loia::IoErrorCode::Other, .message = "OS random source failed"});
     }
     static constexpr char hex[] = "0123456789abcdef";
     loia::String name(prefix);
@@ -135,9 +134,10 @@ loia::IoResult<loia::String> create_private_directory(loia::StrView parent) {
     if (auto ok = security.init(); !ok) return loia::Unexpected(loia::move(ok.error()));
     for (int i = 0; i != unique_name_attempts; ++i) {
         auto path = unique_child_name(parent, ".engrave-stage-");
-        auto wpath = engrave::fs::to_native_wide(path);
+        if (!path) return loia::Unexpected(loia::move(path.error()));
+        auto wpath = engrave::fs::to_native_wide(*path);
         if (!wpath) return loia::Unexpected(loia::move(wpath.error()));
-        if (CreateDirectoryW(wpath->c_str(), &security.attributes)) return path;
+        if (CreateDirectoryW(wpath->c_str(), &security.attributes)) return loia::move(*path);
         const auto error = GetLastError();
         if (error == ERROR_ALREADY_EXISTS) continue;
         return loia::Unexpected(make_win32_error(error, "Cannot create staging directory"));
@@ -145,15 +145,16 @@ loia::IoResult<loia::String> create_private_directory(loia::StrView parent) {
 #else
     for (int i = 0; i != unique_name_attempts; ++i) {
         auto path = unique_child_name(parent, ".engrave-stage-");
+        if (!path) return loia::Unexpected(loia::move(path.error()));
         // mkdir(0700) never grants group or other access, even under a permissive
         // umask; chmod only restores owner bits that a restrictive umask removed.
-        if (::mkdir(path.c_str(), 0700) == 0) {
-            if (::chmod(path.c_str(), 0700) != 0) {
+        if (::mkdir(path->c_str(), 0700) == 0) {
+            if (::chmod(path->c_str(), 0700) != 0) {
                 const auto error = errno;
-                ::rmdir(path.c_str());
+                ::rmdir(path->c_str());
                 return loia::Unexpected(make_errno_error(error, "Cannot restrict staging directory permissions"));
             }
-            return path;
+            return loia::move(*path);
         }
         const auto error = errno;
         if (error == EEXIST) continue;
@@ -317,7 +318,7 @@ OutputPathResult<loia::String> normalize_output_path(loia::StrView path) {
 }
 
 loia::Expected<void, PublicationError> publish_output(loia::StrView staged, loia::StrView destination,
-                                                      loia::Optional<FnRef<void()>> on_visible) {
+                                                      loia::Optional<FnRef<loia::IoResult<void>()>> on_visible) {
     if (test_hooks_enabled()) {
         if (engrave::fs::filename(staged) == "page-0002.svg") {
             const auto barrier = loia::env::get("ENGRAVE_MCP_TEST_SECOND_FLUSH_BARRIER");
@@ -391,7 +392,9 @@ loia::Expected<void, PublicationError> publish_output(loia::StrView staged, loia
         if (parent.empty()) parent = ".";
         bool created = false;
         for (int attempt = 0; attempt != unique_name_attempts && !created; ++attempt) {
-            auto probe = engrave::fs::to_native_wide(unique_child_name(parent, ".engrave-acl-"));
+            auto probe_name = unique_child_name(parent, ".engrave-acl-");
+            if (!probe_name) return loia::Unexpected(PublicationError{.io = loia::move(probe_name.error()), .visible = false});
+            auto probe = engrave::fs::to_native_wide(*probe_name);
             if (!probe) return loia::Unexpected(PublicationError{.io = loia::move(probe.error()), .visible = false});
             Handle handle(CreateFileW(probe->c_str(), READ_CONTROL | DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                                       nullptr, CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr));
@@ -422,7 +425,11 @@ loia::Expected<void, PublicationError> publish_output(loia::StrView staged, loia
     if (!MoveFileExW(staged_wide->c_str(), destination_wide->c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
         return pub_err(GetLastError(), "Cannot publish output", false);
     }
-    if (on_visible) (*on_visible)();
+    if (on_visible) {
+        if (auto ok = (*on_visible)(); !ok) {
+            return loia::Unexpected(PublicationError{.io = loia::move(ok.error()), .visible = true});
+        }
+    }
     Handle published(CreateFileW(destination_wide->c_str(), WRITE_DAC | READ_CONTROL,
                                  FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
                                  nullptr));
@@ -464,7 +471,11 @@ loia::Expected<void, PublicationError> publish_output(loia::StrView staged, loia
                                                                      loia::format("Cannot publish output: {}", moved.error().message)},
                                                  .visible = false});
     }
-    if (on_visible) (*on_visible)();
+    if (on_visible) {
+        if (auto ok = (*on_visible)(); !ok) {
+            return loia::Unexpected(PublicationError{.io = loia::move(ok.error()), .visible = true});
+        }
+    }
     if (auto ok = sync(directory.fd, "Cannot sync publication directory", true); !ok) return loia::Unexpected(loia::move(ok.error()));
 #endif
     return {};

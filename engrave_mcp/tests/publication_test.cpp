@@ -2,7 +2,6 @@
 #include "publication.h"
 
 #include <cerrno>
-#include <stdexcept>
 
 #include <engrave/fs.h>
 #include <gtest/gtest.h>
@@ -16,6 +15,7 @@ namespace {
 
 int g_calls = 0;
 int g_fail_at = 0;
+bool g_order_error = false;
 loia::String g_root;
 
 } // namespace
@@ -24,9 +24,17 @@ extern "C" int __real_fsync(int); // NOLINT(readability-identifier-naming)
 
 extern "C" int __wrap_fsync(int fd) { // NOLINT(readability-identifier-naming)
     struct stat info{};
-    if (::fstat(fd, &info)) throw std::runtime_error("fstat");
+    if (::fstat(fd, &info)) {
+        g_order_error = true;
+        errno = EINVAL;
+        return -1;
+    }
     ++g_calls;
-    if ((g_calls == 1 && !S_ISREG(info.st_mode)) || (g_calls == 2 && !S_ISDIR(info.st_mode))) throw std::runtime_error("sync order");
+    if ((g_calls == 1 && !S_ISREG(info.st_mode)) || (g_calls == 2 && !S_ISDIR(info.st_mode))) {
+        g_order_error = true;
+        errno = EINVAL;
+        return -1;
+    }
     if (g_calls == g_fail_at) {
         errno = EIO;
         return -1;
@@ -43,7 +51,9 @@ TEST(Publication, FsyncOrderingAndErrorVisibility) {
         ASSERT_TRUE(engrave::fs::write_file_string(dest, "old"));
         g_calls = 0;
         g_fail_at = failure;
+        g_order_error = false;
         const auto published = music::publish_output(staged, dest);
+        EXPECT_FALSE(g_order_error);
         if (failure == 0) {
             EXPECT_TRUE(published) << published.error().io.message.c_str();
         } else {

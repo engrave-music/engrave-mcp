@@ -1,8 +1,6 @@
 #include "event_loop.h"
 
-#include <exception>
-#include <new>
-
+#include <loia/alloc.h>
 #include <loia/limits.h>
 
 namespace music {
@@ -26,7 +24,7 @@ SerialQueue::TaskId SerialQueue::try_post(Task fn) noexcept {
 
 SerialQueue::TaskId SerialQueue::post(Task fn) {
     const auto id = try_post(loia::move(fn));
-    if (!id) throw std::bad_alloc();
+    if (!id) loia::oom_abort();
     return id;
 }
 
@@ -149,9 +147,13 @@ void EventLoop::release_work() noexcept {
     }
 }
 
-void EventLoop::reserve_timers(usize min_cap) {
+bool EventLoop::try_reserve_timers(usize min_cap) noexcept {
     auto state = state_.lock();
-    if (!state->timers.try_reserve(min_cap)) throw std::bad_alloc();
+    return state->timers.try_reserve(min_cap);
+}
+
+void EventLoop::reserve_timers(usize min_cap) {
+    if (!try_reserve_timers(min_cap)) loia::oom_abort();
 }
 
 bool EventLoop::try_post(Task fn) noexcept {
@@ -164,10 +166,10 @@ bool EventLoop::try_post(Task fn) noexcept {
 }
 
 void EventLoop::post(Task fn) {
-    if (!try_post(loia::move(fn))) throw std::bad_alloc();
+    if (!try_post(loia::move(fn))) loia::oom_abort();
 }
 
-EventLoop::TimerId EventLoop::schedule_after(loia::Duration delay, Task fn) {
+EventLoop::TimerId EventLoop::try_schedule_after(loia::Duration delay, Task fn) noexcept {
     const auto now = loia::SteadyClock::now();
     const i64 now_ns = now.since_epoch().as_ns();
     const i64 delay_ns = delay.as_ns();
@@ -194,8 +196,13 @@ EventLoop::TimerId EventLoop::schedule_after(loia::Duration delay, Task fn) {
             }
         }
     }
-    if (!pushed) throw std::bad_alloc();
-    return TimerId{assigned};
+    return pushed ? TimerId{assigned} : TimerId{};
+}
+
+EventLoop::TimerId EventLoop::schedule_after(loia::Duration delay, Task fn) {
+    const auto id = try_schedule_after(delay, loia::move(fn));
+    if (!id) loia::oom_abort();
+    return id;
 }
 
 bool EventLoop::cancel_timer(TimerId id) noexcept {
@@ -220,7 +227,7 @@ bool EventLoop::cancel_timer(TimerId id) noexcept {
     return found;
 }
 
-void EventLoop::run(loia::FnRef<void(const char *)> on_error) {
+void EventLoop::run() noexcept {
     loia::Ring<Task> ready;
     for (;;) {
         Task inline_timer;
@@ -263,23 +270,13 @@ void EventLoop::run(loia::FnRef<void(const char *)> on_error) {
                 state->waiting = false;
             }
         }
-        auto invoke = [&](Task &fn) {
-            if (!fn) return;
-            try {
-                fn();
-            } catch (const std::exception &e) {
-                on_error(e.what());
-            } catch (...) {
-                on_error(nullptr);
-            }
-        };
         if (inline_timer) {
-            invoke(inline_timer);
+            inline_timer();
         }
         while (!ready.empty()) {
             Task fn = loia::move(ready.front());
             ready.pop_front();
-            invoke(fn);
+            if (fn) fn();
         }
     }
 }

@@ -51,6 +51,6 @@ using AsyncToolCall =
 // complete and report their result. The server keeps draining the EventLoop
 // until all engine completion handlers have returned.
 int serve_stdio_async(UniqueFn<Json()> list_tools, UniqueFn<bool(loia::StrView)> tool_exists, AsyncToolCall call_tool,
-                      UniqueFn<void()> shutdown);
+                      UniqueFn<void() noexcept> shutdown);
 
 } // namespace music

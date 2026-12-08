@@ -1,8 +1,8 @@
 #include "schema_defs.h"
 
 #include <initializer_list>
-#include <stdexcept>
 
+#include <loia/io.h>
 #include <loia/span.h>
 #include <loia/str_view.h>
 #include <loia/string.h>
@@ -479,7 +479,7 @@ Json ops_schema() {
             }
             SchemaBuilder build = schema_for_kind(field.kind);
             const auto [it, inserted] = builders.try_emplace(key, build);
-            if (!inserted && it->second != build) throw std::logic_error("conflicting op field schema");
+            if (!inserted && it->second != build) loia::panic("conflicting op field schema");
         }
     }
     loia::JsonObject props = loia::JsonObject::sorted();

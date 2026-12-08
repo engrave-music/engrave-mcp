@@ -1,9 +1,8 @@
 #include "registry.h"
 
-#include <stdexcept>
-
 #include <gtest/gtest.h>
 #include <loia/fmt.h>
+#include <loia/io.h>
 #include <loia/json_reflect.h>
 #include <loia/optional.h>
 #include <loia/str_view.h>
@@ -14,11 +13,21 @@
 #include "arguments.h"
 #include "containers.h"
 #include "schema_defs.h"
+#include "tests/test_json.h"
 #include "tool_result.h"
 #include "types.h"
 
 namespace {
 using namespace music::api;
+
+Json unwrap_tool_result(Json payload) {
+    auto res = music::make_tool_result(loia::move(payload));
+    if (!res) {
+        ADD_FAILURE() << res.error().c_str();
+        loia::panic(res.error());
+    }
+    return loia::move(*res);
+}
 
 TEST(Registry, SyntheticPublicationBoundary) {
     // Synthetic artifact lists cross the real 16 MiB budget without
@@ -49,7 +58,7 @@ TEST(Registry, SyntheticPublicationBoundary) {
     EXPECT_LE(under, limit);
     EXPECT_GT(over, limit);
     const loia::String id = loia::String::repeated('x', transport_request_limit - 256);
-    Json legacy_response = music::json_obj({{"jsonrpc", "2.0"}, {"id", id}, {"result", music::make_tool_result(payload)}});
+    Json legacy_response = music::json_obj({{"jsonrpc", "2.0"}, {"id", id}, {"result", unwrap_tool_result(payload)}});
     EXPECT_LE(music::dump_json(legacy_response).size() + 1, limit);
     Json modern_response = legacy_response;
     music::add_modern_result_fields(music::json_at(modern_response, "result"));
@@ -57,18 +66,17 @@ TEST(Registry, SyntheticPublicationBoundary) {
 
     Json paths = music::make_array();
     for (const auto &entry : payload["artifacts"].elements()) music::json_push(paths, music::json_at(entry, "path"));
-    Json fallback_result =
-        music::make_tool_result(music::json_obj({{"ok", false},
-                                                 {"error", music::json_obj({{"code", "EngineFailure"},
-                                                                            {"message", "Completed export wrapper failed"},
-                                                                            {"published_artifacts", loia::move(paths)}})}}));
+    Json fallback_result = unwrap_tool_result(music::json_obj({{"ok", false},
+                                                               {"error", music::json_obj({{"code", "EngineFailure"},
+                                                                                          {"message", "Completed export wrapper failed"},
+                                                                                          {"published_artifacts", loia::move(paths)}})}}));
     music::add_modern_result_fields(fallback_result);
     Json fallback_response = music::json_obj({{"jsonrpc", "2.0"}, {"id", id}, {"result", loia::move(fallback_result)}});
     EXPECT_LE(music::dump_json(fallback_response).size() + 1, limit);
 
     const Json small = music::json_obj(
         {{"ok", true}, {"source_revision", "1"}, {"artifacts", music::json_array({artifact})}, {"export_warnings", music::make_array()}});
-    Json small_result = music::make_tool_result(small);
+    Json small_result = unwrap_tool_result(small);
     music::add_modern_result_fields(small_result);
     Json small_response = music::json_obj({{"jsonrpc", "2.0"}, {"id", id}, {"result", loia::move(small_result)}});
     EXPECT_LE(music::dump_json(small_response).size() + 1, music::export_report_bound(small));
@@ -78,12 +86,12 @@ TEST(Registry, MusicSummaryAndTypedEvents) {
     Json bar = music::json_obj({{"measure", 1}, {"duration", "3/4"}});
     const Json payload =
         music::json_obj({{"ok", true}, {"revision", "2"}, {"summary", "Bar 1  s1v1 Eb4:3/4"}, {"measures", music::json_array({bar})}});
-    auto result = music::make_tool_result(payload);
+    auto result = unwrap_tool_result(payload);
     EXPECT_EQ(music::json_sv(result["content"][0]["text"]), "Bar 1  s1v1 Eb4:3/4");
     EXPECT_EQ(music::json_as<Json>(result["structuredContent"]["measures"][0]), bar);
     EXPECT_FALSE(result["structuredContent"].contains("summary"));
     const Json large = music::json_obj({{"ok", true}, {"types", music::json_array(loia::String::repeated('x', 300u * 1024u))}});
-    const auto large_structured = music::make_tool_result(large);
+    const auto large_structured = unwrap_tool_result(large);
     EXPECT_LT(music::json_sv(large_structured["content"][0]["text"]).size(), 1024u);
     EXPECT_EQ(music::json_at(large_structured, "structuredContent"), large);
 }
@@ -124,7 +132,7 @@ TEST(Registry, InvalidUtf8Replacement) {
     const auto parsed = music::parse_json(text);
     ASSERT_TRUE(parsed.has_value());
     EXPECT_EQ(music::json_string(music::json_at(*parsed, "text")), replaced);
-    const auto wrapped = music::dump_json(music::make_tool_result(payload));
+    const auto wrapped = music::dump_json(unwrap_tool_result(payload));
     EXPECT_TRUE(music::valid_utf8(wrapped));
 
     const loia::String bad_key = loia::String("k") + "\x80" + "y";
@@ -173,7 +181,7 @@ TEST(Registry, InvalidUtf8Replacement) {
 }
 
 TEST(Registry, ToolLookup) {
-    EXPECT_NO_THROW(validate_registry());
+    EXPECT_TRUE(validate_registry());
     const auto *exporter = find_tool("score_export");
     ASSERT_NE(exporter, nullptr);
     EXPECT_EQ(exporter->handler, HandlerId::EXPORT);
@@ -394,9 +402,9 @@ TEST(Vocabulary, DecodeErrorMappingAndJsonGuards) {
     EXPECT_EQ(decode_error(nul_unknown.error()).message, "bad");
 
     music::Json not_array = music::make_object();
-    EXPECT_THROW(music::json_push(not_array, 1), std::runtime_error);
+    EXPECT_FALSE(music::json_push(not_array, 1));
     music::Json not_object = music::make_array();
-    EXPECT_THROW(music::json_set(not_object, "k", 1), std::runtime_error);
+    EXPECT_FALSE(music::json_set(not_object, "k", 1));
 }
 
 } // namespace

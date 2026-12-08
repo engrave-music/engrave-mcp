@@ -1,7 +1,5 @@
 #include "event_loop.h"
 
-#include <stdexcept>
-
 #include <gtest/gtest.h>
 #include <loia/arc.h>
 #include <loia/atomic.h>
@@ -57,7 +55,7 @@ TEST(EventLoopTest, TimerOrderAndCancelReleasesCaptureImmediately) {
     });
 
     const auto start = loia::SteadyClock::now();
-    loop.run([](const char *) { FAIL() << "Unexpected handler exception"; });
+    loop.run();
     const auto elapsed = loia::SteadyClock::now() - start;
 
     EXPECT_TRUE(cancelled_long);
@@ -67,27 +65,26 @@ TEST(EventLoopTest, TimerOrderAndCancelReleasesCaptureImmediately) {
     EXPECT_EQ(order[1], 2);
 }
 
-TEST(EventLoopTest, WorkGuardAndHandlerExceptionDoNotDropBatch) {
+TEST(EventLoopTest, WorkGuardAndBatchDraining) {
     EventLoop loop;
     auto guard = loia::make_arc<EventLoop::WorkGuard>(loop.make_work_guard());
-    loia::Vec<loia::String> errors;
-    bool second_ran = false;
+    loia::Vec<int> order;
 
     loia::Thread producer([&] {
         loia::this_thread::sleep_for(loia::Duration::ms(5));
-        loop.post([] { throw std::runtime_error("boom"); });
-        loop.post([&second_ran, guard] {
-            second_ran = true;
+        loop.post([&order] { order.push_back(1); });
+        loop.post([&order, guard] {
+            order.push_back(2);
             guard->reset();
         });
     });
 
-    loop.run([&errors](const char *msg) { errors.push_back(msg ? loia::String(msg) : loia::String("unknown")); });
+    loop.run();
     producer.join();
 
-    ASSERT_EQ(errors.size(), 1u);
-    EXPECT_EQ(errors[0], "boom");
-    EXPECT_TRUE(second_ran);
+    ASSERT_EQ(order.size(), 2u);
+    EXPECT_EQ(order[0], 1);
+    EXPECT_EQ(order[1], 2);
 }
 
 TEST(EventLoopTest, CancelSignalEmitAndLateAssign) {
@@ -142,7 +139,7 @@ TEST(EventLoopTest, TimerMaxDurationSaturatesWithoutOverflow) {
         EXPECT_TRUE(loop.cancel_timer(far_id));
     });
 
-    loop.run([](const char *) { FAIL() << "Unexpected handler exception"; });
+    loop.run();
     EXPECT_TRUE(short_fired);
     EXPECT_FALSE(long_fired);
 }
@@ -154,7 +151,7 @@ TEST(EventLoopTest, WorkGuardReleaseFromWorkerDoesNotRaceLoopDestruction) {
             EventLoop loop;
             auto guard = loia::make_arc<EventLoop::WorkGuard>(loop.make_work_guard());
             releaser = loia::Thread([guard = loia::move(guard)]() mutable { guard->reset(); });
-            loop.run([](const char *) { FAIL() << "Unexpected handler exception"; });
+            loop.run();
         }
         releaser.join();
     }

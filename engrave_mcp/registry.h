@@ -1,5 +1,6 @@
 #pragma once
 
+#include <loia/expected.h>
 #include <loia/span.h>
 #include <loia/str_view.h>
 #include <loia/string.h>
@@ -41,7 +42,7 @@ const ToolSpec *find_tool(loia::StrView name) noexcept;
 Json tools_json();
 
 // The schema table (declared_tools) and the handler table are written separately;
-// throws std::logic_error unless they name the same tools exactly once.
-void validate_registry();
+// returns an error unless they name the same tools exactly once.
+[[nodiscard]] loia::Expected<void, loia::StrView> validate_registry() noexcept;
 
 } // namespace music::api

@@ -2,8 +2,6 @@
 
 #include <cerrno>
 #include <cstdlib>
-#include <exception>
-#include <stdexcept>
 
 #include <engrave/fs.h>
 #include <loia/algo.h>
@@ -12,6 +10,7 @@
 #include <loia/atomic.h>
 #include <loia/charconv.h>
 #include <loia/env.h>
+#include <loia/expected.h>
 #include <loia/fmt.h>
 #include <loia/io.h>
 #include <loia/json.h>
@@ -154,6 +153,116 @@ struct ReaderEvent {
     loia::String data;
 };
 
+struct PreparedPublicationReport {
+    loia::String success_wire;
+    loia::String id_json;
+    loia::String wire_buffer;
+    loia::String text_buffer;
+    bool wrapper_fault = false;
+    bool prepared = false;
+};
+
+struct BoundedJsonBuf {
+    loia::String &buf;
+    usize cap = 0;
+
+    explicit BoundedJsonBuf(loia::String &target) noexcept : buf(target), cap(target.capacity()) { buf.clear(); }
+
+    [[nodiscard]] bool append_raw(loia::StrView s) noexcept {
+        if (s.size() > cap - buf.size()) return false;
+        buf.append(s);
+        return true;
+    }
+
+    [[nodiscard]] bool append_char(char c) noexcept {
+        if (buf.size() >= cap) return false;
+        buf.push_back(c);
+        return true;
+    }
+
+    [[nodiscard]] bool append_json_string(loia::StrView s) noexcept {
+        return append_char('"') && append_json_escaped(s) && append_char('"');
+    }
+
+    [[nodiscard]] bool append_json_escaped(loia::StrView s) noexcept {
+        static constexpr char hex[] = "0123456789abcdef";
+        static constexpr loia::StrView replacement("\xEF\xBF\xBD", 3);
+        const auto *bytes = reinterpret_cast<const u8 *>(s.data());
+        const usize n = s.size();
+        usize i = 0;
+        while (i < n) {
+            const u8 c = bytes[i];
+            if (c < 0x80u) {
+                ++i;
+                switch (c) {
+                    case '"':
+                        if (!append_raw("\\\"")) return false;
+                        break;
+                    case '\\':
+                        if (!append_raw("\\\\")) return false;
+                        break;
+                    case '\b':
+                        if (!append_raw("\\b")) return false;
+                        break;
+                    case '\f':
+                        if (!append_raw("\\f")) return false;
+                        break;
+                    case '\n':
+                        if (!append_raw("\\n")) return false;
+                        break;
+                    case '\r':
+                        if (!append_raw("\\r")) return false;
+                        break;
+                    case '\t':
+                        if (!append_raw("\\t")) return false;
+                        break;
+                    default:
+                        if (c < 0x20u) {
+                            const char esc[6] = {'\\', 'u', '0', '0', hex[c >> 4], hex[c & 15]};
+                            if (!append_raw(loia::StrView(esc, 6))) return false;
+                        } else {
+                            if (!append_char(static_cast<char>(c))) return false;
+                        }
+                        break;
+                }
+                continue;
+            }
+            usize len = 0;
+            if (c >= 0xC2u && c <= 0xDFu) {
+                if (i + 1 < n && (bytes[i + 1] & 0xC0u) == 0x80u) len = 2;
+            } else if (c == 0xE0u) {
+                if (i + 2 < n && bytes[i + 1] >= 0xA0u && bytes[i + 1] <= 0xBFu && (bytes[i + 2] & 0xC0u) == 0x80u) len = 3;
+            } else if ((c >= 0xE1u && c <= 0xECu) || (c >= 0xEEu && c <= 0xEFu)) {
+                if (i + 2 < n && (bytes[i + 1] & 0xC0u) == 0x80u && (bytes[i + 2] & 0xC0u) == 0x80u) len = 3;
+            } else if (c == 0xEDu) {
+                if (i + 2 < n && bytes[i + 1] >= 0x80u && bytes[i + 1] <= 0x9Fu && (bytes[i + 2] & 0xC0u) == 0x80u) len = 3;
+            } else if (c == 0xF0u) {
+                if (i + 3 < n && bytes[i + 1] >= 0x90u && bytes[i + 1] <= 0xBFu && (bytes[i + 2] & 0xC0u) == 0x80u &&
+                    (bytes[i + 3] & 0xC0u) == 0x80u) {
+                    len = 4;
+                }
+            } else if (c >= 0xF1u && c <= 0xF3u) {
+                if (i + 3 < n && (bytes[i + 1] & 0xC0u) == 0x80u && (bytes[i + 2] & 0xC0u) == 0x80u && (bytes[i + 3] & 0xC0u) == 0x80u) {
+                    len = 4;
+                }
+            } else if (c == 0xF4u) {
+                if (i + 3 < n && bytes[i + 1] >= 0x80u && bytes[i + 1] <= 0x8Fu && (bytes[i + 2] & 0xC0u) == 0x80u &&
+                    (bytes[i + 3] & 0xC0u) == 0x80u) {
+                    len = 4;
+                }
+            }
+            if (len > 0) {
+                if (!append_raw(loia::StrView(s.data() + i, len))) return false;
+                i += len;
+            } else {
+                if (!append_raw(replacement)) return false;
+                ++i;
+            }
+        }
+        return true;
+    }
+};
+
 struct CallState {
     CallState(loia::Arc<CancelSignal> cancel_sig, loia::Arc<RequestExecution> exec) noexcept
         : cancel(loia::move(cancel_sig)), execution(loia::move(exec)) {}
@@ -229,17 +338,9 @@ struct OutputState {
 
 struct Session {
     Session(loia::Weak<Session> self, EventLoop &loop, UniqueFn<Json()> list_tools, UniqueFn<bool(loia::StrView)> tool_exists,
-            AsyncToolCall call_tool, UniqueFn<void()> shutdown)
+            AsyncToolCall call_tool, UniqueFn<void() noexcept> shutdown) noexcept
         : self_(loia::move(self)), loop_(loop), list_tools_(loia::move(list_tools)), tool_exists_(loia::move(tool_exists)),
-          call_tool_(loia::move(call_tool)), shutdown_(loia::move(shutdown)), work_(loop.make_work_guard()) {
-        inflight_.reserve(max_inflight_calls);
-        loop_.reserve_timers(max_inflight_calls * 2);
-#if !defined(_WIN32)
-        if (::pipe2(reader_wake_, O_CLOEXEC | O_NONBLOCK) != 0) {
-            throw std::runtime_error(loia::io_error_from_os(errno, "stdin wake pipe failed").message.c_str());
-        }
-#endif
-    }
+          call_tool_(loia::move(call_tool)), shutdown_(loia::move(shutdown)), work_(loop.make_work_guard()) {}
 
     Session(const Session &) = delete;
     Session &operator=(const Session &) = delete;
@@ -247,17 +348,37 @@ struct Session {
     ~Session() {
         stop_threads();
 #if !defined(_WIN32)
-        ::close(reader_wake_[0]);
-        ::close(reader_wake_[1]);
+        if (reader_wake_[0] >= 0) ::close(reader_wake_[0]);
+        if (reader_wake_[1] >= 0) ::close(reader_wake_[1]);
 #endif
+    }
+
+    [[nodiscard]] loia::Expected<void, loia::String> init() {
+        if (!inflight_.try_reserve(max_inflight_calls)) {
+            return loia::err(loia::String("out of memory reserving inflight call table"));
+        }
+        if (!loop_.try_reserve_timers(max_inflight_calls * 2)) {
+            return loia::err(loia::String("out of memory reserving timer heap"));
+        }
+#if !defined(_WIN32)
+        if (::pipe2(reader_wake_, O_CLOEXEC | O_NONBLOCK) != 0) {
+            return loia::err(loia::io_error_from_os(errno, "stdin wake pipe failed").message);
+        }
+#endif
+        return {};
     }
 
     loia::Arc<Session> arc_from_this() const noexcept { return self_.upgrade().value(); }
 
-    void start_threads() {
+    [[nodiscard]] bool start_threads() noexcept {
         auto self = arc_from_this();
-        writer_thread_ = loia::Thread([self] { self->writer_main(); });
-        reader_thread_ = loia::Thread([self](loia::StopToken stop) { self->reader_main(stop); });
+        auto writer = loia::Thread::try_spawn([self] { self->writer_main(); });
+        if (!writer) return false;
+        writer_thread_ = loia::move(*writer);
+        auto reader = loia::Thread::try_spawn([self](loia::StopToken stop) { self->reader_main(stop); });
+        if (!reader) return false;
+        reader_thread_ = loia::move(*reader);
+        return true;
     }
 
     void stop_threads() noexcept {
@@ -291,7 +412,7 @@ struct Session {
 
     int exit_code() const noexcept { return failed_.load(loia::MemoryOrder::Relaxed) ? 1 : 0; }
 
-    // Called on the session thread when an EventLoop handler throws.
+    // Called on the session thread when transport initialization or startup fails.
     void fatal_from_owner(const char *reason) noexcept {
         fatal_shutdown(reason != nullptr ? loia::StrView(reason) : loia::StrView("event loop handler failure"));
     }
@@ -303,15 +424,7 @@ private:
     }
 #endif
 
-    void reader_main(loia::StopToken stop) noexcept {
-        try {
-            reader_loop(stop);
-        } catch (...) {
-            stop_reader_.store(true, loia::MemoryOrder::SeqCst);
-            queue_cv_.notify_all();
-            post_reader_failure("stdin reader exception");
-        }
-    }
+    void reader_main(loia::StopToken stop) noexcept { reader_loop(stop); }
 
     void request_reader_stop() noexcept {
         {
@@ -529,59 +642,56 @@ private:
 
     bool enqueue(ReaderEvent event) noexcept {
         bool schedule = false;
-        try {
-            const usize line_bytes = event.kind == ReaderEvent::Kind::LINE ? event.data.size() : 0;
+        const usize line_bytes = event.kind == ReaderEvent::Kind::LINE ? event.data.size() : 0;
 
-            {
-                auto state = queue_state_.lock();
-                queue_cv_.wait(state, [&](const QueueState &s) {
-                    if (stop_reader_.load(loia::MemoryOrder::Acquire) || fatal_.load(loia::MemoryOrder::Acquire)) {
-                        return true;
-                    }
-                    if (s.queue.size() >= max_pending_lines) {
-                        return false;
-                    }
-                    if (line_bytes != 0 && s.queued_bytes + line_bytes > max_pending_bytes) {
-                        return false;
-                    }
-                    return true;
-                });
-
+        {
+            auto state = queue_state_.lock();
+            queue_cv_.wait(state, [&](const QueueState &s) {
                 if (stop_reader_.load(loia::MemoryOrder::Acquire) || fatal_.load(loia::MemoryOrder::Acquire)) {
+                    return true;
+                }
+                if (s.queue.size() >= max_pending_lines) {
                     return false;
                 }
-
-                state->queue.push_back(loia::move(event));
-                state->queued_bytes += line_bytes;
-                if (!state->drain_scheduled) {
-                    state->drain_scheduled = true;
-                    schedule = true;
-                }
-            }
-
-            if (schedule) {
-                auto self = arc_from_this();
-                auto drain = [self]() { self->drain_step(); };
-                static_assert(sizeof(drain) <= EventLoop::Task::k_inline_bytes,
-                              "reader drain wakeup must fit inline in EventLoop::Task SBO");
-                if (!loop_.try_post(loia::move(drain))) {
-                    {
-                        auto state = queue_state_.lock();
-                        state->drain_scheduled = false;
-                    }
-                    stop_reader_.store(true, loia::MemoryOrder::Release);
-                    queue_cv_.notify_all();
-                    post_reader_failure("stdin reader queue post failed");
+                if (line_bytes != 0 && s.queued_bytes + line_bytes > max_pending_bytes) {
                     return false;
                 }
+                return true;
+            });
+
+            if (stop_reader_.load(loia::MemoryOrder::Acquire) || fatal_.load(loia::MemoryOrder::Acquire)) {
+                return false;
             }
-            return true;
-        } catch (...) {
-            stop_reader_.store(true, loia::MemoryOrder::Release);
-            queue_cv_.notify_all();
-            post_reader_failure("stdin reader queue failure");
-            return false;
+
+            if (!state->queue.try_push_back(loia::move(event))) {
+                stop_reader_.store(true, loia::MemoryOrder::Release);
+                queue_cv_.notify_all();
+                post_reader_failure("stdin reader queue failure");
+                return false;
+            }
+            state->queued_bytes += line_bytes;
+            if (!state->drain_scheduled) {
+                state->drain_scheduled = true;
+                schedule = true;
+            }
         }
+
+        if (schedule) {
+            auto self = arc_from_this();
+            auto drain = [self]() { self->drain_step(); };
+            static_assert(sizeof(drain) <= EventLoop::Task::k_inline_bytes, "reader drain wakeup must fit inline in EventLoop::Task SBO");
+            if (!loop_.try_post(loia::move(drain))) {
+                {
+                    auto state = queue_state_.lock();
+                    state->drain_scheduled = false;
+                }
+                stop_reader_.store(true, loia::MemoryOrder::Release);
+                queue_cv_.notify_all();
+                post_reader_failure("stdin reader queue post failed");
+                return false;
+            }
+        }
+        return true;
     }
 
     void post_reader_failure(const char *reason) noexcept {
@@ -601,11 +711,7 @@ private:
             loia::ignore = ::fcntl(STDOUT_FILENO, F_SETFL, original_stdout_flags_ | O_NONBLOCK);
         }
 #endif
-        try {
-            writer_loop();
-        } catch (...) {
-            post_writer_failure("stdout writer exception");
-        }
+        writer_loop();
 #if !defined(_WIN32)
         if (original_stdout_flags_ >= 0) {
             loia::ignore = ::fcntl(STDOUT_FILENO, F_SETFL, original_stdout_flags_);
@@ -749,12 +855,38 @@ private:
         return write_all(message.data(), message.size());
     }
 
+    // Pre-builds the expected success wire line and pre-reserves bounded error/fallback
+    // buffers BEFORE any staged file is renamed to its destination. If allocation fails
+    // here, no file is visible yet so the caller aborts cleanly without exit 74.
+    static bool prepare_publication_report(PreparedPublicationReport &prep, const Json &id, const Json &success_payload, usize report_bound,
+                                           bool modern) noexcept {
+        const usize reserve_bytes = loia::min(report_bound, max_response_bytes);
+        if (!prep.wire_buffer.try_reserve(reserve_bytes) || !prep.text_buffer.try_reserve(reserve_bytes)) {
+            return false;
+        }
+        prep.id_json = music::dump_json(id);
+        prep.wrapper_fault = test_hooks_enabled() && loia::env::has("ENGRAVE_MCP_TEST_THROW_WRAPPER");
+        prep.success_wire.clear();
+        if (auto built = make_tool_result(success_payload, true)) {
+            Json result = loia::move(*built);
+            if (modern) add_modern_result_fields(result);
+            auto wire = music::dump_json(json_obj({{"jsonrpc", "2.0"}, {"id", id}, {"result", loia::move(result)}}));
+            wire.push_back('\n');
+            if (wire.size() > max_response_bytes) return false;
+            prep.success_wire = loia::move(wire);
+        } else {
+            prep.wrapper_fault = true;
+        }
+        prep.prepared = true;
+        return true;
+    }
+
     // Called synchronously on the owner or audio lane while a PublicationScope
-    // holds active_publications. Serializes JSON unlocked, then acquires only
-    // stdout_mutex for the raw write. On terminal failure, fences closing and
-    // returns the reason so the caller can release its publication token and
-    // task count before calling post_writer_failure(reason).
-    const char *publish_report(const Json &id, Json payload, bool modern) noexcept {
+    // holds active_publications. Performs zero heap allocations: emits either the
+    // pre-built success wire line or serializes into the pre-reserved bounded buffer.
+    // On terminal failure, fences closing and returns the reason so the caller can
+    // release its publication token and task count before calling post_writer_failure.
+    const char *publish_report(PreparedPublicationReport &prep, const PublishedReport &report, bool modern) noexcept {
         auto fence_failure = [this](const char *reason) noexcept {
             publication_gate.mark_closing();
             {
@@ -765,44 +897,68 @@ private:
             out_cv_.notify_all();
             return reason;
         };
-        try {
-            if (payload.is_null()) return fence_failure("published report unavailable");
-            Json result;
-            try {
-                result = make_tool_result(payload, true);
-            } catch (...) {
-                Json paths = make_array();
-                if (const auto *artifacts = payload["artifacts"].try_array()) {
-                    loia::JsonArray list;
-                    list.reserve(artifacts->size());
-                    for (const auto &a : *artifacts) list.push_back(json_at(a, "path"));
-                    paths = Json(loia::move(list));
-                } else {
-                    paths = json_value<Json>(json_at(payload, "error"), "published_artifacts", make_array());
-                }
-                result = make_tool_result(json_obj({{"ok", false},
-                                                    {"error", json_obj({{"code", json_enum_name(api::HostErrorCode::ENGINE_FAILURE)},
-                                                                        {"message", "Completed export wrapper failed"},
-                                                                        {"published_artifacts", loia::move(paths)}})}}));
-            }
-            if (modern) add_modern_result_fields(result);
-            auto wire = music::dump_json(json_obj({{"jsonrpc", "2.0"}, {"id", id}, {"result", loia::move(result)}}));
-            wire.push_back('\n');
-            if (wire.size() > max_response_bytes) return fence_failure("published report exceeds limit");
-            bool written = false;
-            {
-                auto stdout_lock = publication_gate.stdout_mutex.lock();
-                StdoutWriteScope write_scope;
-                if (write_scope.enter()) {
-                    written = write_report_bytes(wire);
-                    if (!written) write_scope.failed = true;
-                }
-            }
-            if (!written) return fence_failure("stdout write failed");
-            return nullptr;
-        } catch (...) {
-            return fence_failure("cannot construct published report");
+        if (!prep.prepared || report.kind == PublishedReport::Kind::UNAVAILABLE) {
+            return fence_failure("published report unavailable");
         }
+        loia::StrView wire;
+        if (report.kind == PublishedReport::Kind::SUCCESS && !prep.wrapper_fault && !prep.success_wire.empty()) {
+            wire = prep.success_wire;
+        } else {
+            const bool fallback = prep.wrapper_fault || report.kind == PublishedReport::Kind::SUCCESS;
+            const loia::StrView code = fallback ? json_enum_name(api::HostErrorCode::ENGINE_FAILURE) : report.error_code;
+            const loia::StrView message = fallback ? loia::StrView("Completed export wrapper failed") : report.error_message;
+
+            BoundedJsonBuf structured(prep.text_buffer);
+            bool ok = structured.append_raw(R"({"error":{"code":)") && structured.append_json_string(code) &&
+                      structured.append_raw(R"(,"message":)") && structured.append_json_string(message);
+            if (ok && !report.published_artifacts.empty()) {
+                ok = structured.append_raw(R"(,"published_artifacts":[)");
+                for (usize i = 0; ok && i < report.published_artifacts.size(); ++i) {
+                    if (i > 0) ok = structured.append_char(',');
+                    if (ok) ok = structured.append_json_string(report.published_artifacts[i]);
+                }
+                if (ok) ok = structured.append_char(']');
+            }
+            if (ok) ok = structured.append_raw(R"(},"ok":false})");
+            if (!ok) return fence_failure("cannot construct published report");
+
+            BoundedJsonBuf out(prep.wire_buffer);
+            ok = out.append_raw(R"({"id":)") && out.append_raw(prep.id_json) && out.append_raw(R"(,"jsonrpc":"2.0","result":{)");
+            if (ok && modern) {
+                ok = out.append_raw(R"("_meta":{"io.modelcontextprotocol/serverInfo":{"name":"engrave-mcp","version":)") &&
+                     out.append_json_string(host_version) && out.append_raw(R"(}},)");
+            }
+            if (ok) ok = out.append_raw(R"("content":[{"text":)");
+            if (ok) {
+                if (prep.text_buffer.size() <= (256u * 1024u)) {
+                    ok = out.append_json_string(prep.text_buffer);
+                } else {
+                    ok = out.append_char('"') && out.append_json_escaped(code) && out.append_raw(": ") &&
+                         out.append_json_escaped(message) && out.append_char('"');
+                }
+            }
+            if (ok) ok = out.append_raw(R"(,"type":"text"}],"isError":true,)");
+            if (ok && modern) ok = out.append_raw(R"("resultType":"complete",)");
+            if (ok) {
+                ok = out.append_raw(R"("structuredContent":)") && out.append_raw(prep.text_buffer) && out.append_raw("}}\n");
+            }
+            if (!ok || prep.wire_buffer.size() > max_response_bytes) {
+                return fence_failure("cannot construct published report");
+            }
+            wire = prep.wire_buffer;
+        }
+        if (wire.size() > max_response_bytes) return fence_failure("published report exceeds limit");
+        bool written = false;
+        {
+            auto stdout_lock = publication_gate.stdout_mutex.lock();
+            StdoutWriteScope write_scope;
+            if (write_scope.enter()) {
+                written = write_report_bytes(wire);
+                if (!written) write_scope.failed = true;
+            }
+        }
+        if (!written) return fence_failure("stdout write failed");
+        return nullptr;
     }
 
     bool write_all(const char *data, usize size) noexcept {
@@ -1043,7 +1199,7 @@ private:
 
     bool commit_output(usize reserved, loia::String &message) noexcept {
         const usize actual = message.size();
-        try {
+        {
             auto out = out_state_.lock();
             if (out->abort || writer_abort_.load(loia::MemoryOrder::Acquire)) {
                 if (out->budget_used >= reserved) {
@@ -1056,9 +1212,7 @@ private:
                 }
                 return false;
             }
-            try {
-                out->messages.push_back({loia::move(message)});
-            } catch (...) {
+            if (!out->messages.try_push_back({loia::move(message)})) {
                 if (out->budget_used >= reserved) {
                     out->budget_used -= reserved;
                 } else {
@@ -1075,8 +1229,6 @@ private:
                 out->budget_used = 0;
             }
             out->budget_used += actual;
-        } catch (...) {
-            return false;
         }
         out_cv_.notify_one();
         return true;
@@ -1129,16 +1281,8 @@ private:
             return;
         }
 
-        loia::String wire;
-        try {
-            wire = music::dump_json(value);
-            wire.push_back('\n');
-        } catch (...) {
-            release_output_reservation(max_response_bytes);
-            fatal_shutdown("cannot serialise MCP response");
-            if (on_done) on_done(WireStatus::FAILED);
-            return;
-        }
+        loia::String wire = music::dump_json(value);
+        wire.push_back('\n');
 
         if (wire.size() > max_response_bytes) {
             release_output_reservation(max_response_bytes);
@@ -1155,41 +1299,31 @@ private:
     }
 
     void send_result_status(const Json &id, Json result, bool modern, UniqueFn<void(WireStatus)> on_done) noexcept {
-        try {
-            if (modern) add_modern_result_fields(result);
-            loia::JsonObject response = loia::JsonObject::sorted();
-            response.set("jsonrpc", "2.0");
-            response.set("id", id);
-            response.set("result", loia::move(result));
-            send_wire(Json(loia::move(response)), loia::move(on_done));
-        } catch (...) {
-            fatal_shutdown("cannot build MCP result response");
-            if (on_done) on_done(WireStatus::FAILED);
-        }
+        if (modern) add_modern_result_fields(result);
+        loia::JsonObject response = loia::JsonObject::sorted();
+        response.set("jsonrpc", "2.0");
+        response.set("id", id);
+        response.set("result", loia::move(result));
+        send_wire(Json(loia::move(response)), loia::move(on_done));
     }
 
     void send_error(const Json &id, int code, loia::StrView message, Json data, UniqueFn<void(bool)> on_done) noexcept {
-        try {
-            loia::JsonObject err_obj = loia::JsonObject::sorted();
-            err_obj.set("code", code);
-            err_obj.set("message", message);
-            if (!data.is_null()) err_obj.set("data", loia::move(data));
+        loia::JsonObject err_obj = loia::JsonObject::sorted();
+        err_obj.set("code", code);
+        err_obj.set("message", message);
+        if (!data.is_null()) err_obj.set("data", loia::move(data));
 
-            loia::JsonObject error = loia::JsonObject::sorted();
-            error.set("jsonrpc", "2.0");
-            error.set("id", is_valid_id(id) ? id : Json(nullptr));
-            error.set("error", Json(loia::move(err_obj)));
-            auto self = arc_from_this();
-            send_wire(Json(loia::move(error)), [self, on_done = loia::move(on_done)](WireStatus status) mutable {
-                if (status == WireStatus::TOO_LARGE) {
-                    self->fatal_shutdown("MCP error response exceeded the 16 MiB limit");
-                }
-                if (on_done) on_done(status == WireStatus::OK);
-            });
-        } catch (...) {
-            fatal_shutdown("cannot build MCP error response");
-            if (on_done) on_done(false);
-        }
+        loia::JsonObject error = loia::JsonObject::sorted();
+        error.set("jsonrpc", "2.0");
+        error.set("id", is_valid_id(id) ? id : Json(nullptr));
+        error.set("error", Json(loia::move(err_obj)));
+        auto self = arc_from_this();
+        send_wire(Json(loia::move(error)), [self, on_done = loia::move(on_done)](WireStatus status) mutable {
+            if (status == WireStatus::TOO_LARGE) {
+                self->fatal_shutdown("MCP error response exceeded the 16 MiB limit");
+            }
+            if (on_done) on_done(status == WireStatus::OK);
+        });
     }
 
     void send_error(const Json &id, int code, loia::StrView message, UniqueFn<void(bool)> on_done) noexcept {
@@ -1227,10 +1361,8 @@ private:
             maybe_finish_graceful();
             return;
         }
-        try {
-            auto self = arc_from_this();
-            loop_.post([self]() { self->drain_step(); });
-        } catch (...) {
+        auto self = arc_from_this();
+        if (!loop_.try_post([self]() { self->drain_step(); })) {
             {
                 auto state = queue_state_.lock();
                 state->drain_scheduled = false;
@@ -1249,58 +1381,56 @@ private:
             maybe_finish_graceful();
             return;
         }
-        try {
-            usize processed = 0;
-            auto self = arc_from_this();
-            for (;;) {
-                ReaderEvent event;
+        usize processed = 0;
+        auto self = arc_from_this();
+        for (;;) {
+            ReaderEvent event;
+            {
+                auto state = queue_state_.lock();
+                if (fatal_.load(loia::MemoryOrder::Acquire) || state->queue.empty()) {
+                    state->drain_scheduled = false;
+                    break;
+                }
+
+                event = loia::move(state->queue.front());
+                state->queue.pop_front();
+                if (event.kind == ReaderEvent::Kind::LINE) {
+                    state->queued_bytes -= event.data.size();
+                }
+            }
+            queue_cv_.notify_all();
+
+            in_drain_call_ = true;
+            drain_completed_sync_ = false;
+            drain_continue_ = false;
+            process_event(event, [self](bool cont) { self->on_drain_event_done(cont); });
+            in_drain_call_ = false;
+
+            if (!drain_completed_sync_) {
+                // Suspended on output backpressure; drain_scheduled stays true until resumed.
+                return;
+            }
+            if (!drain_continue_) {
                 {
                     auto state = queue_state_.lock();
-                    if (fatal_.load(loia::MemoryOrder::Acquire) || state->queue.empty()) {
-                        state->drain_scheduled = false;
-                        break;
-                    }
-
-                    event = loia::move(state->queue.front());
-                    state->queue.pop_front();
-                    if (event.kind == ReaderEvent::Kind::LINE) {
-                        state->queued_bytes -= event.data.size();
-                    }
+                    state->drain_scheduled = false;
                 }
-                queue_cv_.notify_all();
+                break;
+            }
 
-                in_drain_call_ = true;
-                drain_completed_sync_ = false;
-                drain_continue_ = false;
-                process_event(event, [self](bool cont) { self->on_drain_event_done(cont); });
-                in_drain_call_ = false;
-
-                if (!drain_completed_sync_) {
-                    // Suspended on output backpressure; drain_scheduled stays true until resumed.
-                    return;
-                }
-                if (!drain_continue_) {
+            if (++processed >= drain_batch) {
+                // Yield so queued owner completions and timers run even
+                // while input is continuously available.
+                if (!loop_.try_post([self]() { self->drain_step(); })) {
                     {
                         auto state = queue_state_.lock();
                         state->drain_scheduled = false;
                     }
-                    break;
+                    fatal_shutdown("MCP input dispatch failed");
+                    maybe_finish_graceful();
                 }
-
-                if (++processed >= drain_batch) {
-                    // Yield so queued owner completions and timers run even
-                    // while input is continuously available.
-                    loop_.post([self]() { self->drain_step(); });
-                    return;
-                }
+                return;
             }
-        } catch (...) {
-            in_drain_call_ = false;
-            {
-                auto state = queue_state_.lock();
-                state->drain_scheduled = false;
-            }
-            fatal_shutdown("MCP input dispatch failed");
         }
 
         maybe_finish_graceful();
@@ -1367,271 +1497,244 @@ private:
             return;
         }
 
-        try {
-            const loia::JsonRef id_ref = req["id"];
-            auto fallback_id = [&]() -> Json { return is_valid_id(id_ref) ? *id_ref.ptr() : Json(nullptr); };
+        const loia::JsonRef id_ref = req["id"];
+        auto fallback_id = [&]() -> Json { return is_valid_id(id_ref) ? *id_ref.ptr() : Json(nullptr); };
 
-            if (const auto version = req["jsonrpc"].try_str(); !version || *version != "2.0") {
-                send_error(fallback_id(), -32600, "Invalid Request: invalid or missing jsonrpc version", loia::move(on_done));
-                return;
-            }
+        if (const auto version = req["jsonrpc"].try_str(); !version || *version != "2.0") {
+            send_error(fallback_id(), -32600, "Invalid Request: invalid or missing jsonrpc version", loia::move(on_done));
+            return;
+        }
 
-            const auto method_sv = req["method"].try_str();
-            if (!method_sv) {
-                send_error(fallback_id(), -32600, "Invalid Request: method must be a string", loia::move(on_done));
-                return;
-            }
+        const auto method_sv = req["method"].try_str();
+        if (!method_sv) {
+            send_error(fallback_id(), -32600, "Invalid Request: method must be a string", loia::move(on_done));
+            return;
+        }
 
-            loia::String method(*method_sv);
+        loia::String method(*method_sv);
 
-            if (!id_ref) {
-                if (method == "notifications/initialized") {
-                    if (state_ == ServerState::INITIALIZED_PENDING) {
-                        state_ = ServerState::READY;
-                    }
-                } else if (method == "notifications/cancelled") {
-                    handle_cancelled(req);
+        if (!id_ref) {
+            if (method == "notifications/initialized") {
+                if (state_ == ServerState::INITIALIZED_PENDING) {
+                    state_ = ServerState::READY;
                 }
-                on_done(true);
+            } else if (method == "notifications/cancelled") {
+                handle_cancelled(req);
+            }
+            on_done(true);
+            return;
+        }
+
+        if (!is_valid_id(id_ref)) {
+            send_error(nullptr, -32600, "Invalid Request: id must be a string or integer", loia::move(on_done));
+            return;
+        }
+        const Json &id = *id_ref.ptr();
+
+        for (const auto &call : inflight_) {
+            if (call->id == id) {
+                // The original request still owns this id. Returning the
+                // duplicate with a null id avoids two responses that
+                // claim the same request id.
+                send_error(nullptr, -32600, "Invalid Request: request id is already in flight", loia::move(on_done));
+                return;
+            }
+        }
+
+        Json params = make_object();
+        if (const loia::JsonRef req_params = req["params"]) {
+            if (!req_params.is_object()) {
+                send_error(id, -32602, "Invalid params: must be an object", loia::move(on_done));
+                return;
+            }
+            params = *req_params.ptr();
+        }
+
+        const loia::JsonRef meta = params["_meta"];
+        if (meta && !meta.is_object()) {
+            send_error(id, -32602, "Invalid params: _meta must be an object", loia::move(on_done));
+            return;
+        }
+        const bool modern = method == "server/discover" || (method != "initialize" && meta && has_modern_meta_key(meta));
+        if (modern) {
+            if (!meta) {
+                send_error(id, -32602, "Invalid params: _meta object required", loia::move(on_done));
+                return;
+            }
+            const auto requested = meta[protocol_version_key].try_str();
+            if (!requested) {
+                send_error(id, -32602, "Invalid params: _meta protocol version string required", loia::move(on_done));
+                return;
+            }
+            if (*requested != modern_version) {
+                Json data = json_obj({{"supported", supported_versions()}, {"requested", *requested}});
+                send_error(id, -32022, "Unsupported protocol version", loia::move(data), loia::move(on_done));
+                return;
+            }
+            if (!meta[client_capabilities_key].is_object()) {
+                send_error(id, -32602, "Invalid params: _meta client capabilities object required", loia::move(on_done));
+                return;
+            }
+            if (const loia::JsonRef client_info = meta[client_info_key]; client_info && !valid_client_info(client_info)) {
+                send_error(id, -32602, "Invalid params: _meta client info requires name and version strings", loia::move(on_done));
+                return;
+            }
+            if (const loia::JsonRef log_level = meta[log_level_key]; log_level && !valid_log_level(log_level)) {
+                send_error(id, -32602, "Invalid params: _meta logLevel must be a valid logging level", loia::move(on_done));
+                return;
+            }
+        }
+
+        if (method == "server/discover") {
+            const auto instructions = server_instructions();
+            Json result = json_obj({{"supportedVersions", supported_versions()},
+                                    {"capabilities", json_obj({{"tools", make_object()}})},
+                                    {"instructions", instructions}});
+            add_modern_result_fields(result);
+            add_cache_fields(result);
+            send_result(id, loia::move(result), loia::move(on_done));
+            return;
+        }
+
+        if (method == "initialize") {
+            if (state_ != ServerState::UNINITIALIZED) {
+                send_error(id, -32600, "Server already initialized", loia::move(on_done));
+                return;
+            }
+            const auto proto_ver = params["protocolVersion"].try_str();
+            if (!proto_ver) {
+                send_error(id, -32602, "Invalid params: protocolVersion string required", loia::move(on_done));
+                return;
+            }
+            if (!params["capabilities"].is_object()) {
+                send_error(id, -32602, "Invalid params: capabilities object required", loia::move(on_done));
+                return;
+            }
+            const loia::JsonRef client_info = params["clientInfo"];
+            if (!client_info.is_object()) {
+                send_error(id, -32602, "Invalid params: clientInfo object required", loia::move(on_done));
+                return;
+            }
+            if (!valid_client_info(client_info)) {
+                send_error(id, -32602, "Invalid params: clientInfo name and version strings required", loia::move(on_done));
                 return;
             }
 
-            if (!is_valid_id(id_ref)) {
-                send_error(nullptr, -32600, "Invalid Request: id must be a string or integer", loia::move(on_done));
+            loia::StrView version = *proto_ver;
+            if (version != oldest_legacy_version) version = latest_legacy_version;
+            const auto instructions = server_instructions();
+            Json result = json_obj({{"protocolVersion", version},
+                                    {"capabilities", json_obj({{"tools", make_object()}})},
+                                    {"serverInfo", server_info()},
+                                    {"instructions", instructions}});
+            auto self = arc_from_this();
+            send_result(id, loia::move(result), [self, on_done = loia::move(on_done)](bool ok) mutable {
+                if (ok) self->state_ = ServerState::INITIALIZED_PENDING;
+                if (on_done) on_done(ok);
+            });
+            return;
+        }
+
+        if (method == "ping") {
+            Json result = make_object();
+            if (modern) add_modern_result_fields(result);
+            send_result(id, loia::move(result), loia::move(on_done));
+            return;
+        }
+
+        if (method == "tools/list") {
+            if (!modern && state_ != ServerState::READY) {
+                send_error(id, -32600, "Tools available only after initialized notification", loia::move(on_done));
                 return;
             }
-            const Json &id = *id_ref.ptr();
 
-            for (const auto &call : inflight_) {
-                if (call->id == id) {
-                    // The original request still owns this id. Returning the
-                    // duplicate with a null id avoids two responses that
-                    // claim the same request id.
-                    send_error(nullptr, -32600, "Invalid Request: request id is already in flight", loia::move(on_done));
-                    return;
-                }
+            Json tools_raw = list_tools_();
+            Json tools_list = make_array();
+            if (tools_raw.is_array()) {
+                tools_list = loia::move(tools_raw);
+            } else if (const loia::JsonRef nested = tools_raw["tools"]; nested.is_array()) {
+                tools_list = *nested.ptr();
             }
 
-            Json params = make_object();
-            if (const loia::JsonRef req_params = req["params"]) {
-                if (!req_params.is_object()) {
-                    send_error(id, -32602, "Invalid params: must be an object", loia::move(on_done));
-                    return;
-                }
-                params = *req_params.ptr();
-            }
-
-            const loia::JsonRef meta = params["_meta"];
-            if (meta && !meta.is_object()) {
-                send_error(id, -32602, "Invalid params: _meta must be an object", loia::move(on_done));
-                return;
-            }
-            const bool modern = method == "server/discover" || (method != "initialize" && meta && has_modern_meta_key(meta));
+            Json result = json_obj({{"tools", loia::move(tools_list)}});
             if (modern) {
-                if (!meta) {
-                    send_error(id, -32602, "Invalid params: _meta object required", loia::move(on_done));
-                    return;
-                }
-                const auto requested = meta[protocol_version_key].try_str();
-                if (!requested) {
-                    send_error(id, -32602, "Invalid params: _meta protocol version string required", loia::move(on_done));
-                    return;
-                }
-                if (*requested != modern_version) {
-                    Json data = json_obj({{"supported", supported_versions()}, {"requested", *requested}});
-                    send_error(id, -32022, "Unsupported protocol version", loia::move(data), loia::move(on_done));
-                    return;
-                }
-                if (!meta[client_capabilities_key].is_object()) {
-                    send_error(id, -32602, "Invalid params: _meta client capabilities object required", loia::move(on_done));
-                    return;
-                }
-                if (const loia::JsonRef client_info = meta[client_info_key]; client_info && !valid_client_info(client_info)) {
-                    send_error(id, -32602, "Invalid params: _meta client info requires name and version strings", loia::move(on_done));
-                    return;
-                }
-                if (const loia::JsonRef log_level = meta[log_level_key]; log_level && !valid_log_level(log_level)) {
-                    send_error(id, -32602, "Invalid params: _meta logLevel must be a valid logging level", loia::move(on_done));
-                    return;
-                }
-            }
-
-            if (method == "server/discover") {
-                const auto instructions = server_instructions();
-                Json result = json_obj({{"supportedVersions", supported_versions()},
-                                        {"capabilities", json_obj({{"tools", make_object()}})},
-                                        {"instructions", instructions}});
                 add_modern_result_fields(result);
                 add_cache_fields(result);
-                send_result(id, loia::move(result), loia::move(on_done));
-                return;
             }
-
-            if (method == "initialize") {
-                if (state_ != ServerState::UNINITIALIZED) {
-                    send_error(id, -32600, "Server already initialized", loia::move(on_done));
-                    return;
-                }
-                const auto proto_ver = params["protocolVersion"].try_str();
-                if (!proto_ver) {
-                    send_error(id, -32602, "Invalid params: protocolVersion string required", loia::move(on_done));
-                    return;
-                }
-                if (!params["capabilities"].is_object()) {
-                    send_error(id, -32602, "Invalid params: capabilities object required", loia::move(on_done));
-                    return;
-                }
-                const loia::JsonRef client_info = params["clientInfo"];
-                if (!client_info.is_object()) {
-                    send_error(id, -32602, "Invalid params: clientInfo object required", loia::move(on_done));
-                    return;
-                }
-                if (!valid_client_info(client_info)) {
-                    send_error(id, -32602, "Invalid params: clientInfo name and version strings required", loia::move(on_done));
-                    return;
-                }
-
-                loia::StrView version = *proto_ver;
-                if (version != oldest_legacy_version) version = latest_legacy_version;
-                const auto instructions = server_instructions();
-                Json result = json_obj({{"protocolVersion", version},
-                                        {"capabilities", json_obj({{"tools", make_object()}})},
-                                        {"serverInfo", server_info()},
-                                        {"instructions", instructions}});
-                auto self = arc_from_this();
-                send_result(id, loia::move(result), [self, on_done = loia::move(on_done)](bool ok) mutable {
-                    if (ok) self->state_ = ServerState::INITIALIZED_PENDING;
-                    if (on_done) on_done(ok);
-                });
-                return;
-            }
-
-            if (method == "ping") {
-                Json result = make_object();
-                if (modern) add_modern_result_fields(result);
-                send_result(id, loia::move(result), loia::move(on_done));
-                return;
-            }
-
-            if (method == "tools/list") {
-                if (!modern && state_ != ServerState::READY) {
-                    send_error(id, -32600, "Tools available only after initialized notification", loia::move(on_done));
-                    return;
-                }
-
-                Json tools_raw;
-                bool list_tools_failed = false;
-                loia::String list_tools_error;
-                try {
-                    tools_raw = list_tools_();
-                } catch (const std::exception &e) {
-                    list_tools_failed = true;
-                    list_tools_error = loia::String("Tool list callback error: ") + e.what();
-                } catch (...) {
-                    list_tools_failed = true;
-                    list_tools_error = "Unknown tool list callback error";
-                }
-                if (list_tools_failed) {
-                    send_error(id, -32603, list_tools_error, loia::move(on_done));
-                    return;
-                }
-
-                Json tools_list = make_array();
-                if (tools_raw.is_array()) {
-                    tools_list = loia::move(tools_raw);
-                } else if (const loia::JsonRef nested = tools_raw["tools"]; nested.is_array()) {
-                    tools_list = *nested.ptr();
-                }
-
-                Json result = json_obj({{"tools", loia::move(tools_list)}});
-                if (modern) {
-                    add_modern_result_fields(result);
-                    add_cache_fields(result);
-                }
-                send_result(id, loia::move(result), loia::move(on_done));
-                return;
-            }
-
-            if (method == "tools/call") {
-                if (!modern && state_ != ServerState::READY) {
-                    send_error(id, -32600, "Tools available only after initialized notification", loia::move(on_done));
-                    return;
-                }
-                const auto tool_name_sv = params["name"].try_str();
-                if (!tool_name_sv) {
-                    send_error(id, -32602, "Invalid params: tool name required and must be a string", loia::move(on_done));
-                    return;
-                }
-
-                loia::String tool_name(*tool_name_sv);
-                Json arguments = make_object();
-                if (const loia::JsonRef args_ref = params["arguments"]) {
-                    if (!args_ref.is_object()) {
-                        send_error(id, -32602, "Invalid params: arguments must be an object", loia::move(on_done));
-                        return;
-                    }
-                    arguments = *args_ref.ptr();
-                }
-
-                if (inflight_.size() >= max_inflight_calls) {
-                    send_error(id, -32000, "Server overload: 64 outstanding tool calls already in flight", loia::move(on_done));
-                    return;
-                }
-
-                if (!tool_exists_(tool_name)) {
-                    send_error(id, -32602, loia::String("Unknown tool: ") + tool_name, loia::move(on_done));
-                    return;
-                }
-
-                start_tool_call(id, loia::move(tool_name), loia::move(arguments), modern, loia::move(on_done));
-                return;
-            }
-
-            send_error(id, -32601, loia::String("Method not found: ") + method, loia::move(on_done));
+            send_result(id, loia::move(result), loia::move(on_done));
             return;
-        } catch (...) {
-            Json protocol_error_id = nullptr;
-            if (const loia::JsonRef id_ref = req["id"]; is_valid_id(id_ref)) {
-                protocol_error_id = *id_ref.ptr();
-            }
-            send_error(protocol_error_id, -32603, "Internal error", loia::move(on_done));
         }
+
+        if (method == "tools/call") {
+            if (!modern && state_ != ServerState::READY) {
+                send_error(id, -32600, "Tools available only after initialized notification", loia::move(on_done));
+                return;
+            }
+            const auto tool_name_sv = params["name"].try_str();
+            if (!tool_name_sv) {
+                send_error(id, -32602, "Invalid params: tool name required and must be a string", loia::move(on_done));
+                return;
+            }
+
+            loia::String tool_name(*tool_name_sv);
+            Json arguments = make_object();
+            if (const loia::JsonRef args_ref = params["arguments"]) {
+                if (!args_ref.is_object()) {
+                    send_error(id, -32602, "Invalid params: arguments must be an object", loia::move(on_done));
+                    return;
+                }
+                arguments = *args_ref.ptr();
+            }
+
+            if (inflight_.size() >= max_inflight_calls) {
+                send_error(id, -32000, "Server overload: 64 outstanding tool calls already in flight", loia::move(on_done));
+                return;
+            }
+
+            if (!tool_exists_(tool_name)) {
+                send_error(id, -32602, loia::String("Unknown tool: ") + tool_name, loia::move(on_done));
+                return;
+            }
+
+            start_tool_call(id, loia::move(tool_name), loia::move(arguments), modern, loia::move(on_done));
+            return;
+        }
+
+        send_error(id, -32601, loia::String("Method not found: ") + method, loia::move(on_done));
     }
 
     void schedule_watchdog_fallback(CallStatePtr target, loia::Duration delay) noexcept {
-        try {
-            auto self = arc_from_this();
-            auto tick = [self, target]() mutable {
-                if (publication_gate.closing.load(loia::MemoryOrder::Acquire) ||
-                    target->execution->state.load(loia::MemoryOrder::Acquire) != ExecutionState::WATCHDOG_TERMINATING) {
-                    return;
-                }
-                if (!target->watchdog_barrier_done && !target->watchdog_barrier_path.empty() &&
-                    !engrave::fs::exists(target->watchdog_barrier_path)) {
-                    self->schedule_watchdog_fallback(loia::move(target), loia::Duration::ms(1));
-                    return;
-                }
-                target->watchdog_barrier_done = true;
-                {
-                    auto gate = publication_gate.state.lock();
-                    if (!publication_gate.closing.load(loia::MemoryOrder::Acquire) && gate->active_publications == 0 &&
-                        gate->active_stdout_writes == 0) {
-                        if (target->execution->state.load(loia::MemoryOrder::Acquire) == ExecutionState::WATCHDOG_TERMINATING) {
-                            std::_Exit(70);
-                        }
-                        return;
-                    }
-                }
-                if (!target->watchdog_logged_wait && test_hooks_enabled()) {
-                    target->watchdog_logged_wait = true;
-                    loia::eprintln("WATCHDOG_LOCK_WAITING");
-                }
+        auto self = arc_from_this();
+        auto tick = [self, target]() mutable {
+            if (publication_gate.closing.load(loia::MemoryOrder::Acquire) ||
+                target->execution->state.load(loia::MemoryOrder::Acquire) != ExecutionState::WATCHDOG_TERMINATING) {
+                return;
+            }
+            if (!target->watchdog_barrier_done && !target->watchdog_barrier_path.empty() &&
+                !engrave::fs::exists(target->watchdog_barrier_path)) {
                 self->schedule_watchdog_fallback(loia::move(target), loia::Duration::ms(1));
-            };
-            static_assert(sizeof(tick) <= EventLoop::Task::k_inline_bytes,
-                          "watchdog fallback timer closure must fit inline in EventLoop::Task SBO");
-            loia::ignore = loop_.schedule_after(delay, loia::move(tick));
-        } catch (...) {
+                return;
+            }
+            target->watchdog_barrier_done = true;
+            {
+                auto gate = publication_gate.state.lock();
+                if (!publication_gate.closing.load(loia::MemoryOrder::Acquire) && gate->active_publications == 0 &&
+                    gate->active_stdout_writes == 0) {
+                    if (target->execution->state.load(loia::MemoryOrder::Acquire) == ExecutionState::WATCHDOG_TERMINATING) {
+                        std::_Exit(70);
+                    }
+                    return;
+                }
+            }
+            if (!target->watchdog_logged_wait && test_hooks_enabled()) {
+                target->watchdog_logged_wait = true;
+                loia::eprintln("WATCHDOG_LOCK_WAITING");
+            }
+            self->schedule_watchdog_fallback(loia::move(target), loia::Duration::ms(1));
+        };
+        static_assert(sizeof(tick) <= EventLoop::Task::k_inline_bytes,
+                      "watchdog fallback timer closure must fit inline in EventLoop::Task SBO");
+        if (!loop_.try_schedule_after(delay, loia::move(tick))) {
             if (!publication_gate.closing.load(loia::MemoryOrder::Acquire) &&
                 target->execution->state.load(loia::MemoryOrder::Acquire) == ExecutionState::WATCHDOG_TERMINATING) {
                 auto gate = publication_gate.state.lock();
@@ -1644,147 +1747,154 @@ private:
     }
 
     void handle_cancelled(const Json &req) noexcept {
-        try {
-            const loia::JsonRef request_id_ref = req["params"]["requestId"];
-            if (!is_valid_id(request_id_ref)) {
-                return;
-            }
+        const loia::JsonRef request_id_ref = req["params"]["requestId"];
+        if (!is_valid_id(request_id_ref)) {
+            return;
+        }
 
-            // Terminal cancellation is cooperative: it only takes effect
-            // before the tool callback yields its result. Once on_tool_outcome
-            // runs it clears the cancel slot, so a late notifications/cancelled
-            // can neither discard the payload nor replace it with an error.
-            const Json &request_id = *request_id_ref.ptr();
-            loia::Optional<CallStatePtr> target;
-            for (const auto &call : inflight_) {
-                if (call->id == request_id) {
-                    target = call;
-                    break;
-                }
+        // Terminal cancellation is cooperative: it only takes effect
+        // before the tool callback yields its result. Once on_tool_outcome
+        // runs it clears the cancel slot, so a late notifications/cancelled
+        // can neither discard the payload nor replace it with an error.
+        const Json &request_id = *request_id_ref.ptr();
+        loia::Optional<CallStatePtr> target;
+        for (const auto &call : inflight_) {
+            if (call->id == request_id) {
+                target = call;
+                break;
             }
+        }
 
-            if (target) {
-                auto &call = *target;
-                const bool first = !call->cancel_requested;
-                call->cancel_requested = true;
-                {
-                    auto response = call->execution->response.lock();
-                    response->cancel_before_publication = true;
-                }
-                publication_gate.notify_state_change();
-                call->cancel->emit();
-                if (first && call->live_export && !call->tool_finished &&
-                    call->execution->state.load(loia::MemoryOrder::Acquire) == ExecutionState::EXECUTING) {
-                    const auto watchdog_timeout = test_hook_ms("ENGRAVE_MCP_TEST_WATCHDOG_MS", 1, loia::Duration::s(5));
-                    auto self = arc_from_this();
-                    auto fire_watchdog = [self, target = call]() {
-                        if (target->tool_finished || target->response_started ||
-                            target->execution->state.load(loia::MemoryOrder::Acquire) != ExecutionState::EXECUTING) {
-                            return;
-                        }
-                        auto running = ExecutionState::EXECUTING;
-                        if (!target->execution->state.compare_exchange_strong(running, ExecutionState::WATCHDOG_TERMINATING,
-                                                                              loia::MemoryOrder::AcqRel)) {
-                            return;
-                        }
-                        publication_gate.notify_state_change();
-                        if (test_hooks_enabled()) {
-                            loia::eprintln("WATCHDOG_CLAIMED");
-                        }
-                        target->response_started = true;
-                        // Decoupled exit waits for all committed reports. The
-                        // identity check still prevents an old exit killing new work.
-                        const auto barrier = test_hooks_enabled() ? loia::env::get("ENGRAVE_MCP_TEST_WATCHDOG_BARRIER") : loia::nullopt;
-                        const loia::String barrier_path = barrier ? *barrier : loia::String{};
-                        const loia::Duration settle = test_hook_ms("ENGRAVE_MCP_TEST_WATCHDOG_SETTLE_MS", 0, loia::Duration::ms(250));
-                        const bool spawned = loia::Thread::spawn_detached([execution = target->execution, barrier_path, settle] {
-                            // The barrier replaces the settle delay so tests can order the
-                            // fence check after another request's publication starts.
-                            if (barrier_path.empty()) {
-                                loia::this_thread::sleep_for(settle);
-                            } else {
-                                while (!engrave::fs::exists(barrier_path)) {
-                                    loia::this_thread::sleep_for(loia::Duration::ms(1));
-                                }
+        if (target) {
+            auto &call = *target;
+            const bool first = !call->cancel_requested;
+            call->cancel_requested = true;
+            {
+                auto response = call->execution->response.lock();
+                response->cancel_before_publication = true;
+            }
+            publication_gate.notify_state_change();
+            call->cancel->emit();
+            if (first && call->live_export && !call->tool_finished &&
+                call->execution->state.load(loia::MemoryOrder::Acquire) == ExecutionState::EXECUTING) {
+                const auto watchdog_timeout = test_hook_ms("ENGRAVE_MCP_TEST_WATCHDOG_MS", 1, loia::Duration::s(5));
+                auto self = arc_from_this();
+                auto fire_watchdog = [self, target = call]() {
+                    if (target->tool_finished || target->response_started ||
+                        target->execution->state.load(loia::MemoryOrder::Acquire) != ExecutionState::EXECUTING) {
+                        return;
+                    }
+                    auto running = ExecutionState::EXECUTING;
+                    if (!target->execution->state.compare_exchange_strong(running, ExecutionState::WATCHDOG_TERMINATING,
+                                                                          loia::MemoryOrder::AcqRel)) {
+                        return;
+                    }
+                    publication_gate.notify_state_change();
+                    if (test_hooks_enabled()) {
+                        loia::eprintln("WATCHDOG_CLAIMED");
+                    }
+                    target->response_started = true;
+                    // Decoupled exit waits for all committed reports. The
+                    // identity check still prevents an old exit killing new work.
+                    const auto barrier = test_hooks_enabled() ? loia::env::get("ENGRAVE_MCP_TEST_WATCHDOG_BARRIER") : loia::nullopt;
+                    const loia::String barrier_path = barrier ? *barrier : loia::String{};
+                    const loia::Duration settle = test_hook_ms("ENGRAVE_MCP_TEST_WATCHDOG_SETTLE_MS", 0, loia::Duration::ms(250));
+                    const bool spawned = loia::Thread::spawn_detached([execution = target->execution, barrier_path, settle] {
+                        // The barrier replaces the settle delay so tests can order the
+                        // fence check after another request's publication starts.
+                        if (barrier_path.empty()) {
+                            loia::this_thread::sleep_for(settle);
+                        } else {
+                            while (!engrave::fs::exists(barrier_path)) {
+                                loia::this_thread::sleep_for(loia::Duration::ms(1));
                             }
-                            auto gate = publication_gate.state.lock();
-                            if (!publication_gate.closing.load(loia::MemoryOrder::Acquire) &&
-                                (gate->active_publications > 0 || gate->active_stdout_writes > 0)) {
-                                if (test_hooks_enabled()) {
-                                    loia::eprintln("WATCHDOG_LOCK_WAITING");
-                                }
-                                publication_gate.state_cv.wait(gate, [](const PublicationGate::State &s) {
-                                    return publication_gate.closing.load(loia::MemoryOrder::Acquire) ||
-                                           (s.active_publications == 0 && s.active_stdout_writes == 0);
-                                });
-                            }
-                            if (!publication_gate.closing.load(loia::MemoryOrder::Acquire) &&
-                                execution->state.load(loia::MemoryOrder::Acquire) == ExecutionState::WATCHDOG_TERMINATING) {
-                                std::_Exit(70);
-                            }
-                        });
-                        if (!spawned) {
-                            // Keep the session loop dispatching if the OS rejects thread creation.
-                            const bool no_barrier = barrier_path.empty();
-                            target->watchdog_barrier_path = barrier_path;
-                            target->watchdog_barrier_done = no_barrier;
-                            target->watchdog_logged_wait = false;
-                            self->schedule_watchdog_fallback(target, no_barrier ? settle : loia::Duration::ms(1));
                         }
-                        if (!target->modern) {
-                            target->watchdog_reply_pending = true;
-                            self->send_error(target->id, -32603,
-                                             "Live export cancellation watchdog expired after 5 seconds; session "
-                                             "terminates if export remains blocked",
-                                             [self, target](bool) {
-                                                 target->watchdog_reply_pending = false;
-                                                 self->finish_call_slot(target);
-                                             });
+                        auto gate = publication_gate.state.lock();
+                        if (!publication_gate.closing.load(loia::MemoryOrder::Acquire) &&
+                            (gate->active_publications > 0 || gate->active_stdout_writes > 0)) {
+                            if (test_hooks_enabled()) {
+                                loia::eprintln("WATCHDOG_LOCK_WAITING");
+                            }
+                            publication_gate.state_cv.wait(gate, [](const PublicationGate::State &s) {
+                                return publication_gate.closing.load(loia::MemoryOrder::Acquire) ||
+                                       (s.active_publications == 0 && s.active_stdout_writes == 0);
+                            });
                         }
-                    };
-                    static_assert(sizeof(fire_watchdog) <= EventLoop::Task::k_inline_bytes,
-                                  "watchdog timer closure must fit inline in EventLoop::Task SBO");
-                    call->watchdog = loop_.schedule_after(watchdog_timeout, loia::move(fire_watchdog));
-                }
-                if (test_hooks_enabled()) {
-                    loia::eprintln("CANCEL_HANDLED");
+                        if (!publication_gate.closing.load(loia::MemoryOrder::Acquire) &&
+                            execution->state.load(loia::MemoryOrder::Acquire) == ExecutionState::WATCHDOG_TERMINATING) {
+                            std::_Exit(70);
+                        }
+                    });
+                    if (!spawned) {
+                        // Keep the session loop dispatching if the OS rejects thread creation.
+                        const bool no_barrier = barrier_path.empty();
+                        target->watchdog_barrier_path = barrier_path;
+                        target->watchdog_barrier_done = no_barrier;
+                        target->watchdog_logged_wait = false;
+                        self->schedule_watchdog_fallback(target, no_barrier ? settle : loia::Duration::ms(1));
+                    }
+                    if (!target->modern) {
+                        target->watchdog_reply_pending = true;
+                        self->send_error(target->id, -32603,
+                                         "Live export cancellation watchdog expired after 5 seconds; session "
+                                         "terminates if export remains blocked",
+                                         [self, target](bool) {
+                                             target->watchdog_reply_pending = false;
+                                             self->finish_call_slot(target);
+                                         });
+                    }
+                };
+                static_assert(sizeof(fire_watchdog) <= EventLoop::Task::k_inline_bytes,
+                              "watchdog timer closure must fit inline in EventLoop::Task SBO");
+                call->watchdog = loop_.try_schedule_after(watchdog_timeout, loia::move(fire_watchdog));
+                if (!call->watchdog) {
+                    fatal_shutdown("cannot handle request cancellation");
+                    return;
                 }
             }
-        } catch (...) {
-            fatal_shutdown("cannot handle request cancellation");
+            if (test_hooks_enabled()) {
+                loia::eprintln("CANCEL_HANDLED");
+            }
         }
     }
 
     void start_tool_call(const Json &id, loia::String name, Json arguments, bool modern, UniqueFn<void(bool)> on_done) {
         loia::Optional<CallStatePtr> call_slot;
         bool allocation_failed = false;
-        try {
-            auto cancel_sig = loia::try_make_arc<CancelSignal>();
-            auto exec = loia::try_make_arc<RequestExecution>();
-            if (!cancel_sig || !exec) {
+        auto cancel_sig = loia::try_make_arc<CancelSignal>();
+        auto exec = loia::try_make_arc<RequestExecution>();
+        if (!cancel_sig || !exec) {
+            allocation_failed = true;
+        } else {
+            call_slot = loia::try_make_arc<CallState>(loia::move(*cancel_sig), loia::move(*exec));
+            if (!call_slot) {
                 allocation_failed = true;
             } else {
-                call_slot = loia::try_make_arc<CallState>(loia::move(*cancel_sig), loia::move(*exec));
-                if (!call_slot) {
-                    allocation_failed = true;
-                } else {
-                    auto &call = *call_slot;
-                    call->id = id;
-                    call->modern = modern;
-                    call->live_export = name == "score_export";
-                    if (call->live_export) {
-                        call->execution->report = [self = arc_from_this(), id, modern](Json payload) -> const char * {
-                            return self->publish_report(id, loia::move(payload), modern);
+                auto &call = *call_slot;
+                call->id = id;
+                call->modern = modern;
+                call->live_export = name == "score_export";
+                call->execution->abort_transport = [self = arc_from_this()](const char *reason) { self->post_writer_failure(reason); };
+                if (call->live_export) {
+                    auto prep = loia::try_make_arc<PreparedPublicationReport>();
+                    if (!prep) {
+                        allocation_failed = true;
+                    } else {
+                        auto prep_arc = loia::move(*prep);
+                        call->execution->prepare_report = [prep_arc, id, modern](const Json &success_payload,
+                                                                                 usize report_bound) noexcept -> bool {
+                            return prepare_publication_report(*prep_arc, id, success_payload, report_bound, modern);
                         };
-                        call->execution->abort_transport = [self = arc_from_this()](const char *reason) {
-                            self->post_writer_failure(reason);
+                        call->execution->report = [self = arc_from_this(), prep_arc,
+                                                   modern](const PublishedReport &report) noexcept -> const char * {
+                            return self->publish_report(*prep_arc, report, modern);
                         };
                     }
-                    inflight_.push_back(call);
+                }
+                if (!allocation_failed && !inflight_.try_push_back(call)) {
+                    allocation_failed = true;
                 }
             }
-        } catch (...) {
-            allocation_failed = true;
         }
         if (allocation_failed) {
             send_error(id, -32603, "Internal error: unable to start tool call", loia::move(on_done));
@@ -1792,30 +1902,9 @@ private:
         }
 
         auto call = *call_slot;
-        bool start_failed = false;
-        try {
-            auto self = arc_from_this();
-            call_tool_(loop_, loia::move(name), loia::move(arguments), call->execution, call->cancel,
-                       [self, call](ToolCallOutcome outcome) { self->on_tool_outcome(call, loia::move(outcome)); });
-        } catch (...) {
-            start_failed = true;
-        }
-        if (start_failed) {
-            if (call->watchdog) {
-                loop_.cancel_timer(call->watchdog);
-                call->watchdog = {};
-            }
-            call->cancel->clear();
-            erase_inflight(call);
-            if (call->response_started || call->execution->was_reported()) {
-                maybe_finish_graceful();
-                on_done(true);
-                return;
-            }
-            call->response_started = true;
-            send_error(id, -32603, "Internal error: unable to start tool call", loia::move(on_done));
-            return;
-        }
+        auto self = arc_from_this();
+        call_tool_(loop_, loia::move(name), loia::move(arguments), call->execution, call->cancel,
+                   [self, call](ToolCallOutcome outcome) { self->on_tool_outcome(call, loia::move(outcome)); });
         on_done(true);
     }
 
@@ -1855,24 +1944,21 @@ private:
             return;
         }
 
-        Json result;
-        try {
-            result = make_tool_result(loia::move(outcome.value));
-        } catch (const std::exception &error) {
-            deliver_generic_error(call, error.what() ? loia::String(error.what()) : loia::String("Unknown application error"));
-            return;
-        } catch (...) {
-            deliver_generic_error(call, "Unknown application error");
+        auto result = make_tool_result(loia::move(outcome.value));
+        if (!result) {
+            deliver_generic_error(call, loia::move(result.error()));
             return;
         }
-        deliver_tool_result(call, loia::move(result));
+        deliver_tool_result(call, loia::move(*result));
     }
 
     Json make_tool_error_result(api::HostErrorCode code, loia::StrView message) const {
         loia::String bounded_message(message);
         bounded_message.resize(utf8_prefix(bounded_message, api::diagnostic_max_bytes));
-        auto result = make_tool_result(
+        auto result_res = make_tool_result(
             json_obj({{"ok", false}, {"error", json_obj({{"code", json_enum_name(code)}, {"message", bounded_message}})}}));
+        if (!result_res) loia::panic(result_res.error());
+        auto result = loia::move(*result_res);
         if (auto *content = result.find("content")) {
             if (auto *arr = content->try_array(); arr && !arr->empty()) {
                 json_set((*arr)[0], "text", bounded_message);
@@ -2005,9 +2091,7 @@ private:
         }
         shutdown_called_ = true;
         if (shutdown_) {
-            try {
-                shutdown_();
-            } catch (...) {}
+            shutdown_();
         }
     }
 
@@ -2045,7 +2129,7 @@ private:
     UniqueFn<Json()> list_tools_;
     UniqueFn<bool(loia::StrView)> tool_exists_;
     AsyncToolCall call_tool_;
-    UniqueFn<void()> shutdown_;
+    UniqueFn<void() noexcept> shutdown_;
     loia::Mutex<EventLoop::WorkGuard> work_;
 
     ServerState state_ = ServerState::UNINITIALIZED;
@@ -2090,39 +2174,38 @@ private:
 } // namespace
 
 int serve_stdio_async(UniqueFn<Json()> list_tools, UniqueFn<bool(loia::StrView)> tool_exists, AsyncToolCall call_tool,
-                      UniqueFn<void()> shutdown) {
+                      UniqueFn<void() noexcept> shutdown) {
 #if !defined(_WIN32)
     std::signal(SIGPIPE, SIG_IGN);
 #endif
 
-    try {
-        EventLoop loop;
-        loia::Optional<loia::Arc<Session>> session;
-        try {
-            session = loia::make_arc_cyclic<Session>([&](loia::Weak<Session> self) {
-                return Session(loia::move(self), loop, loia::move(list_tools), loia::move(tool_exists), loia::move(call_tool),
-                               loia::move(shutdown));
-            });
-            (*session)->start_threads();
-        } catch (...) {
-            if (session) {
-                (*session)->fatal_from_owner("cannot start MCP transport threads");
-                // Join any thread that did start and release the work guard
-                // before the EventLoop goes out of scope.
-                (*session)->stop_threads();
-                (*session)->finalize();
-            }
-            return 1;
-        }
-
-        loop.run([&session](const char *reason) { (*session)->fatal_from_owner(reason); });
-
-        (*session)->stop_threads();
-        (*session)->finalize();
-        return (*session)->exit_code();
-    } catch (...) {
+    EventLoop loop;
+    auto session_opt = loia::try_make_arc_cyclic<Session>([&](loia::Weak<Session> self) noexcept {
+        return Session(loia::move(self), loop, loia::move(list_tools), loia::move(tool_exists), loia::move(call_tool),
+                       loia::move(shutdown));
+    });
+    if (!session_opt) return 1;
+    auto &session = *session_opt;
+    if (auto ok = session->init(); !ok) {
+        session->fatal_from_owner(ok.error().c_str());
+        session->stop_threads();
+        session->finalize();
         return 1;
     }
+    if (!session->start_threads()) {
+        session->fatal_from_owner("cannot start MCP transport threads");
+        // Join any thread that did start and release the work guard
+        // before the EventLoop goes out of scope.
+        session->stop_threads();
+        session->finalize();
+        return 1;
+    }
+
+    loop.run();
+
+    session->stop_threads();
+    session->finalize();
+    return session->exit_code();
 }
 
 } // namespace music

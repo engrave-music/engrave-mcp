@@ -5,6 +5,7 @@
 #include <loia/expected.h>
 #include <loia/utility.h>
 
+#include "engine_eh_bridge.h"
 #include "tests/host_api_test_support.h"
 
 using namespace host_api_test;
@@ -554,9 +555,10 @@ TEST_F(HostApiTest, PositionalMarkingsEditAndReopenThroughReturnedIds) {
         SCOPED_TRACE(name);
         loia::String bytes;
         const auto saved = api.with_document(music::json_sv(doc), {}, [&](engrave::Document &d) -> music::api::Result<void> {
-            auto out = d.export_score({.format = format});
-            if (!out) return loia::Unexpected(music::api::api_error(out.error()));
-            bytes.assign(reinterpret_cast<const char *>(out->data()), out->size());
+            auto bridged = music::api::engine_eh::export_score(d, {.format = format});
+            if (!bridged) return loia::Unexpected(loia::move(bridged.error()));
+            if (!*bridged) return loia::Unexpected(music::api::api_error(bridged->error()));
+            bytes.assign(reinterpret_cast<const char *>((*bridged)->data()), (*bridged)->size());
             return {};
         });
         ASSERT_TRUE(saved) << saved.error().message.c_str();

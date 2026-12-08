@@ -33,7 +33,7 @@ ARCH_COPTS = select({
     "//conditions:default": [],
 })
 
-HOST_COPTS = [
+HOST_BASE_COPTS = [
     "-Wno-deprecated-declarations",
 ] + ARCH_COPTS + select({
     "@engrave//bazel:windows_pdb": [
@@ -49,6 +49,10 @@ HOST_COPTS = [
     ],
 })
 
+HOST_COPTS = HOST_BASE_COPTS + [
+    "-fno-exceptions",
+]
+
 HOST_PCH_INPUTS = select({
     "@engrave//bazel:pch_enabled": [
         ":host_pch",
@@ -61,6 +65,14 @@ HOST_PCH_COPTS = HOST_COPTS + select({
     "@engrave//bazel:pch_enabled": pch_consumer_copts(":host_pch"),
     "//conditions:default": [],
 })
+
+HOST_TEST_COPTS = HOST_COPTS + [
+    "-DGTEST_HAS_EXCEPTIONS=0",
+]
+
+HOST_TEST_PCH_COPTS = HOST_PCH_COPTS + [
+    "-DGTEST_HAS_EXCEPTIONS=0",
+]
 
 HOST_LINKOPTS = select({
     "@platforms//os:windows": ["-Wl,--stack,16777216"],
@@ -129,6 +141,19 @@ cc_library(
     ],
 )
 
+# Temporary Stage 2 EH bridge: compiled WITHOUT -fno-exceptions and WITHOUT :host_pch.
+# Deleted in Stage 3 once vendor/engrave compiles with -fno-exceptions.
+cc_library(
+    name = "engine_eh_bridge",
+    srcs = ["engrave_mcp/engine_eh_bridge.cpp"],
+    copts = HOST_BASE_COPTS,
+    deps = [
+        ":host_headers",
+        "@loia",
+        "@engrave",
+    ],
+)
+
 cc_library(
     name = "document_store",
     srcs = [
@@ -142,6 +167,7 @@ cc_library(
     additional_compiler_inputs = HOST_PCH_INPUTS,
     copts = HOST_PCH_COPTS,
     deps = [
+        ":engine_eh_bridge",
         ":host_headers",
         ":host_publication",
         ":tool_registry",
@@ -161,9 +187,12 @@ cc_binary(
 
 cc_binary(
     name = "registry_test",
-    srcs = ["engrave_mcp/tests/registry_test.cpp"],
+    srcs = [
+        "engrave_mcp/tests/registry_test.cpp",
+        "engrave_mcp/tests/test_json.h",
+    ],
     additional_compiler_inputs = HOST_PCH_INPUTS,
-    copts = HOST_PCH_COPTS,
+    copts = HOST_TEST_PCH_COPTS,
     linkopts = HOST_LINKOPTS,
     deps = [
         ":tool_registry",
@@ -201,6 +230,7 @@ cc_library(
     linkopts = HOST_LINKOPTS,
     deps = [
         ":document_store",
+        ":engine_eh_bridge",
         ":host_headers",
         ":host_publication",
         "@loia",
@@ -246,9 +276,10 @@ cc_binary(
         "engrave_mcp/tests/host_api_read_test.cpp",
         "engrave_mcp/tests/host_api_test_support.cpp",
         "engrave_mcp/tests/host_api_test_support.h",
+        "engrave_mcp/tests/test_json.h",
     ],
     additional_compiler_inputs = HOST_PCH_INPUTS,
-    copts = HOST_PCH_COPTS,
+    copts = HOST_TEST_PCH_COPTS,
     linkopts = HOST_LINKOPTS,
     deps = [
         ":engrave_mcp_core",
@@ -260,7 +291,7 @@ cc_binary(
 cc_binary(
     name = "staging_test",
     srcs = ["engrave_mcp/tests/staging_test.cpp"],
-    copts = HOST_COPTS,
+    copts = HOST_TEST_COPTS,
     linkopts = HOST_LINKOPTS,
     deps = [
         ":host_publication",
@@ -272,7 +303,7 @@ cc_binary(
 cc_binary(
     name = "publication_test",
     srcs = ["engrave_mcp/tests/publication_test.cpp"],
-    copts = HOST_COPTS,
+    copts = HOST_TEST_COPTS,
     linkopts = HOST_LINKOPTS + ["-Wl,--wrap=fsync"],
     target_compatible_with = ["@platforms//os:linux"],
     deps = [

@@ -50,7 +50,7 @@ struct PublicationError {
 
 // POSIX: sync staged contents, rename, then sync destination directory.
 loia::Expected<void, PublicationError> publish_output(loia::StrView staged, loia::StrView destination,
-                                                      loia::Optional<FnRef<void()>> on_visible = loia::nullopt);
+                                                      loia::Optional<FnRef<loia::IoResult<void>()>> on_visible = loia::nullopt);
 
 // Creates a fresh directory under parent with an unpredictable name (and
 // owner-only permissions on POSIX).
@@ -58,7 +58,7 @@ loia::IoResult<loia::String> create_private_directory(loia::StrView parent);
 
 // parent joined with prefix and 32 random hex digits. Callers create the path
 // exclusively and retry on a name collision.
-loia::String unique_child_name(loia::StrView parent, loia::StrView prefix);
+[[nodiscard]] loia::IoResult<loia::String> unique_child_name(loia::StrView parent, loia::StrView prefix);
 
 inline constexpr int unique_name_attempts = 16;
 

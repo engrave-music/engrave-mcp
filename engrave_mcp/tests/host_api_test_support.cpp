@@ -31,16 +31,25 @@ ScratchDir::ScratchDir(loia::StrView prefix) {
     const auto scoped = loia::format("{}-{}-{}-", prefix, loia::env::current_pid(), next_scratch_id());
     for (int attempt = 0; attempt < music::unique_name_attempts; ++attempt) {
         auto candidate = music::unique_child_name(temp, scoped);
-        const auto created = engrave::fs::create_directory(candidate);
+        if (!candidate) {
+            const auto msg = loia::format("cannot generate unique test directory name: {}", candidate.error().message);
+            ADD_FAILURE() << msg;
+            loia::panic(msg);
+        }
+        const auto created = engrave::fs::create_directory(*candidate);
         if (created.is_ok() && *created) {
-            root = loia::move(candidate);
+            root = loia::move(*candidate);
             return;
         }
         if (created.is_err() && created.error().code != engrave::fs::ErrorCode::AlreadyExists) {
-            throw std::runtime_error(loia::format("cannot create test directory: {}", created.error().message).c_str());
+            const auto msg = loia::format("cannot create test directory: {}", created.error().message);
+            ADD_FAILURE() << msg;
+            loia::panic(msg);
         }
     }
-    throw std::runtime_error(loia::format("cannot allocate unique test directory for {}", prefix).c_str());
+    const auto msg = loia::format("cannot allocate unique test directory for {}", prefix);
+    ADD_FAILURE() << msg;
+    loia::panic(msg);
 }
 
 ScratchDir::~ScratchDir() {

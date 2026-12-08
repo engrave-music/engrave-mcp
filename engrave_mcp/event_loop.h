@@ -1,6 +1,5 @@
 #pragma once
 
-#include <loia/fn.h>
 #include <loia/ring.h>
 #include <loia/sync.h>
 #include <loia/time.h>
@@ -152,18 +151,20 @@ struct EventLoop {
     WorkGuard make_work_guard() noexcept { return WorkGuard(*this); }
 
     // Pre-allocates timer heap capacity to avoid runtime allocation on cancellation watchdogs.
+    [[nodiscard]] bool try_reserve_timers(usize min_cap) noexcept;
     void reserve_timers(usize min_cap);
 
     // Fallible enqueue returning false on allocation failure without trapping.
     [[nodiscard]] bool try_post(Task fn) noexcept;
     void post(Task fn);
 
+    // Fallible timer scheduling returning TimerId (value 0 on allocation failure) without trapping.
+    [[nodiscard]] TimerId try_schedule_after(loia::Duration delay, Task fn) noexcept;
     TimerId schedule_after(loia::Duration delay, Task fn);
     bool cancel_timer(TimerId id) noexcept;
 
     // Runs until the task queue and timer heap are empty and all WorkGuards are released.
-    // Exceptions from individual tasks are reported via on_error without dropping remaining tasks.
-    void run(loia::FnRef<void(const char *)> on_error);
+    void run() noexcept;
 
 private:
     using TimerEntry = detail::EventLoopTimerEntry;
