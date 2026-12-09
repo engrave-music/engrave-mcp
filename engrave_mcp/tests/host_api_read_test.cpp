@@ -2,7 +2,6 @@
 #include <loia/algo.h>
 #include <loia/array.h>
 #include <loia/expected.h>
-#include <loia/initializer_list.h>
 #include <loia/utility.h>
 
 #include "tests/host_api_test_support.h"
@@ -357,33 +356,34 @@ TEST("HostApiTest/ExpressiveReadbackAcrossMarkingFamilies") {
 
     const auto text = music::json_sv(json_at(plain, "summary"));
     CHECK(text.starts_with("Staff 1 Upper clef=G time=4/4 key=-2\n"), "{}", text);
-    for (const auto *part : {"time(s1)=4/4@0",
-                             "key(s1)=-2@0",
-                             "tempo=\"Andante\" 120bpm@0\n  marks: ",
-                             "@0 system_text \"With motion\"",
-                             "@0 rehearsal_mark \"A\"",
-                             "inst(s1) @0 p \xc2\xb7 ",
-                             "inst(s1) @0 expression \"dolce\"",
-                             "s1 @0 harmony \"Cm7\"",
-                             "s1 @0 fermata(fermataAbove)",
-                             "s1 @0 staff_text \"leggiero & clear\"",
-                             "s1v1 @0 grace(before:1) artic(articStaccatoAbove)",
-                             "s1v1 @0 grace(before:2) ornament(ornamentTurn)",
-                             "s1v1 @0 grace(after:1) artic(articTenutoAbove)",
-                             "s1v1 @0 ornament(ornamentMordent)",
-                             "s1v1 @0 lyric[1] \"glo\" begin melisma=1/4",
-                             "s1v1 @0 lyric[2] \"light\"",
-                             "s1v1 @0 arpeggio(up)",
-                             "s1v1 @0 tremolo(r16)",
-                             "s1v2 @0 sfz",
-                             "inst(s1) @1/4 mf \"mezzoforte\"",
-                             "s1 @1/4 clef(F)",
-                             "s1v1 @1/4 lyric[1] \"ri\" middle",
-                             "s1 @1/1 barline(double)",
-                             "s2 @0 staff_text \"bass only\"",
-                             "Bar 2 len=1/1\n  marks: ",
-                             "inst(s1) @0 dynamic \"quasi niente\"",
-                             "s1v1 @0 tremolo(c16)-2@1/2(s1v1)"}) {
+    static constexpr const char *plain_parts[] = {"time(s1)=4/4@0",
+                                                  "key(s1)=-2@0",
+                                                  "tempo=\"Andante\" 120bpm@0\n  marks: ",
+                                                  "@0 system_text \"With motion\"",
+                                                  "@0 rehearsal_mark \"A\"",
+                                                  "inst(s1) @0 p \xc2\xb7 ",
+                                                  "inst(s1) @0 expression \"dolce\"",
+                                                  "s1 @0 harmony \"Cm7\"",
+                                                  "s1 @0 fermata(fermataAbove)",
+                                                  "s1 @0 staff_text \"leggiero & clear\"",
+                                                  "s1v1 @0 grace(before:1) artic(articStaccatoAbove)",
+                                                  "s1v1 @0 grace(before:2) ornament(ornamentTurn)",
+                                                  "s1v1 @0 grace(after:1) artic(articTenutoAbove)",
+                                                  "s1v1 @0 ornament(ornamentMordent)",
+                                                  "s1v1 @0 lyric[1] \"glo\" begin melisma=1/4",
+                                                  "s1v1 @0 lyric[2] \"light\"",
+                                                  "s1v1 @0 arpeggio(up)",
+                                                  "s1v1 @0 tremolo(r16)",
+                                                  "s1v2 @0 sfz",
+                                                  "inst(s1) @1/4 mf \"mezzoforte\"",
+                                                  "s1 @1/4 clef(F)",
+                                                  "s1v1 @1/4 lyric[1] \"ri\" middle",
+                                                  "s1 @1/1 barline(double)",
+                                                  "s2 @0 staff_text \"bass only\"",
+                                                  "Bar 2 len=1/1\n  marks: ",
+                                                  "inst(s1) @0 dynamic \"quasi niente\"",
+                                                  "s1v1 @0 tremolo(c16)-2@1/2(s1v1)"};
+    for (const auto *part : plain_parts) {
         CHECK(text.contains(part), "{}\n{}", part, text);
     }
     CHECK(!text.contains("clef(G)"), "{}", text);
@@ -393,13 +393,19 @@ TEST("HostApiTest/ExpressiveReadbackAcrossMarkingFamilies") {
     CHECK(!text.find("marks:", *bar3).has_value(), "{}", text);
 
     const auto ids = music::json_sv(json_at(tagged, "summary"));
-    for (const auto *part : {"time(s1)=4/4@0#B_B", "key(s1)=-2@0#B_C", "tempo=\"Andante\" 120bpm@0#B_D", "inst(s1) @0 p#B_J",
-                             "s1v1 @0 grace(before:1) artic(articStaccatoAbove)#B_M", "lyric[1] \"glo\" begin melisma=1/4#B_S",
-                             "s1v1 @0 tremolo(c16)-2@1/2(s1v1)#B_e", "s1 @1/1 barline(double)#B_a"}) {
+    static constexpr const char *id_parts[] = {"time(s1)=4/4@0#B_B",
+                                               "key(s1)=-2@0#B_C",
+                                               "tempo=\"Andante\" 120bpm@0#B_D",
+                                               "inst(s1) @0 p#B_J",
+                                               "s1v1 @0 grace(before:1) artic(articStaccatoAbove)#B_M",
+                                               "lyric[1] \"glo\" begin melisma=1/4#B_S",
+                                               "s1v1 @0 tremolo(c16)-2@1/2(s1v1)#B_e",
+                                               "s1 @1/1 barline(double)#B_a"};
+    for (const auto *part : id_parts) {
         CHECK(ids.contains(part), "{}\n{}", part, ids);
     }
 
-    const auto props = [](loia::InitList<loia::Pair<const char *, Json>> values) {
+    const auto props = []<loia::usize N>(const loia::Pair<const char *, Json>(&values)[N]) {
         Json list = music::make_array();
         for (const auto &[name, value] : values) music::json_push(list, json_obj({{"name", name}, {"value", value}}));
         return list;
@@ -458,11 +464,13 @@ TEST("HostApiTest/ExpressiveReadbackAcrossMarkingFamilies") {
                                          {"end", to},
                                          {"text", "glide"}}));
     const auto spans = music::json_sv(json_at(crossing, "summary"));
-    for (const auto *part : {" \xe2\x86\x90Slur 1@1/4(s1v1)-3@0(s1v1) down", " \xe2\x86\x90HairPin(crescendo) 1@1/4(s1v1)-3@0(s1v1) niente",
-                             " \xe2\x86\x90Ottava(15ma) 1@1/4(s1v1)-3@0(s1v1)",
-                             " \xe2\x86\x90Pedal 1@1/4(s1v1)-3@0(s1v1) begin_text=\"Ped.\" continue_text=\"hold\" end_text=\"release\" "
-                             "begin_hook=hook_90 end_hook=hook_45",
-                             " Glissando(wavy) 2@1/2(s1v1)-3@0(s1v1) text=\"glide\""}) {
+    static constexpr const char *span_parts[] = {" \xe2\x86\x90Slur 1@1/4(s1v1)-3@0(s1v1) down",
+                                                 " \xe2\x86\x90HairPin(crescendo) 1@1/4(s1v1)-3@0(s1v1) niente",
+                                                 " \xe2\x86\x90Ottava(15ma) 1@1/4(s1v1)-3@0(s1v1)",
+                                                 " \xe2\x86\x90Pedal 1@1/4(s1v1)-3@0(s1v1) begin_text=\"Ped.\" continue_text=\"hold\" "
+                                                 "end_text=\"release\" begin_hook=hook_90 end_hook=hook_45",
+                                                 " Glissando(wavy) 2@1/2(s1v1)-3@0(s1v1) text=\"glide\""};
+    for (const auto *part : span_parts) {
         CHECK(spans.contains(part), "{}\n{}", part, spans);
     }
     const auto tagged_spans = api.read_music(json_obj({{"document", doc}, {"measure", 2}, {"count", 2}, {"include_ids", true}}));
@@ -486,7 +494,8 @@ TEST("HostApiTest/InstrumentDynamicReachesTheOtherPianoStaff") {
     const auto doc = json_at(ok(api, "score_open", json_obj({{"data", b64(grand)}, {"format", "mscx"}})), "document");
     const Json expected =
         json_obj({{"offset", "0"}, {"scope", "instrument"}, {"staff", 1}, {"id", "P_A"}, {"type", "dynamic"}, {"value", "mp"}});
-    for (const auto &staves : {music::json_array({2}), music::json_array({1, 2})}) {
+    const Json staff_filters[] = {music::json_array({2}), music::json_array({1, 2})};
+    for (const auto &staves : staff_filters) {
         INFO("{}", music::dump_json(staves));
         const auto window = api.read_music(json_obj({{"document", doc}, {"staves", staves}, {"include_ids", true}}));
         REQUIRE(json_at(window, "ok") == true, "{}", music::dump_json(window));
@@ -529,7 +538,8 @@ TEST("HostApiTest/PositionalMarkingsEditAndReopenThroughReturnedIds") {
     const auto *lyric = find_marking(bars[0], "text", "la");
     const auto *forte = find_marking(bars[1], "value", "f");
     const auto *fermata = find_marking(bars[1], "symbol", "fermataAbove");
-    for (const auto *found : {piano, staccato, harmony, lyric, forte, fermata}) {
+    const Json *const found_markings[] = {piano, staccato, harmony, lyric, forte, fermata};
+    for (const auto *found : found_markings) {
         REQUIRE(found != nullptr, "{}", music::dump_json(window));
         REQUIRE(found->contains("id"), "{}", music::dump_json(*found));
     }

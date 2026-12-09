@@ -1,6 +1,5 @@
 #include "mcp_transport.h"
 
-#include <errno.h>
 #include <stdlib.h>
 
 #include <engrave/fs.h>
@@ -28,6 +27,7 @@
 #if defined(_WIN32)
 #include <windows.h>
 #else
+#include <errno.h>
 #include <signal.h>
 
 #include <fcntl.h>

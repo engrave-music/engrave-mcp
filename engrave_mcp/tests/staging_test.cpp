@@ -1,7 +1,6 @@
 // Direct regression for the private staging and publication ACL contract.
 #include <engrave/fs.h>
 #include <loia/fmt.h>
-#include <loia/initializer_list.h>
 #include <loia/io.h>
 #include <loia/str_view.h>
 #include <loia/string.h>
@@ -215,7 +214,8 @@ TEST("Staging/Utf8PrefixNeverSplitsCodePoint") {
 TEST("Staging/WindowsPathGrammar") {
     CHECK(music::validate_output_path_syntax("\\\\con.example.com\\share\\out.pdf"));
     CHECK(music::validate_output_path_syntax("\\\\server\\share"));
-    for (const char *text : {"\\\\.\\device\\out.pdf", "\\\\", "\\\\server"}) {
+    static constexpr const char *bad_paths[] = {"\\\\.\\device\\out.pdf", "\\\\", "\\\\server"};
+    for (const char *text : bad_paths) {
         const auto result = music::validate_output_path_syntax(text);
         REQUIRE(!result);
         CHECK(result.error() == "invalid Windows destination filename syntax");

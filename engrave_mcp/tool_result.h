@@ -53,7 +53,8 @@ inline void add_modern_result_fields(Json &result) {
             if (const Json *cursor = payload.find("next_cursor")) {
                 loia::format_to(text, " next_cursor={}", music::dump_json(*cursor));
             }
-            for (auto key : {"document", "revision", "source_revision"}) {
+            static constexpr loia::StrView summary_keys[] = {"document", "revision", "source_revision"};
+            for (const loia::StrView key : summary_keys) {
                 if (const Json *val = payload.find(key)) loia::format_to(text, " {}={}", key, music::dump_json(*val));
             }
         }

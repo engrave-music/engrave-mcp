@@ -4,7 +4,6 @@
 #include <loia/charconv.h>
 #include <loia/expected.h>
 #include <loia/fmt.h>
-#include <loia/initializer_list.h>
 #include <loia/optional.h>
 #include <loia/utility.h>
 #include <loia/variant.h>
@@ -86,7 +85,8 @@ TEST("HostApiTest/ScoreEditRollsBackMidBatchByDefaultAndWhenExplicit") {
                          {"pitches", music::json_array({json_obj({{"pitch", pitch}})})}});
     };
     Json batch = json_obj({{"document", doc}, {"ops", music::json_array({enter("0", 60), enter("1/8", 62)})}});
-    for (bool explicit_atomic : {false, true}) {
+    static constexpr bool explicit_modes[] = {false, true};
+    for (bool explicit_atomic : explicit_modes) {
         if (explicit_atomic) music::json_set(batch, "atomic", true);
         const auto failed = json_at(error(api, "score_edit", batch, "InvalidArgument"), "error");
         CHECK(json_at(failed, "op_index") == 1);
@@ -375,7 +375,8 @@ TEST("HostApiTest/ScoreEditOffsetsAndOrdinalsResolveAgainstTheLiveScore") {
         {shrink, enter_at(pos(1, "3/4"), 62), "at:", 1, "1/1", "3/4"},
         {drop, enter_at(pos(2), 62), "at:", 2, "2", "1"},
     };
-    for (const bool atomic : {true, false}) {
+    static constexpr bool atomic_modes[] = {true, false};
+    for (const bool atomic : atomic_modes) {
         for (const auto &[first, second, field, bars, before, after] : reject_cases) {
             const auto doc = short_score(api, bars);
             const auto rev_res = music::api::decode_revision(json_at(ok(api, "score_outline", json_obj({{"document", doc}})), "revision"));
@@ -454,13 +455,14 @@ TEST("HostApiTest/ScoreEditExcerptScopesOrdinalsStylesAndOperands") {
     const auto treble = json_as<Json>(generated["ops"][2]["created"][0]);
     const auto outline = json_at(ok(api, "score_outline", json_obj({{"document", doc}})), "outline");
     const auto excerpts = outline["excerpts"].elements();
-    for (const auto &id : {violin, treble}) {
+    const Json excerpt_ids[] = {violin, treble};
+    for (const auto &id : excerpt_ids) {
         CHECK(loia::count_if(excerpts.begin(), excerpts.end(), [&](const Json &e) { return json_at(e, "id") == id; }) == 1u, "{}",
               music::dump_json(id));
     }
 
     // Excerpt staff 1 is the violin, which is master staff 2.
-    const auto scoped = [&](loia::InitList<Json> ops, loia::Optional<bool> atomic = {}) {
+    const auto scoped = [&]<loia::usize N>(const Json(&ops)[N], loia::Optional<bool> atomic = {}) {
         auto request = edit_ops(doc, ops);
         music::json_set(request, "excerpt", violin);
         if (atomic.has_value()) music::json_set(request, "atomic", *atomic);
@@ -480,19 +482,21 @@ TEST("HostApiTest/ScoreEditExcerptScopesOrdinalsStylesAndOperands") {
     CHECK(chord_pitch(json_at(master_window, "measures")[0], 2, 1, "0") == 69);
 
     const auto revision = json_at(ok(api, "score_outline", json_obj({{"document", doc}})), "revision");
-    for (const auto &refused : {
-             style(treble, 10.0),
-             json_obj({{"op", "set_layout_break"}, {"measure", master_bar}, {"kind", "line"}, {"on", true}}),
-             json_obj({{"op", "insert_measures"}, {"count", 1}}),
-             json_obj({{"op", "remove_measures"}, {"first", 1}, {"last", 1}}),
-             json_obj({{"op", "add_part"}, {"instrument_id", "violin"}}),
-             json_obj({{"op", "remove_part"}, {"part", part}}),
-             json_obj({{"op", "generate_excerpts"}, {"parts", music::json_array({part})}}),
-             json_obj({{"op", "set_time_sig"}, {"measure", 1}, {"sig", "3/4"}}),
-             json_obj({{"op", "set_repeat_barlines"}, {"measure", 1}, {"end", true}}),
-         }) {
+    const Json refused_ops[] = {
+        style(treble, 10.0),
+        json_obj({{"op", "set_layout_break"}, {"measure", master_bar}, {"kind", "line"}, {"on", true}}),
+        json_obj({{"op", "insert_measures"}, {"count", 1}}),
+        json_obj({{"op", "remove_measures"}, {"first", 1}, {"last", 1}}),
+        json_obj({{"op", "add_part"}, {"instrument_id", "violin"}}),
+        json_obj({{"op", "remove_part"}, {"part", part}}),
+        json_obj({{"op", "generate_excerpts"}, {"parts", music::json_array({part})}}),
+        json_obj({{"op", "set_time_sig"}, {"measure", 1}, {"sig", "3/4"}}),
+        json_obj({{"op", "set_repeat_barlines"}, {"measure", 1}, {"end", true}}),
+    };
+    static constexpr bool atomic_modes[] = {true, false};
+    for (const auto &refused : refused_ops) {
         // Preflight refuses the batch before the valid first operation runs, in either mode.
-        for (const bool atomic : {true, false}) {
+        for (const bool atomic : atomic_modes) {
             const auto failed = json_at(error(api, "score_edit", scoped({style({}, 11.0), refused}, atomic), "InvalidArgument"), "error");
             CHECK(json_at(failed, "op_index") == 1, "{}", music::dump_json(refused));
             CHECK(json_at(failed, "applied") == 0, "{}", music::dump_json(refused));
@@ -500,7 +504,8 @@ TEST("HostApiTest/ScoreEditExcerptScopesOrdinalsStylesAndOperands") {
         }
     }
     auto not_an_excerpt = edit_ops(doc, {style({}, 9.0)});
-    for (const Json &selector : {master_bar, Json("not-an-eid"), Json(nullptr), Json("")}) {
+    const Json bad_selectors[] = {master_bar, Json("not-an-eid"), Json(nullptr), Json("")};
+    for (const Json &selector : bad_selectors) {
         music::json_set(not_an_excerpt, "excerpt", selector);
         error(api, "score_edit", not_an_excerpt, "InvalidArgument");
         error(api, "score_edit", edit_ops(doc, {style(selector, 9.0)}), "InvalidArgument");
@@ -700,7 +705,8 @@ TEST("HostApiTest/ScoreEditRefusesAReversedPositionalSlur") {
     HostApiTest fx;
     auto &api = fx.session();
     const auto reversed = json_obj({{"op", "add_spanner"}, {"type", "Slur"}, {"start", pos(1, "1/4")}, {"end", pos(1)}});
-    for (const bool atomic : {true, false}) {
+    static constexpr bool atomic_modes[] = {true, false};
+    for (const bool atomic : atomic_modes) {
         INFO("{}", atomic ? "atomic" : "prefix");
         const auto doc = short_score(api, 2);
         ok(api, "score_edit", edit_ops(doc, {enter_at(pos(1), 60), enter_at(pos(1, "1/4"), 62)}));
@@ -727,8 +733,9 @@ TEST("HostApiTest/EditOperandsRefuseLayoutAddressesThatQueriesAccept") {
     const auto doc = short_score(api, 1);
     const auto bar = json_at(json_at(json_at(ok(api, "score_outline", json_obj({{"document", doc}})), "outline"), "measures")[0], "id");
     const auto revision = json_at(ok(api, "score_outline", json_obj({{"document", doc}})), "revision");
-    for (const auto &layout : {json_obj({{"kind", "page"}, {"index", 0}}), json_obj({{"kind", "system"}, {"page", 0}, {"index", 0}}),
-                               json_obj({{"kind", "spanner_segment"}, {"spanner", bar}, {"index", 0}})}) {
+    const Json layout_targets[] = {json_obj({{"kind", "page"}, {"index", 0}}), json_obj({{"kind", "system"}, {"page", 0}, {"index", 0}}),
+                                   json_obj({{"kind", "spanner_segment"}, {"spanner", bar}, {"index", 0}})};
+    for (const auto &layout : layout_targets) {
         INFO("{}", music::dump_json(layout));
         const loia::Pair<Json, loia::StrView> layout_op_cases[] = {
             {json_obj({{"op", "set_property"}, {"target", layout}, {"property", "visible"}, {"value", false}}), "ops[0].target.kind:"},
@@ -755,9 +762,11 @@ TEST("HostApiTest/EditOperandsRefuseLayoutAddressesThatQueriesAccept") {
 
 TEST("EditCodec/EngineErrorCodesKeepTheirWireNames") {
     using engrave::ErrorCode;
-    for (const auto code : {ErrorCode::INVALID_ARGUMENT, ErrorCode::INVALID_INPUT, ErrorCode::UNSUPPORTED_FORMAT, ErrorCode::NOT_FOUND,
-                            ErrorCode::STALE_HANDLE, ErrorCode::RESOURCE_LIMIT, ErrorCode::UNSUPPORTED, ErrorCode::IO,
-                            ErrorCode::REVISION_CONFLICT, ErrorCode::EDIT_REJECTED, ErrorCode::POISONED, ErrorCode::CANCELLED}) {
+    static constexpr ErrorCode codes[] = {
+        ErrorCode::INVALID_ARGUMENT,  ErrorCode::INVALID_INPUT,  ErrorCode::UNSUPPORTED_FORMAT, ErrorCode::NOT_FOUND,
+        ErrorCode::STALE_HANDLE,      ErrorCode::RESOURCE_LIMIT, ErrorCode::UNSUPPORTED,        ErrorCode::IO,
+        ErrorCode::REVISION_CONFLICT, ErrorCode::EDIT_REJECTED,  ErrorCode::POISONED,           ErrorCode::CANCELLED};
+    for (const auto code : codes) {
         CHECK(music::json_enum_name(music::api::api_error(engrave::Error{code, "x"}).code) == engrave::to_string(code));
     }
 }

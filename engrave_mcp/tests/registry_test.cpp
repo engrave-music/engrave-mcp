@@ -108,8 +108,10 @@ TEST("Registry/DslSchemaDescribesItsEntryGrammar") {
         const auto &content = music::json_at(music::json_at(lane, "properties"), "content");
         CHECK(music::json_at(content, "maxLength") == 65536);
         const auto description = music::json_sv(music::json_at(content, "description"));
-        for (auto token : {"Eb4", "F#5", "C###4", "d36", "[C4~ E4]", ":h..", ":3/8", "3:2(A4:e G4:e F4:e)", "|", "acciac(D5)", "appog(E5)",
-                           "grace4(F5)", "grace16(G5)", "grace32(A5)", "after8(D5)", "after16(E5)", "after32(F5)"}) {
+        static constexpr const char *tokens[] = {
+            "Eb4",        "F#5",       "C###4",      "d36",         "[C4~ E4]",    ":h..",       ":3/8",        "3:2(A4:e G4:e F4:e)", "|",
+            "acciac(D5)", "appog(E5)", "grace4(F5)", "grace16(G5)", "grace32(A5)", "after8(D5)", "after16(E5)", "after32(F5)"};
+        for (const auto *token : tokens) {
             CHECK(description.contains(token), "{}", token);
         }
         return;
@@ -159,7 +161,8 @@ TEST("Registry/InvalidUtf8Replacement") {
                                               music::json_obj({{inner_fixed, music::json_array({replaced, 42, true, nullptr})}}),
                                           })},
                          {"valid_subtree", music::json_obj({{"clef", "G"}, {"glyph", "\xF0\x9F\x8E\xBC"}})}});
-    for (int indent : {-1, 2}) {
+    static constexpr int repair_indents[] = {-1, 2};
+    for (int indent : repair_indents) {
         const auto repaired_dump = music::dump_json(nested_invalid, indent);
         CHECK(music::valid_utf8(repaired_dump));
         CHECK(repaired_dump == music::dump_json(expected_repaired, indent));
@@ -171,7 +174,8 @@ TEST("Registry/InvalidUtf8Replacement") {
     const music::Json valid_tree =
         music::json_obj({{"title", "caf\xC3\xA9 \xF0\x9F\x8E\xBC"},
                          {"items", music::json_array({1, false, nullptr, music::json_obj({{"key_\xC3\xBC", "val"}})})}});
-    for (int indent : {-1, 0, 2}) {
+    static constexpr int valid_indents[] = {-1, 0, 2};
+    for (int indent : valid_indents) {
         const auto dumped = music::dump_json(valid_tree, indent);
         CHECK(music::valid_utf8(dumped));
         const auto reparsed = music::parse_json(dumped);
@@ -226,7 +230,8 @@ TEST("Codecs/CanonicalNumbersAndFractions") {
     using music::api::detail::parse_fraction;
     CHECK(canonical_decimal<loia::u64>("18446744073709551615") == loia::Optional<loia::u64>(18446744073709551615ull));
     CHECK(!(canonical_decimal<loia::u64>("18446744073709551616").has_value()));
-    for (const loia::StrView text : {"01", "+1", "-0", "", "1x"}) {
+    static constexpr loia::StrView bad_decimals[] = {"01", "+1", "-0", "", "1x"};
+    for (const loia::StrView text : bad_decimals) {
         CHECK(!(canonical_decimal<loia::i64>(text).has_value()), "{}", text.data());
     }
     CHECK(canonical_decimal<loia::i64>("-12") == loia::Optional<loia::i64>(-12));
@@ -242,7 +247,8 @@ TEST("Codecs/CanonicalNumbersAndFractions") {
     REQUIRE(zero.has_value());
     CHECK(zero->num == 0);
     CHECK(zero->den == 1);
-    for (const loia::StrView text : {"1/0", "1/-2", "01/4", "1/2/3", "3", "/4", "1/"}) {
+    static constexpr loia::StrView bad_fractions[] = {"1/0", "1/-2", "01/4", "1/2/3", "3", "/4", "1/"};
+    for (const loia::StrView text : bad_fractions) {
         CHECK(!parse_fraction(text).has_value(), "{}", text.data());
     }
 

@@ -2,7 +2,6 @@
 #include <engrave/engine.h>
 #include <loia/array.h>
 #include <loia/fmt.h>
-#include <loia/initializer_list.h>
 #include <loia/limits.h>
 #include <loia/optional.h>
 #include <loia/span.h>
@@ -126,8 +125,8 @@ TEST("Phrase/AllGraceDefaultsAndDurationSuffixes") {
     CHECK(chord.notes[1].tie_to_next);
     CHECK(loia::get<SpelledPitch>(chord.notes[0].pitch).alter == -3);
     CHECK(loia::get<SpelledPitch>(chord.notes[1].pitch).alter == 3);
-    const auto check_graces = [](const auto &graces, loia::InitList<int> denominators) {
-        REQUIRE(graces.size() == denominators.size());
+    const auto check_graces = []<loia::usize N>(const auto &graces, const int (&denominators)[N]) {
+        REQUIRE(graces.size() == N);
         loia::usize i = 0;
         for (const auto denominator : denominators) {
             CHECK(graces[i].written_duration.num == 1);
@@ -307,7 +306,9 @@ TEST("MusicWindow/NestedGroupsGapsAndNotation") {
         "\nSpanners: Slur 1@1/8(s1v1)-1@1/1(s1v1) \xc2\xb7 HairPin(crescendo) 1@1/8(s1v1)-1@1/1(s1v1) text=\"poco a poco\"\n"
         "Voltas: Volta 1@1/8(s1v1)-1@1/1(s1v1) endings=[1,2] closed \xc2\xb7 Volta 1@1/1(s1v1)-1@1/1(s1v1) endings=[3] open"));
     const auto tagged = music::json_string(json_at(music::api::music_result(window, true), "summary"));
-    for (auto id : {bar_id, first_group, inner_group, event_id, note_id, tie_id, spanner_id, volta_id, hairpin_id, coda_id}) {
+    const loia::Array expected_ids = {bar_id, first_group, inner_group, event_id,   note_id,
+                                      tie_id, spanner_id,  volta_id,    hairpin_id, coda_id};
+    for (auto id : expected_ids) {
         CHECK(tagged.contains(loia::format("#{}", to_string(id))));
     }
 
@@ -378,10 +379,14 @@ TEST("MusicWindow/SummaryEscapesAuthoredTextAndKeepsItsCap") {
               line);
         start = end + 1;
     }
-    for (const auto *part :
-         {R"(Staff 1 Pi\nano clef=G time=4/4 key=0)", R"(tempo="Allegro\r\t\"vivo\"" 90bpm@0)", R"(s1 @0 staff_text "x\nBar 99 len=4/4")",
-          R"(s1v1 @1/4 grace(after:2) lyric[1] "say \"hi\" \\ bye")", R"(s1v2 @1/2 tremolo(c8)-?@1/2(s1v1))", R"(@1/2 harmony "C\u0001")",
-          R"(TextLine 1@0(s1v1)-?@0(s1v1) begin_text="a\u2028Bar 98")"}) {
+    static constexpr const char *expected_parts[] = {R"(Staff 1 Pi\nano clef=G time=4/4 key=0)",
+                                                     R"(tempo="Allegro\r\t\"vivo\"" 90bpm@0)",
+                                                     R"(s1 @0 staff_text "x\nBar 99 len=4/4")",
+                                                     R"(s1v1 @1/4 grace(after:2) lyric[1] "say \"hi\" \\ bye")",
+                                                     R"(s1v2 @1/2 tremolo(c8)-?@1/2(s1v1))",
+                                                     R"(@1/2 harmony "C\u0001")",
+                                                     R"(TextLine 1@0(s1v1)-?@0(s1v1) begin_text="a\u2028Bar 98")"};
+    for (const auto *part : expected_parts) {
         CHECK(text.contains(part), "{}\n{}", part, text);
     }
     const auto &marks = json_at(json_at(plain, "measures")[0], "markings");

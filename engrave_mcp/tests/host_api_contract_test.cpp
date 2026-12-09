@@ -106,8 +106,10 @@ TEST("HostApi/ToolContractRuntimeAndMetadata") {
     REQUIRE((json_at(limits, "output_bytes") == 234567 && json_at(limits, "deadline_ms") == 3456 &&
              json_at(limits, "transport_request_bytes") == 4194304),
             "runtime limits differ from configuration");
-    for (const auto *field : {"title", "subtitle", "composer", "lyricist"}) {
-        for (const char *text : {"bad\xef\xbf\xbe", "bad\xef\xbf\xbf", "bad\x01"}) {
+    static constexpr const char *fields[] = {"title", "subtitle", "composer", "lyricist"};
+    static constexpr const char *bad_texts[] = {"bad\xef\xbf\xbe", "bad\xef\xbf\xbf", "bad\x01"};
+    for (const auto *field : fields) {
+        for (const char *text : bad_texts) {
             Json invalid_create = json_obj({{"template_id", "Treble_Clef"}, {field, text}});
             error(host, "score_create", invalid_create, "InvalidArgument");
         }

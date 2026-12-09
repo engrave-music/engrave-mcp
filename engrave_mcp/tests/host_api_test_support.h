@@ -3,8 +3,8 @@
 #include <engrave/fs.h>
 #include <loia/box.h>
 #include <loia/fmt.h>
-#include <loia/initializer_list.h>
 #include <loia/io.h>
+#include <loia/span.h>
 #include <loia/str_view.h>
 #include <loia/string.h>
 #include <loia/test.h>
@@ -73,7 +73,12 @@ music::api::Result<engrave::Batch> decode_ops(const music::api::Json &ops, const
 
 music::api::Json pos(int measure, const char *offset = "0", int staff = 1, int voice = 1);
 music::api::Json enter_at(const music::api::Json &at, int pitch);
-music::api::Json edit_ops(const music::api::Json &doc, loia::InitList<music::api::Json> ops);
+music::api::Json edit_ops(const music::api::Json &doc, loia::Span<const music::api::Json> ops);
+
+template <loia::usize N>
+inline music::api::Json edit_ops(const music::api::Json &doc, const music::api::Json (&ops)[N]) {
+    return edit_ops(doc, loia::Span<const music::api::Json>(ops, N));
+}
 
 // A default score cut down to its first `bars` bars by an ordinal remove_measures.
 music::api::Json short_score(music::api::HostApi &api, int bars);

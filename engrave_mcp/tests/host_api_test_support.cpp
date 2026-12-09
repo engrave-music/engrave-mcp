@@ -133,7 +133,7 @@ Json enter_at(const Json &at, int pitch) {
         {{"op", "enter_notes"}, {"at", at}, {"duration", "1/4"}, {"pitches", music::json_array({json_obj({{"pitch", pitch}})})}});
 }
 
-Json edit_ops(const Json &doc, loia::InitList<Json> ops) { return json_obj({{"document", doc}, {"ops", music::json_array(ops)}}); }
+Json edit_ops(const Json &doc, loia::Span<const Json> ops) { return json_obj({{"document", doc}, {"ops", music::json_array(ops)}}); }
 
 Json short_score(HostApi &api, int bars) {
     const auto created = ok(api, "score_create", music::make_object());

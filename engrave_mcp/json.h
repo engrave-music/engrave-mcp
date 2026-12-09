@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 
-#include <loia/initializer_list.h>
 #include <loia/json.h>
 #include <loia/optional.h>
+#include <loia/span.h>
 #include <loia/str_view.h>
 #include <loia/string.h>
 #include <loia/traits.h>
@@ -23,13 +23,20 @@ using JsonObject = loia::JsonObject;
 
 [[nodiscard]] inline Json make_object() noexcept { return Json::sorted_object(); }
 
-[[nodiscard]] inline Json json_obj(loia::InitList<loia::Pair<loia::StrView, Json>> entries) {
+using JsonField = loia::Pair<loia::StrView, Json>;
+
+[[nodiscard]] inline Json json_obj(loia::Span<const JsonField> entries = {}) {
     loia::JsonObject map = loia::JsonObject::sorted();
-    if (entries.size() == 0) return Json(loia::move(map));
+    if (entries.empty()) return Json(loia::move(map));
     map.reserve(entries.size());
     for (const auto &[key, value] : entries) map.push_back(loia::String(key), value);
     map.sort_keys();
     return Json(loia::move(map));
+}
+
+template <loia::usize N>
+[[nodiscard]] inline Json json_obj(const JsonField (&entries)[N]) {
+    return json_obj(loia::Span<const JsonField>(entries, N));
 }
 
 template <class... V>
@@ -42,13 +49,18 @@ template <class... V>
     return Json(loia::move(elements));
 }
 
-[[nodiscard]] inline Json json_array(loia::InitList<Json> values) {
+[[nodiscard]] inline Json json_array(loia::Span<const Json> values) {
     loia::JsonArray elements;
-    if (values.size() > 0) {
+    if (!values.empty()) {
         elements.reserve(values.size());
         for (const auto &value : values) elements.push_back(value);
     }
     return Json(loia::move(elements));
+}
+
+template <loia::usize N>
+[[nodiscard]] inline Json json_array(const Json (&values)[N]) {
+    return json_array(loia::Span<const Json>(values, N));
 }
 
 template <class V>

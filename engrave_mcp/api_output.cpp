@@ -1,13 +1,12 @@
 #include "api_output.h"
 
-#include <assert.h>
-
 #include <engrave/audio.h>
 #include <engrave/document.h>
 #include <engrave/fs.h>
 #include <engrave/output.h>
 #include <engrave/testing/write470.h>
 #include <loia/algo.h>
+#include <loia/assert.h>
 #include <loia/atomic.h>
 #include <loia/box.h>
 #include <loia/charconv.h>
@@ -743,7 +742,7 @@ const char *audio_mime(engrave::AudioFormat format) {
         case engrave::AudioFormat::OPUS: return "audio/ogg";
         case engrave::AudioFormat::MP3: return "audio/mpeg";
     }
-    assert(false);
+    LOIA_DEBUG_ASSERT(false);
     loia::unreachable();
 }
 } // namespace

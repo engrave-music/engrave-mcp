@@ -34,6 +34,7 @@ class IncludeBoundaryTest(unittest.TestCase):
                 "<global/types.h>",
                 "<algorithm>",
                 "<array>",
+                "<assert.h>",
                 "<asio.hpp>",
                 "<asio/awaitable.hpp>",
                 "<atomic>",
@@ -77,6 +78,8 @@ class IncludeBoundaryTest(unittest.TestCase):
                 "<stack>",
                 "<stddef.h>",
                 "<stdint.h>",
+                "<stdio.h>",
+                "<string.h>",
                 "<inttypes.h>",
                 "<limits.h>",
                 "<float.h>",
@@ -145,7 +148,7 @@ class IncludeBoundaryTest(unittest.TestCase):
 
             impl = native / "impl.cpp"
             impl.write_text(
-                "#include <assert.h>\n#include <errno.h>\n#include <signal.h>\n"
+                "#include <errno.h>\n#include <signal.h>\n"
                 "#include <stdlib.h>\n#include <windows.h>\n#include <unistd.h>\n",
                 encoding="utf-8",
             )

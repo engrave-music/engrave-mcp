@@ -1,6 +1,5 @@
 #include "schema_defs.h"
 
-#include <loia/initializer_list.h>
 #include <loia/io.h>
 #include <loia/span.h>
 #include <loia/str_view.h>
@@ -33,18 +32,28 @@ struct ToolDef {
     bool destructive;
 };
 
-[[gnu::noinline]] Json str_list(loia::InitList<loia::StrView> values) {
+[[gnu::noinline]] Json str_list(loia::Span<const loia::StrView> values) {
     loia::JsonArray items;
     items.reserve(values.size());
     for (const loia::StrView v : values) items.emplace_back(v);
     return Json(loia::move(items));
 }
 
-[[gnu::noinline]] Json int_list(loia::InitList<int> values) {
+template <loia::usize N>
+Json str_list(const loia::StrView (&values)[N]) {
+    return str_list(loia::Span<const loia::StrView>(values, N));
+}
+
+[[gnu::noinline]] Json int_list(loia::Span<const int> values) {
     loia::JsonArray items;
     items.reserve(values.size());
     for (const int v : values) items.emplace_back(v);
     return Json(loia::move(items));
+}
+
+template <loia::usize N>
+Json int_list(const int (&values)[N]) {
+    return int_list(loia::Span<const int>(values, N));
 }
 
 [[gnu::noinline]] Json schema_array(Json item) {
@@ -54,14 +63,19 @@ struct ToolDef {
     return Json(loia::move(out));
 }
 
-[[gnu::noinline]] Json choices(loia::InitList<loia::StrView> values) {
+[[gnu::noinline]] Json choices(loia::Span<const loia::StrView> values) {
     loia::JsonObject out = loia::JsonObject::sorted();
     out.set("type", "string");
     out.set("enum", str_list(values));
     return Json(loia::move(out));
 }
 
-[[gnu::noinline]] Json alternatives(loia::InitList<SchemaBuilder> builders, const char *description) {
+template <loia::usize N>
+Json choices(const loia::StrView (&values)[N]) {
+    return choices(loia::Span<const loia::StrView>(values, N));
+}
+
+[[gnu::noinline]] Json alternatives(loia::Span<const SchemaBuilder> builders, const char *description) {
     loia::JsonArray items;
     items.reserve(builders.size());
     for (const SchemaBuilder build : builders) items.push_back(build());
@@ -70,6 +84,11 @@ struct ToolDef {
     out.set("anyOf", Json(loia::move(items)));
     out.set("description", description);
     return Json(loia::move(out));
+}
+
+template <loia::usize N>
+Json alternatives(const SchemaBuilder (&builders)[N], const char *description) {
+    return alternatives(loia::Span<const SchemaBuilder>(builders, N), description);
 }
 
 [[gnu::noinline]] Json integer(int low, int high) {
@@ -88,7 +107,7 @@ struct ToolDef {
     return Json(loia::move(out));
 }
 
-[[gnu::noinline]] Json object_from(loia::Span<const FieldSpec> fields, loia::InitList<loia::StrView> required) {
+[[gnu::noinline]] Json object_from(loia::Span<const FieldSpec> fields, loia::Span<const loia::StrView> required = {}) {
     loia::JsonObject props = loia::JsonObject::sorted();
     props.reserve(fields.size());
     for (const FieldSpec &field : fields) props.set(field.key, field.build());
@@ -99,6 +118,11 @@ struct ToolDef {
     out.set("required", str_list(required));
     out.set("additionalProperties", false);
     return Json(loia::move(out));
+}
+
+template <loia::usize N>
+Json object_from(loia::Span<const FieldSpec> fields, const loia::StrView (&required)[N]) {
+    return object_from(fields, loia::Span<const loia::StrView>(required, N));
 }
 
 [[gnu::noinline]] Json described(Json schema, const char *description) {

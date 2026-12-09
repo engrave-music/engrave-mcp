@@ -130,14 +130,11 @@ ALLOWED_FILE_SYSTEM_HEADERS: dict[str, frozenset[str]] = {}
 # limits.h, and float.h are banned in favor of <loia/types.h> and <loia/limits.h>).
 SYSTEM_HEADERS = frozenset(
     [
-        "assert.h",
         "errno.h",
         "fenv.h",
         "signal.h",
         "stdarg.h",
-        "stdio.h",
         "stdlib.h",
-        "string.h",
         "time.h",
     ]
 )
