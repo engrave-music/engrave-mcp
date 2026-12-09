@@ -22,11 +22,11 @@ def _run_shard(
 ) -> tuple[int, subprocess.CompletedProcess[str]]:
     env = os.environ.copy()
     if total_shards > 1:
-        env["GTEST_TOTAL_SHARDS"] = str(total_shards)
-        env["GTEST_SHARD_INDEX"] = str(shard_index)
+        env["TEST_TOTAL_SHARDS"] = str(total_shards)
+        env["TEST_SHARD_INDEX"] = str(shard_index)
     else:
-        env.pop("GTEST_TOTAL_SHARDS", None)
-        env.pop("GTEST_SHARD_INDEX", None)
+        env.pop("TEST_TOTAL_SHARDS", None)
+        env.pop("TEST_SHARD_INDEX", None)
     result = subprocess.run(
         command,
         cwd=root,

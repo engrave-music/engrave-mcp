@@ -124,9 +124,7 @@ FORBIDDEN_STL_HEADERS = frozenset(
 )
 
 # Minimal per-file allowlist for genuine STL boundary bridges (relative POSIX path under native root).
-ALLOWED_FILE_SYSTEM_HEADERS: dict[str, frozenset[str]] = {
-    "tests/host_api_test_support.h": frozenset({"ostream"}),
-}
+ALLOWED_FILE_SYSTEM_HEADERS: dict[str, frozenset[str]] = {}
 
 # Standard C headers allowed in host code (stdint.h, stddef.h, inttypes.h,
 # limits.h, and float.h are banned in favor of <loia/types.h> and <loia/limits.h>).

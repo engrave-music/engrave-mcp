@@ -1,9 +1,12 @@
 #include "tests/host_api_test_support.h"
 
 #include <loia/atomic.h>
+#include <loia/box.h>
 #include <loia/env.h>
 #include <loia/fmt.h>
 #include <loia/io.h>
+#include <loia/test.h>
+#include <loia/vec.h>
 
 #include "publication.h"
 #include "registry.h"
@@ -31,25 +34,17 @@ ScratchDir::ScratchDir(loia::StrView prefix) {
     const auto scoped = loia::format("{}-{}-{}-", prefix, loia::env::current_pid(), next_scratch_id());
     for (int attempt = 0; attempt < music::unique_name_attempts; ++attempt) {
         auto candidate = music::unique_child_name(temp, scoped);
-        if (!candidate) {
-            const auto msg = loia::format("cannot generate unique test directory name: {}", candidate.error().message);
-            ADD_FAILURE() << msg;
-            loia::panic(msg);
-        }
+        if (!candidate) music::test_fatal(loia::format("cannot generate unique test directory name: {}", candidate.error().message));
         const auto created = engrave::fs::create_directory(*candidate);
         if (created.is_ok() && *created) {
             root = loia::move(*candidate);
             return;
         }
         if (created.is_err() && created.error().code != engrave::fs::ErrorCode::AlreadyExists) {
-            const auto msg = loia::format("cannot create test directory: {}", created.error().message);
-            ADD_FAILURE() << msg;
-            loia::panic(msg);
+            music::test_fatal(loia::format("cannot create test directory: {}", created.error().message));
         }
     }
-    const auto msg = loia::format("cannot allocate unique test directory for {}", prefix);
-    ADD_FAILURE() << msg;
-    loia::panic(msg);
+    music::test_fatal(loia::format("cannot allocate unique test directory for {}", prefix));
 }
 
 ScratchDir::~ScratchDir() {
@@ -103,7 +98,7 @@ Json path_text(loia::StrView p) { return Json(engrave::fs::to_generic(p)); }
 Json call(HostApi &host, loia::StrView tool, const Json &arg) {
     const auto *spec = music::api::find_tool(tool);
     if (!spec) {
-        ADD_FAILURE() << "unknown tool " << tool;
+        CHECK(false, "unknown tool {}", tool);
         return Json{};
     }
     Json out = host.call(spec->handler, arg);
@@ -114,14 +109,14 @@ Json call(HostApi &host, loia::StrView tool, const Json &arg) {
 
 Json ok(HostApi &host, loia::StrView tool, const Json &arg) {
     auto out = call(host, tool, arg);
-    EXPECT_TRUE(music::json_value<bool>(out, "ok", false)) << tool << " failed: " << music::dump_json(out);
+    CHECK(music::json_value<bool>(out, "ok", false), "{} failed: {}", tool, music::dump_json(out));
     return out;
 }
 
 Json error(HostApi &host, loia::StrView tool, const Json &arg, loia::StrView code) {
     auto out = call(host, tool, arg);
-    EXPECT_TRUE(!music::json_value<bool>(out, "ok", true) && json_at(json_at(out, "error"), "code") == code)
-        << tool << " expected " << code << ": " << music::dump_json(out);
+    CHECK((!music::json_value<bool>(out, "ok", true) && json_at(json_at(out, "error"), "code") == code), "{} expected {}: {}", tool, code,
+          music::dump_json(out));
     return out;
 }
 
@@ -144,27 +139,52 @@ Json short_score(HostApi &api, int bars) {
     const auto created = ok(api, "score_create", music::make_object());
     const auto doc = json_at(created, "document");
     const auto total = json_as<int>(json_at(json_at(created, "outline"), "measure_count"));
-    EXPECT_GT(total, bars) << "template is shorter than the requested score";
+    CHECK(total > bars, "template is shorter than the requested score");
     ok(api, "score_edit", edit_ops(doc, {json_obj({{"op", "remove_measures"}, {"first", bars + 1}, {"last", total}})}));
-    EXPECT_EQ(json_at(json_at(ok(api, "score_outline", json_obj({{"document", doc}})), "outline"), "measures").size(),
-              static_cast<loia::usize>(bars))
-        << "ordinal remove_measures left the wrong bar count";
+    CHECK(json_at(json_at(ok(api, "score_outline", json_obj({{"document", doc}})), "outline"), "measures").size() ==
+              static_cast<loia::usize>(bars),
+          "ordinal remove_measures left the wrong bar count");
     return doc;
 }
 
 } // namespace host_api_test
 
-void HostApiTest::SetUp() {
-    ASSERT_FALSE(host_api_test::g_args.empty()) << "usage: host_api_test ASSETS SOUNDFONT REPLACEMENT_SOUNDFONT DATA_ROOT";
+namespace {
+
+loia::Box<HostApi> make_host() {
+    if (host_api_test::g_args.empty()) music::test_fatal("usage: host_api_test ASSETS SOUNDFONT REPLACEMENT_SOUNDFONT DATA_ROOT");
     auto made = HostApi::create({.resources = host_api_test::g_args.front()});
-    ASSERT_TRUE(made) << made.error().message;
-    host_ = loia::move(*made);
+    if (!made) music::test_fatal(made.error().message);
+    return loia::move(*made);
 }
 
+// `-f`/`-x`/`-j` take their value from the next argument.
+bool takes_value(loia::StrView flag) {
+    return flag == "-f" || flag == "--filter" || flag == "-x" || flag == "--exclude" || flag == "-j" || flag == "--jobs";
+}
+
+} // namespace
+
+HostApiTest::HostApiTest() : host_(make_host()) {}
+
+// Positional arguments are the host_api_test paths; every other argument is a test-runner flag. The tests share engine
+// state per process, so they run serially unless the caller passes -j.
 int main(int argc, char **argv) {
-    testing::InitGoogleTest(&argc, argv);
-    for (int i = 1; i < argc; ++i) host_api_test::g_args.emplace_back(argv[i]);
-    const int result = RUN_ALL_TESTS();
+    static char jobs_flag[] = "-j";
+    static char jobs_one[] = "1";
+    loia::Vec<char *> runner_args;
+    runner_args.push_back(argv[0]);
+    runner_args.push_back(jobs_flag);
+    runner_args.push_back(jobs_one);
+    for (int i = 1; i < argc; ++i) {
+        if (argv[i][0] != '-') {
+            host_api_test::g_args.emplace_back(argv[i]);
+            continue;
+        }
+        runner_args.push_back(argv[i]);
+        if (takes_value(argv[i]) && i + 1 < argc) runner_args.push_back(argv[++i]);
+    }
+    const int result = loia::test::run_all(static_cast<int>(runner_args.size()), runner_args.data());
     if (result == 0) loia::println("host_api_test passed");
     return result;
 }

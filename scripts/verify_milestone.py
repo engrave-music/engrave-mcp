@@ -54,7 +54,7 @@ TSAN_BUILD_TARGETS = (
 CORE_SHARDS = 4
 OUTPUT_SHARDS = 8
 HOST_API_SHARDS = 4
-TSAN_OUTPUT_FILTER = "AudioInternal.*:Output.ParallelPng*:RuntimeAssets.*"
+TSAN_OUTPUT_FILTERS = ("AudioInternal/*", "Output/ParallelPng*", "RuntimeAssets/*")
 
 DEFAULT_ASAN_OPTIONS = "detect_leaks=1:halt_on_error=1"
 DEFAULT_UBSAN_OPTIONS = "halt_on_error=1:print_stacktrace=1"
@@ -228,7 +228,7 @@ def asan_tasks(
                     f"--soundfont={sine_alt}",
                     f"--native-fonts={fonts}",
                 ],
-                env={"GTEST_TOTAL_SHARDS": str(OUTPUT_SHARDS), "GTEST_SHARD_INDEX": str(shard)},
+                env={"TEST_TOTAL_SHARDS": str(OUTPUT_SHARDS), "TEST_SHARD_INDEX": str(shard)},
             )
         )
 
@@ -243,7 +243,7 @@ def asan_tasks(
                     f"--inputs-corpus={data}",
                     f"--mnx-out={mnx_out}",
                 ],
-                env={"GTEST_TOTAL_SHARDS": str(CORE_SHARDS), "GTEST_SHARD_INDEX": str(shard)},
+                env={"TEST_TOTAL_SHARDS": str(CORE_SHARDS), "TEST_SHARD_INDEX": str(shard)},
             )
         )
 
@@ -355,7 +355,7 @@ def tsan_tasks(
                 name=f"engrave_output_test-shard{shard}",
                 argv=[
                     str(build_dir / "engrave_output_test"),
-                    f"--gtest_filter={TSAN_OUTPUT_FILTER}",
+                    *(f"--filter={pattern}" for pattern in TSAN_OUTPUT_FILTERS),
                     f"--assets={assets}",
                     f"--corpus={data / 'golden'}",
                     f"--corpus={data / 'audio'}",
@@ -363,7 +363,7 @@ def tsan_tasks(
                     f"--soundfont={sine_alt}",
                     f"--native-fonts={fonts}",
                 ],
-                env={"GTEST_TOTAL_SHARDS": str(OUTPUT_SHARDS), "GTEST_SHARD_INDEX": str(shard)},
+                env={"TEST_TOTAL_SHARDS": str(OUTPUT_SHARDS), "TEST_SHARD_INDEX": str(shard)},
             )
         )
 

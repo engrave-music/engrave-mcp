@@ -115,14 +115,14 @@ class TaskGenerationTests(unittest.TestCase):
         output_shards = [t for t in tasks if t.name.startswith("engrave_output_test-shard")]
         self.assertEqual(len(output_shards), 8)
         self.assertEqual(
-            [(t.env["GTEST_TOTAL_SHARDS"], t.env["GTEST_SHARD_INDEX"]) for t in output_shards],
+            [(t.env["TEST_TOTAL_SHARDS"], t.env["TEST_SHARD_INDEX"]) for t in output_shards],
             [("8", str(i)) for i in range(8)],
         )
 
         core_shards = [t for t in tasks if t.name.startswith("engrave_core_tests-shard")]
         self.assertEqual(len(core_shards), 4)
         self.assertEqual(
-            [(t.env["GTEST_TOTAL_SHARDS"], t.env["GTEST_SHARD_INDEX"]) for t in core_shards],
+            [(t.env["TEST_TOTAL_SHARDS"], t.env["TEST_SHARD_INDEX"]) for t in core_shards],
             [("4", str(i)) for i in range(4)],
         )
 
@@ -163,9 +163,10 @@ class TaskGenerationTests(unittest.TestCase):
         output_shards = [t for t in tasks if t.name.startswith("engrave_output_test-shard")]
         self.assertEqual(len(output_shards), 8)
         for idx, task in enumerate(output_shards):
-            self.assertEqual(task.env["GTEST_TOTAL_SHARDS"], "8")
-            self.assertEqual(task.env["GTEST_SHARD_INDEX"], str(idx))
-            self.assertIn(f"--gtest_filter={vm.TSAN_OUTPUT_FILTER}", task.argv)
+            self.assertEqual(task.env["TEST_TOTAL_SHARDS"], "8")
+            self.assertEqual(task.env["TEST_SHARD_INDEX"], str(idx))
+            for pattern in vm.TSAN_OUTPUT_FILTERS:
+                self.assertIn(f"--filter={pattern}", task.argv)
         self.assertEqual(set(by_name) - {t.name for t in output_shards}, {"host_api", "audio_lane", "transport"})
         shards_idx = by_name["host_api"].argv.index("--shards")
         self.assertEqual(by_name["host_api"].argv[shards_idx + 1], "4")

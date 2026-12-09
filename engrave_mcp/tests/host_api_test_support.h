@@ -1,29 +1,19 @@
 #pragma once
 
-#include <ostream>
-
 #include <engrave/fs.h>
-#include <gtest/gtest.h>
 #include <loia/box.h>
 #include <loia/fmt.h>
 #include <loia/initializer_list.h>
 #include <loia/io.h>
-#include <loia/optional.h>
 #include <loia/str_view.h>
 #include <loia/string.h>
+#include <loia/test.h>
 #include <loia/utility.h>
 #include <loia/vec.h>
 
 #include "api_json.h"
 #include "host_api.h"
 #include "tests/test_json.h"
-
-namespace loia {
-// GTest failure messages stream loia text.
-inline std::ostream &operator<<(std::ostream &out, StrView text) {
-    return out.write(text.data(), static_cast<std::streamsize>(text.size()));
-}
-} // namespace loia
 
 namespace host_api_test {
 
@@ -32,18 +22,14 @@ extern loia::Vec<loia::String> g_args;
 template <class T>
 T require_fs(engrave::fs::Result<T> r, loia::StrView context) {
     if (!r.is_ok()) {
-        const auto msg = loia::format("{}: {}", context, r.error().message);
-        ADD_FAILURE() << msg;
-        loia::panic(msg);
+        music::test_fatal(loia::format("{}: {}", context, r.error().message));
     }
     return loia::move(*r);
 }
 
 inline void require_fs(engrave::fs::Result<void> r, loia::StrView context) {
     if (!r) {
-        const auto msg = loia::format("{}: {}", context, r.error().message);
-        ADD_FAILURE() << msg;
-        loia::panic(msg);
+        music::test_fatal(loia::format("{}: {}", context, r.error().message));
     }
 }
 
@@ -95,10 +81,11 @@ music::api::Json short_score(music::api::HostApi &api, int bars);
 } // namespace host_api_test
 
 // A fresh HostApi per test, created and destroyed on the test thread that owns it.
-struct HostApiTest : testing::Test {
-    void SetUp() override;
+struct HostApiTest {
+    HostApiTest();
 
-    music::api::HostApi &session() { return **host_; }
+    music::api::HostApi &session() { return *host_; }
 
-    loia::Optional<loia::Box<music::api::HostApi>> host_;
+private:
+    loia::Box<music::api::HostApi> host_;
 };

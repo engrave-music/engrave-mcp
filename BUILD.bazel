@@ -63,14 +63,6 @@ HOST_PCH_COPTS = HOST_COPTS + select({
     "//conditions:default": [],
 })
 
-HOST_TEST_COPTS = HOST_COPTS + [
-    "-DGTEST_HAS_EXCEPTIONS=0",
-]
-
-HOST_TEST_PCH_COPTS = HOST_PCH_COPTS + [
-    "-DGTEST_HAS_EXCEPTIONS=0",
-]
-
 HOST_LINKOPTS = select({
     "@platforms//os:windows": ["-Wl,--stack,16777216"],
     "//conditions:default": ["-pthread"],
@@ -175,12 +167,12 @@ cc_binary(
         "engrave_mcp/tests/test_json.h",
     ],
     additional_compiler_inputs = HOST_PCH_INPUTS,
-    copts = HOST_TEST_PCH_COPTS,
+    copts = HOST_PCH_COPTS,
     linkopts = HOST_LINKOPTS,
     deps = [
         ":tool_registry",
         "@loia",
-        "@gtest",
+        "@loia//:test_main",
     ],
 )
 
@@ -262,37 +254,37 @@ cc_binary(
         "engrave_mcp/tests/test_json.h",
     ],
     additional_compiler_inputs = HOST_PCH_INPUTS,
-    copts = HOST_TEST_PCH_COPTS,
+    copts = HOST_PCH_COPTS,
     linkopts = HOST_LINKOPTS,
     deps = [
         ":engrave_mcp_core",
         "@loia",
-        "@gtest",
+        "@loia//:test",
     ] + WIN_MANIFEST_DEPS,
 )
 
 cc_binary(
     name = "staging_test",
     srcs = ["engrave_mcp/tests/staging_test.cpp"],
-    copts = HOST_TEST_COPTS,
+    copts = HOST_COPTS,
     linkopts = HOST_LINKOPTS,
     deps = [
         ":host_publication",
         "@loia",
-        "@gtest",
+        "@loia//:test_main",
     ],
 )
 
 cc_binary(
     name = "publication_test",
     srcs = ["engrave_mcp/tests/publication_test.cpp"],
-    copts = HOST_TEST_COPTS,
+    copts = HOST_COPTS,
     linkopts = HOST_LINKOPTS + ["-Wl,--wrap=fsync"],
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
         ":host_publication",
         "@loia",
-        "@gtest",
+        "@loia//:test",
     ],
 )
 

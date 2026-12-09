@@ -4,8 +4,9 @@
 #include <errno.h>
 
 #include <engrave/fs.h>
-#include <gtest/gtest.h>
 #include <loia/string.h>
+#include <loia/test.h>
+#include <loia/vec.h>
 
 #ifndef _WIN32
 #include <sys/stat.h>
@@ -42,41 +43,42 @@ extern "C" int __wrap_fsync(int fd) { // NOLINT(readability-identifier-naming)
     return __real_fsync(fd);
 }
 
-TEST(Publication, FsyncOrderingAndErrorVisibility) {
-    ASSERT_FALSE(g_root.empty()) << "pass scratch directory as positional argument";
-    ASSERT_TRUE(engrave::fs::create_directories(g_root).is_ok());
+TEST("Publication/FsyncOrderingAndErrorVisibility") {
+    REQUIRE(!g_root.empty(), "pass scratch directory as positional argument");
+    REQUIRE(engrave::fs::create_directories(g_root).is_ok());
     const auto staged = engrave::fs::join(g_root, "staged"), dest = engrave::fs::join(g_root, "destination");
-    for (int failure : {0, 1, 2}) {
-        ASSERT_TRUE(engrave::fs::write_file_string(staged, "new"));
-        ASSERT_TRUE(engrave::fs::write_file_string(dest, "old"));
+    for (int failure = 0; failure < 3; ++failure) {
+        REQUIRE(engrave::fs::write_file_string(staged, "new"));
+        REQUIRE(engrave::fs::write_file_string(dest, "old"));
         g_calls = 0;
         g_fail_at = failure;
         g_order_error = false;
         const auto published = music::publish_output(staged, dest);
-        EXPECT_FALSE(g_order_error);
+        CHECK(!g_order_error);
         if (failure == 0) {
-            EXPECT_TRUE(published) << published.error().io.message.c_str();
+            CHECK(published, "{}", published.error().io.message.c_str());
         } else {
-            ASSERT_FALSE(published) << "expected PublicationError for failure=" << failure;
-            EXPECT_EQ(published.error().io.os_error, EIO);
-            EXPECT_EQ(published.error().visible, failure == 2);
+            REQUIRE(!published, "expected PublicationError for failure={}", failure);
+            CHECK(published.error().io.os_error == EIO);
+            CHECK(published.error().visible == (failure == 2));
         }
-        EXPECT_EQ(g_calls, failure == 1 ? 1 : 2);
-        EXPECT_EQ(engrave::fs::exists(staged), failure == 1);
+        CHECK(g_calls == (failure == 1 ? 1 : 2));
+        CHECK(engrave::fs::exists(staged) == (failure == 1));
         const auto contents = engrave::fs::read_file_string(dest);
-        ASSERT_TRUE(contents);
-        EXPECT_EQ(*contents, failure == 1 ? "old" : "new");
+        REQUIRE(contents);
+        CHECK(*contents == (failure == 1 ? "old" : "new"));
     }
 }
 
+// The scratch directory is an optional leading positional argument; the rest are test-runner flags.
 int main(int argc, char **argv) {
-    testing::InitGoogleTest(&argc, argv);
-    if (argc == 2) g_root = argv[1];
-    return RUN_ALL_TESTS();
+    int first = 1;
+    if (argc > 1 && argv[1][0] != '-') g_root = argv[first++];
+    loia::Vec<char *> args;
+    args.push_back(argv[0]);
+    for (int i = first; i < argc; ++i) args.push_back(argv[i]);
+    return loia::test::run_all(static_cast<int>(args.size()), args.data());
 }
 #else
-int main(int argc, char **argv) {
-    testing::InitGoogleTest(&argc, argv);
-    return RUN_ALL_TESTS();
-}
+int main(int argc, char **argv) { return loia::test::run_all(argc, argv); }
 #endif
