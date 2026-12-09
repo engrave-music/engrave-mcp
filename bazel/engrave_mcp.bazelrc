@@ -6,11 +6,12 @@ common --repo_env=BAZEL_DO_NOT_DETECT_CPP_TOOLCHAIN=1
 common --cxxopt=-std=c++23 --host_cxxopt=-std=c++23
 build --cxxopt=-fno-exceptions
 build --cxxopt=-fno-rtti
-build --@xclang//runtimes:source
-build --@xclang//runtimes:exceptions=False
-build --@xclang//runtimes:rtti=False
+build --linkopt=-nostdlib++
+build --linkopt=--unwindlib=none
+# External C++ archive members compiled for BCR module rules; never referenced/linked under -nostdlib++.
 build --per_file_copt=fluidsynth[^/]*/src/.*\.cpp$@-fexceptions
 build --per_file_copt=libflac[^/]*/src/libFLAC[+][+]/.*\.cpp$@-frtti
+build:linux --per_file_copt=harfbuzz[^/]*/src/.*\.cc$@-DHAVE_PTHREAD
 build --cxxopt=-DPUGIXML_NO_EXCEPTIONS
 build --cxxopt=-DPUGIXML_NO_STL
 build --incompatible_strict_action_env
@@ -25,10 +26,10 @@ build:avx2 --copt=-march=x86-64-v3
 build:dist --config=release --copt=-flto=thin --linkopt=-flto=thin --features=thinlto_cache
 build:releasedbg -c opt --copt=-g --features=generate_pdb_file
 build:debug -c dbg
-# libclang_rt.asan_cxx.a references __cxa_begin_catch / __gxx_personality_v0;
-# xclang pairs rtti=False with exceptions=False, and UBSan vptr checks require RTTI.
-build:asan -c fastbuild --strip=never --copt=-O1 --copt=-gline-tables-only --features=asan --features=ubsan --cxxopt=-fno-sanitize=vptr --@xclang//runtimes:exceptions=True --@xclang//runtimes:rtti=True
+# ASan links xclang's prebuilt asan/libc++.a and libclang_rt.asan*, which need libunwind;
+# UBSan vptr checks require RTTI and are disabled under -fno-rtti.
+build:asan -c fastbuild --strip=never --copt=-O1 --copt=-gline-tables-only --features=asan --features=ubsan --cxxopt=-fno-sanitize=vptr --linkopt=--unwindlib=libunwind
 # ThreadSanitizer for parallel synthesis, async encoding, background audio lane,
 # and multi-page PNG verification. xclang ships TSan runtimes for glibc Linux and
 # macOS only; Windows targets reject --features=tsan.
-build:tsan -c fastbuild --strip=never --copt=-O1 --copt=-gline-tables-only --features=tsan
+build:tsan -c fastbuild --strip=never --copt=-O1 --copt=-gline-tables-only --features=tsan --linkopt=--unwindlib=libunwind

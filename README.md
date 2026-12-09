@@ -100,7 +100,7 @@ build/release/engrave-mcp.exe --resources .runtime/assets `
 
 A packaged build finds its sibling `assets/` directory automatically:
 
-- **Development builds**: Use `scripts/bbuild.py --profile <release|dist|debug|releasedbg|asan|tsan> -j 12 build engrave_mcp` (stages to `build/<profile>` with shared Bazel caches in `build/.bazel_repo_cache` and `build/.bazel_disk_cache`; `tsan` is Linux/macOS only). Reserve `scripts/build-native.ps1` / `scripts/build-native.sh` for clean builds at the pinned engine (they reset `vendor/engrave` via `git submodule update --init`).
+- **Development builds**: Use `scripts/bbuild.py --profile <release|dist|debug|releasedbg|asan|tsan> -j 12 build engrave_mcp` (stages to `build/<profile>` with shared Bazel caches in `build/.bazel_repo_cache` and `build/.bazel_disk_cache`; `tsan` is Linux/macOS only). Non-sanitizer profiles link with `-nostdlib++ --unwindlib=none` plus `@engrave//:cxxabi_shim` (zero `libc++`/`libunwind` runtime dependencies; `--config=asan` uses prebuilt `asan/libc++.a` + `libunwind` and `--config=tsan` uses `libclang_rt.tsan*` + `libunwind`). Reserve `scripts/build-native.ps1` / `scripts/build-native.sh` for clean builds at the pinned engine (they reset `vendor/engrave` via `git submodule update --init`).
 - **Acceptance lanes**: Use `tests/run_lanes.py` (builds needed targets automatically; `--no-build` skips building, `--profile` selects `build/<profile>`, `--list-lanes` prints the schedule) with `--output` under `notes/runs/<name>`.
 
 ## Tools
