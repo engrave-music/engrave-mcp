@@ -23,7 +23,6 @@ SHARED_BAZEL_DEPS = (
     "cairo",
     "fluidsynth",
     "freetype",
-    "gtest",
     "harfbuzz",
     "stb_vorbis",
     "zlib",

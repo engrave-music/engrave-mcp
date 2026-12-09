@@ -35,6 +35,7 @@ ARCH_COPTS = select({
 
 HOST_COPTS = [
     "-fno-exceptions",
+    "-fno-rtti",
     "-Wno-deprecated-declarations",
 ] + ARCH_COPTS + select({
     "@engrave//bazel:windows_pdb": [

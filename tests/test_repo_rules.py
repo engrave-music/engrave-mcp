@@ -30,9 +30,9 @@ class RepoRulesTest(unittest.TestCase):
                 "enum class Mode : unsigned char { A, B };\n"
                 "template <class T, typename U>\n"
                 "struct Boxed {\n"
-                "    // class Foo virtual (void)x std::vector<int>\n"
-                '    const char *msg = "class Foo virtual (void)x std::string";\n'
-                '    const char *raw = R"delim(class Bar; virtual void f();)delim";\n'
+                "    // class Foo virtual dynamic_cast<T>(p) typeid(T) (void)x std::vector<int>\n"
+                '    const char *msg = "class Foo virtual dynamic_cast typeid (void)x std::string";\n'
+                '    const char *raw = R"delim(class Bar; virtual void f(); dynamic_cast<Bar*>(p); typeid(Bar);)delim";\n'
                 "    int count = 1'000'000;\n"
                 "    friend bool operator==(const Boxed &, const Boxed &) noexcept = default;\n"
                 "};\n"
@@ -46,6 +46,8 @@ class RepoRulesTest(unittest.TestCase):
             "missing_pragma_once.h": "struct A {};\n",
             "guard.h": "#pragma once\n#ifndef GUARD_H\n#define GUARD_H\nstruct A {};\n#endif\n",
             "virtual.cpp": "struct Base { virtual ~Base() = default; };\n",
+            "dynamic_cast.cpp": "struct A {}; void f(A *p) { auto *q = dynamic_cast<A *>(p); }\n",
+            "typeid.cpp": "void f() { const auto &t = typeid(int); }\n",
             "custom_class.cpp": "class Widget { public: int x = 0; };\n",
             "void_cast.cpp": "void f(int x) { (void)x; }\n",
             "spaceship.cpp": "struct K { int a; auto operator<=>(const K &) const = default; };\n",

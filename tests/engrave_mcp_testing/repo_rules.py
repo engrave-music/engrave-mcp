@@ -61,6 +61,7 @@ BANNED_STD_IDENTIFIERS = (
 )
 
 _VIRTUAL_RE = re.compile(r"\bvirtual\b")
+_RTTI_RE = re.compile(r"\b(dynamic_cast|typeid)\b")
 _CLASS_DECL_RE = re.compile(r"(?<!\benum\s)\bclass\s+[A-Za-z_]\w*\b")
 _VOID_CAST_RE = re.compile(r"\(\s*void\s*\)\s*(?:[A-Za-z_(&*!~+-]|::)")
 _AUTO_SPACESHIP_RE = re.compile(r"\bauto\s+operator\s*<=>\s*\([^)]*\)(?:\s*(?:const|noexcept))*\s*=\s*default\b")
@@ -223,6 +224,10 @@ def audit_cpp_tree(native_root: Path, extra_header_dirs: tuple[Path, ...] = ()) 
         for match in _VIRTUAL_RE.finditer(stripped):
             lineno = _line_number(stripped, match.start())
             errors.append(f"{source}:{lineno}: forbidden 'virtual' keyword (use structs, typed pools, or loia::Dyn)")
+
+        for match in _RTTI_RE.finditer(stripped):
+            lineno = _line_number(stripped, match.start())
+            errors.append(f"{source}:{lineno}: forbidden '{match.group(0)}' (RTTI is disabled via -fno-rtti)")
 
         no_templates = _blank_template_param_lists(stripped)
         for match in _CLASS_DECL_RE.finditer(no_templates):
