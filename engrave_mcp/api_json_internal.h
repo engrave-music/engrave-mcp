@@ -4,7 +4,8 @@
 #include <loia/array.h>
 #include <loia/charconv.h>
 #include <loia/fmt.h>
-#include <loia/json_reflect.h>
+#include <loia/json.h>
+#include <loia/json_meta.h>
 #include <loia/optional.h>
 #include <loia/span.h>
 #include <loia/str_view.h>
@@ -72,14 +73,6 @@ inline HostError decode_error(const loia::JsonDecodeError &err, loia::StrView pr
     auto message = loia::format("{}: {}", full_path, decode_error_detail(err));
     truncate_at_nul(message);
     return invalid_error(loia::move(message));
-}
-
-// Decodes through the type's reflection or JsonCodec; failures name `path` and the offending field.
-template <class T>
-Result<T> decode_as(loia::JsonRef j, loia::StrView path = {}) {
-    auto parsed = loia::from_json_dom<T>(j);
-    if (!parsed) return loia::Unexpected(decode_error(parsed.error(), path));
-    return loia::move(*parsed);
 }
 
 // Canonical means formatting the value reproduces the text, so "01", "+1" and "-0" are rejected.
@@ -841,11 +834,3 @@ struct JsonMeta<music::api::detail::NamedPropWire> {
 };
 
 } // namespace loia
-
-namespace music::api::detail {
-
-inline Result<engrave::ElementId> eid(loia::JsonRef j, loia::StrView path = {}) { return decode_as<engrave::ElementId>(j, path); }
-
-inline Result<engrave::Fraction> fraction(loia::JsonRef j, loia::StrView path = {}) { return decode_as<engrave::Fraction>(j, path); }
-
-} // namespace music::api::detail

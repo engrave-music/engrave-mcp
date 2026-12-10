@@ -29,7 +29,7 @@
 #include <loia/variant.h>
 #include <loia/vec.h>
 
-#include "api_json_internal.h"
+#include "api_json_decode.h"
 #include "audio_budget.h"
 #include "containers.h"
 #include "export_timing.h"

@@ -9,7 +9,7 @@
 #include <loia/utility.h>
 #include <loia/variant.h>
 
-#include "api_json_internal.h"
+#include "api_json_decode.h"
 
 namespace music::api::json_wire {
 

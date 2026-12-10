@@ -5,7 +5,7 @@
 #include <loia/optional.h>
 #include <loia/utility.h>
 
-#include "api_json_internal.h"
+#include "api_json_decode.h"
 #include "arguments.h"
 #include "export_timing.h"
 #include "json_enum.h"

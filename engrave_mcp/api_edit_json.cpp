@@ -9,7 +9,7 @@
 #include <loia/variant.h>
 #include <loia/vec.h>
 
-#include "api_json_internal.h"
+#include "api_json_decode.h"
 #include "op_defs.h"
 
 namespace music::api {

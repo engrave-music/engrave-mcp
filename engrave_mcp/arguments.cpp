@@ -1,5 +1,7 @@
 #include "arguments.h"
 
+#include "api_json_decode.h"
+
 namespace music::api::detail {
 
 Result<args_wire::ScoreOpenArgs> decode_score_open(const Json &j) { return decode_as<args_wire::ScoreOpenArgs>(j); }
