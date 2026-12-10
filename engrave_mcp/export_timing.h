@@ -21,9 +21,9 @@ struct ExportTiming {
     loia::String destination;
     loia::TimePoint last = Clock::now();
 
-    ExportTiming(loia::String m, loia::String p) : mode(loia::move(m)), destination(loia::move(p)) {}
+    inline ExportTiming(loia::String m, loia::String p) : mode(loia::move(m)), destination(loia::move(p)) {}
 
-    void add(const char *name, loia::TimePoint start) {
+    inline void add(const char *name, loia::TimePoint start) {
         const auto now = Clock::now();
         const Json *existing = phases.find_value(name);
         const f64 prev = existing ? existing->f64_or(0.0) : 0.0;
@@ -31,7 +31,7 @@ struct ExportTiming {
         last = now;
     }
 
-    void finish() {
+    inline void finish() {
         add("response", last);
         if (loia::env::has("ENGRAVE_MCP_PROFILE_EXPORT")) {
             auto line = music::dump_json(

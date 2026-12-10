@@ -36,7 +36,7 @@ struct PublicationGate {
     loia::Atomic<bool> closing{false};
     loia::Atomic<usize> cleanup_failures{0};
 
-    void mark_closing() noexcept {
+    inline void mark_closing() noexcept {
         {
             auto guard = state.lock();
             closing.store(true, loia::MemoryOrder::Release);
@@ -44,7 +44,7 @@ struct PublicationGate {
         state_cv.notify_all();
     }
 
-    void notify_state_change() noexcept {
+    inline void notify_state_change() noexcept {
         { auto guard = state.lock(); }
         state_cv.notify_all();
     }
@@ -57,16 +57,16 @@ inline PublicationGate publication_gate;
 struct PublicationScope {
     PublicationScope() noexcept = default;
 
-    ~PublicationScope() noexcept { release(); }
+    inline ~PublicationScope() noexcept { release(); }
 
     PublicationScope(const PublicationScope &) = delete;
     PublicationScope &operator=(const PublicationScope &) = delete;
 
-    void adopt() noexcept { active_ = true; }
+    inline void adopt() noexcept { active_ = true; }
 
-    bool active() const noexcept { return active_; }
+    inline bool active() const noexcept { return active_; }
 
-    void release() noexcept {
+    inline void release() noexcept {
         if (!active_) return;
         active_ = false;
         {
@@ -112,12 +112,12 @@ struct RequestExecution {
     UniqueFn<void(const char *)> abort_transport;
     mutable loia::Mutex<ResponseState> response;
 
-    void mark_report_sent() {
+    inline void mark_report_sent() {
         auto guard = response.lock();
         guard->report_sent = true;
     }
 
-    bool was_reported() const {
+    inline bool was_reported() const {
         auto guard = response.lock();
         return guard->report_sent;
     }

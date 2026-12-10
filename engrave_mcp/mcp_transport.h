@@ -19,11 +19,11 @@ struct ToolCallOutcome {
     Json value;
     loia::String error_message;
 
-    static ToolCallOutcome ok(Json v) noexcept { return {Kind::VALUE, loia::move(v), {}}; }
+    static inline ToolCallOutcome ok(Json v) noexcept { return {Kind::VALUE, loia::move(v), {}}; }
 
-    static ToolCallOutcome aborted() noexcept { return {Kind::ABORTED, {}, {}}; }
+    static inline ToolCallOutcome aborted() noexcept { return {Kind::ABORTED, {}, {}}; }
 
-    static ToolCallOutcome error(loia::String msg) noexcept { return {Kind::ERROR, {}, loia::move(msg)}; }
+    static inline ToolCallOutcome error(loia::String msg) noexcept { return {Kind::ERROR, {}, loia::move(msg)}; }
 };
 
 using ToolCallCallback = UniqueFn<void(ToolCallOutcome)>;

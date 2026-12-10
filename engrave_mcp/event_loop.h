@@ -51,7 +51,7 @@ struct SerialQueue {
     struct TaskId {
         u64 value = 0;
 
-        explicit operator bool() const noexcept { return value != 0; }
+        inline explicit operator bool() const noexcept { return value != 0; }
 
         bool operator==(const TaskId &) const noexcept = default;
     };
@@ -84,7 +84,7 @@ struct CancelSignal {
     bool cancelled = false;
     UniqueFn<void()> handler;
 
-    void assign(UniqueFn<void()> fn) noexcept {
+    inline void assign(UniqueFn<void()> fn) noexcept {
         handler = loia::move(fn);
         if (cancelled && handler) {
             auto cb = loia::move(handler);
@@ -93,9 +93,9 @@ struct CancelSignal {
         }
     }
 
-    void clear() noexcept { handler = {}; }
+    inline void clear() noexcept { handler = {}; }
 
-    void emit() noexcept {
+    inline void emit() noexcept {
         cancelled = true;
         if (handler) {
             auto cb = loia::move(handler);
@@ -114,7 +114,7 @@ struct EventLoop {
     struct TimerId {
         u64 value = 0;
 
-        explicit operator bool() const noexcept { return value != 0; }
+        inline explicit operator bool() const noexcept { return value != 0; }
 
         bool operator==(const TimerId &) const noexcept = default;
     };
@@ -123,9 +123,9 @@ struct EventLoop {
         WorkGuard() noexcept = default;
         explicit WorkGuard(EventLoop &loop) noexcept;
 
-        WorkGuard(WorkGuard &&other) noexcept : loop_(loia::exchange(other.loop_, nullptr)) {}
+        inline WorkGuard(WorkGuard &&other) noexcept : loop_(loia::exchange(other.loop_, nullptr)) {}
 
-        WorkGuard &operator=(WorkGuard &&other) noexcept {
+        inline WorkGuard &operator=(WorkGuard &&other) noexcept {
             if (this != &other) {
                 reset();
                 loop_ = loia::exchange(other.loop_, nullptr);
@@ -136,7 +136,7 @@ struct EventLoop {
         WorkGuard(const WorkGuard &) = delete;
         WorkGuard &operator=(const WorkGuard &) = delete;
 
-        ~WorkGuard() noexcept { reset(); }
+        inline ~WorkGuard() noexcept { reset(); }
 
         void reset() noexcept;
 
@@ -148,7 +148,7 @@ struct EventLoop {
     EventLoop(const EventLoop &) = delete;
     EventLoop &operator=(const EventLoop &) = delete;
 
-    WorkGuard make_work_guard() noexcept { return WorkGuard(*this); }
+    inline WorkGuard make_work_guard() noexcept { return WorkGuard(*this); }
 
     // Pre-allocates timer heap capacity to avoid runtime allocation on cancellation watchdogs.
     [[nodiscard]] bool try_reserve_timers(usize min_cap) noexcept;

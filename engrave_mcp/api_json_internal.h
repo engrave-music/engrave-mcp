@@ -367,7 +367,7 @@ template <>
 struct JsonCodec<engrave::ElementId> {
     static constexpr auto json_kind_mask = JsonKindMask::String;
 
-    static bool read_dom(JsonRef ref, engrave::ElementId &out, JsonDecodeError &err) {
+    static inline bool read_dom(JsonRef ref, engrave::ElementId &out, JsonDecodeError &err) {
         const auto s = ref.try_str();
         const auto id = s ? music::api::detail::parse_eid(*s) : nullopt;
         if (!id) {
@@ -379,16 +379,16 @@ struct JsonCodec<engrave::ElementId> {
         return true;
     }
 
-    static void write(JsonWriter &w, const engrave::ElementId &id) { w.write_string(engrave::to_string(id).view()); }
+    static inline void write(JsonWriter &w, const engrave::ElementId &id) { w.write_string(engrave::to_string(id).view()); }
 
-    static Json write_dom(const engrave::ElementId &id) { return Json(engrave::to_string(id)); }
+    static inline Json write_dom(const engrave::ElementId &id) { return Json(engrave::to_string(id)); }
 };
 
 template <>
 struct JsonCodec<engrave::Fraction> {
     static constexpr auto json_kind_mask = JsonKindMask::String;
 
-    static bool read_dom(JsonRef ref, engrave::Fraction &out, JsonDecodeError &err) {
+    static inline bool read_dom(JsonRef ref, engrave::Fraction &out, JsonDecodeError &err) {
         const auto s = ref.try_str();
         const auto parsed = s ? music::api::detail::parse_fraction(*s) : nullopt;
         if (!parsed) {
@@ -400,9 +400,9 @@ struct JsonCodec<engrave::Fraction> {
         return true;
     }
 
-    static void write(JsonWriter &w, engrave::Fraction f) { w.write_string(music::api::detail::format_fraction(f).view()); }
+    static inline void write(JsonWriter &w, engrave::Fraction f) { w.write_string(music::api::detail::format_fraction(f).view()); }
 
-    static Json write_dom(engrave::Fraction f) { return Json(music::api::detail::format_fraction(f)); }
+    static inline Json write_dom(engrave::Fraction f) { return Json(music::api::detail::format_fraction(f)); }
 };
 
 template <usize Max>
@@ -446,7 +446,7 @@ template <>
 struct JsonCodec<music::api::detail::WireFilename> {
     static constexpr auto json_kind_mask = JsonKindMask::String;
 
-    static bool read_dom(JsonRef ref, music::api::detail::WireFilename &out, JsonDecodeError &err) {
+    static inline bool read_dom(JsonRef ref, music::api::detail::WireFilename &out, JsonDecodeError &err) {
         const auto s = ref.try_str();
         if (!s) {
             err.code = JsonErrorCode::ExpectedString;
@@ -472,7 +472,7 @@ template <>
 struct JsonCodec<music::api::detail::WireRevision> {
     static constexpr auto json_kind_mask = JsonKindMask::String;
 
-    static bool read_dom(JsonRef ref, music::api::detail::WireRevision &out, JsonDecodeError &err) {
+    static inline bool read_dom(JsonRef ref, music::api::detail::WireRevision &out, JsonDecodeError &err) {
         const auto s = ref.try_str();
         if (!s) {
             err.code = JsonErrorCode::ExpectedString;
@@ -603,7 +603,7 @@ struct JsonMeta<engrave::Opaque> {
 
 template <>
 struct JsonCodec<engrave::Value> {
-    static Json write_dom(const engrave::Value &v) { return music::api::encode(v); }
+    static inline Json write_dom(const engrave::Value &v) { return music::api::encode(v); }
 };
 
 template <>
@@ -750,7 +750,7 @@ struct JsonMeta<music::api::detail::QueryFilterWire> {
                     json_field(&T::limit, json_range(usize{1}, music::api::query_max_results)),
                     json_field(&T::cursor, json_range(usize{0}, music::api::query_max_results)));
 
-    static bool validate(const T &v, JsonDecodeError &err) {
+    static inline bool validate(const T &v, JsonDecodeError &err) {
         if ((v.first_measure.has_value() || v.measure_count.has_value()) && (v.from_measure.has_value() || v.to_measure.has_value())) {
             err.code = JsonErrorCode::ConstraintViolated;
             err.path.assign("first_measure");

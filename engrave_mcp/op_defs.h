@@ -94,7 +94,7 @@ struct OpTraits<engrave::SetProperty> {
                                                       bind_field<&engrave::SetProperty::property>("property", OpFieldKind::TEXT),
                                                       bind_field<&engrave::SetProperty::value>("value", OpFieldKind::PROP_VALUE));
 
-    static Json example() { return json_obj({{"target", "A_A"}, {"property", "visible"}, {"value", true}}); }
+    static inline Json example() { return json_obj({{"target", "A_A"}, {"property", "visible"}, {"value", true}}); }
 };
 
 template <>
@@ -103,7 +103,7 @@ struct OpTraits<engrave::ResetProperty> {
     static constexpr auto bindings = loia::make_tuple(bind_field<&engrave::ResetProperty::target>("target", OpFieldKind::EDIT_REF),
                                                       bind_field<&engrave::ResetProperty::property>("property", OpFieldKind::TEXT));
 
-    static Json example() { return json_obj({{"target", "A_A"}, {"property", "visible"}}); }
+    static inline Json example() { return json_obj({{"target", "A_A"}, {"property", "visible"}}); }
 };
 
 template <>
@@ -113,7 +113,7 @@ struct OpTraits<engrave::SetStyle> {
                                                       bind_field<&engrave::SetStyle::style>("style", OpFieldKind::TEXT),
                                                       bind_field<&engrave::SetStyle::value>("value", OpFieldKind::STYLE_VALUE));
 
-    static Json example() { return json_obj({{"style", "pageWidth"}, {"value", 8.5}}); }
+    static inline Json example() { return json_obj({{"style", "pageWidth"}, {"value", 8.5}}); }
 };
 
 template <>
@@ -123,7 +123,7 @@ struct OpTraits<engrave::EnterNotes> {
                                                       bind_field<&engrave::EnterNotes::duration>("duration", OpFieldKind::FRACTION),
                                                       bind_field<&engrave::EnterNotes::pitches>("pitches", OpFieldKind::PITCH_LIST));
 
-    static Json example() {
+    static inline Json example() {
         return json_obj({{"at", detail::first_beat_example()}, {"duration", "1/4"}, {"pitches", json_array({json_obj({{"pitch", 60}})})}});
     }
 };
@@ -135,7 +135,7 @@ struct OpTraits<engrave::SetPitch> {
                                                       bind_field<&engrave::SetPitch::pitch>("pitch", OpFieldKind::PITCH_INT),
                                                       bind_field<&engrave::SetPitch::tpc>("tpc", OpFieldKind::TPC_INT, false));
 
-    static Json example() { return json_obj({{"note", "A_A"}, {"pitch", 60}}); }
+    static inline Json example() { return json_obj({{"note", "A_A"}, {"pitch", 60}}); }
 };
 
 template <>
@@ -144,7 +144,7 @@ struct OpTraits<engrave::SetDuration> {
     static constexpr auto bindings = loia::make_tuple(bind_field<&engrave::SetDuration::chord_rest>("chord_rest", OpFieldKind::EDIT_REF),
                                                       bind_field<&engrave::SetDuration::duration>("duration", OpFieldKind::FRACTION));
 
-    static Json example() { return json_obj({{"chord_rest", "A_A"}, {"duration", "1/4"}}); }
+    static inline Json example() { return json_obj({{"chord_rest", "A_A"}, {"duration", "1/4"}}); }
 };
 
 template <>
@@ -152,7 +152,7 @@ struct OpTraits<engrave::Remove> {
     static constexpr loia::StrView name = "remove";
     static constexpr auto bindings = loia::make_tuple(bind_field<&engrave::Remove::target>("target", OpFieldKind::EDIT_REF));
 
-    static Json example() { return json_obj({{"target", "A_A"}}); }
+    static inline Json example() { return json_obj({{"target", "A_A"}}); }
 };
 
 template <>
@@ -165,7 +165,7 @@ struct OpTraits<engrave::InsertMeasures> {
         bind_field<&engrave::InsertMeasures::count>("count", OpFieldKind::INT_1_1024),
         bind_field<&engrave::InsertMeasures::kind>("kind", OpFieldKind::MEASURE_KIND, false));
 
-    static Json example() { return json_obj({{"before", 2}, {"count", 2}}); }
+    static inline Json example() { return json_obj({{"before", 2}, {"count", 2}}); }
 };
 
 template <>
@@ -174,7 +174,7 @@ struct OpTraits<engrave::RemoveMeasures> {
     static constexpr auto bindings = loia::make_tuple(bind_field<&engrave::RemoveMeasures::first>("first", OpFieldKind::MEASURE_REF),
                                                       bind_field<&engrave::RemoveMeasures::last>("last", OpFieldKind::MEASURE_REF));
 
-    static Json example() { return json_obj({{"first", 2}, {"last", 3}}); }
+    static inline Json example() { return json_obj({{"first", 2}, {"last", 3}}); }
 };
 
 template <>
@@ -183,7 +183,7 @@ struct OpTraits<engrave::SetTimeSig> {
     static constexpr auto bindings = loia::make_tuple(bind_field<&engrave::SetTimeSig::measure>("measure", OpFieldKind::MEASURE_REF),
                                                       bind_field<&engrave::SetTimeSig::sig>("sig", OpFieldKind::TIME_SIG));
 
-    static Json example() { return json_obj({{"measure", 1}, {"sig", "6/8"}}); }
+    static inline Json example() { return json_obj({{"measure", 1}, {"sig", "6/8"}}); }
 };
 
 template <>
@@ -196,7 +196,7 @@ struct OpTraits<engrave::SetKeySig> {
             "staff", OpFieldKind::STAFF_REF, false,
             "1-based staff number, staff EID or {from_op,item}; a number names the staff when the operation runs; omit for every staff"));
 
-    static Json example() { return json_obj({{"measure", 1}, {"key", 0}}); }
+    static inline Json example() { return json_obj({{"measure", 1}, {"key", 0}}); }
 };
 
 template <>
@@ -205,7 +205,7 @@ struct OpTraits<engrave::InsertClef> {
     static constexpr auto bindings = loia::make_tuple(bind_field<&engrave::InsertClef::at>("at", OpFieldKind::AT_POS),
                                                       bind_field<&engrave::InsertClef::clef>("clef", OpFieldKind::TEXT));
 
-    static Json example() { return json_obj({{"at", detail::first_beat_example()}, {"clef", "G"}}); }
+    static inline Json example() { return json_obj({{"at", detail::first_beat_example()}, {"clef", "G"}}); }
 };
 
 template <>
@@ -215,7 +215,7 @@ struct OpTraits<engrave::SetLayoutBreak> {
                                                       bind_field<&engrave::SetLayoutBreak::kind>("kind", OpFieldKind::LAYOUT_KIND),
                                                       bind_field<&engrave::SetLayoutBreak::on>("on", OpFieldKind::BOOL));
 
-    static Json example() { return json_obj({{"measure", 4}, {"kind", "line"}, {"on", true}}); }
+    static inline Json example() { return json_obj({{"measure", 4}, {"kind", "line"}, {"on", true}}); }
 };
 
 template <>
@@ -224,7 +224,7 @@ struct OpTraits<engrave::AddPart> {
     static constexpr auto bindings = loia::make_tuple(bind_field<&engrave::AddPart::instrument_id>("instrument_id", OpFieldKind::TEXT),
                                                       bind_field<&engrave::AddPart::before>("before", OpFieldKind::PART_REF, false));
 
-    static Json example() { return json_obj({{"instrument_id", "piano"}}); }
+    static inline Json example() { return json_obj({{"instrument_id", "piano"}}); }
 };
 
 template <>
@@ -232,7 +232,7 @@ struct OpTraits<engrave::RemovePart> {
     static constexpr loia::StrView name = "remove_part";
     static constexpr auto bindings = loia::make_tuple(bind_field<&engrave::RemovePart::part>("part", OpFieldKind::PART_REF));
 
-    static Json example() { return json_obj({{"part", "A_A"}}); }
+    static inline Json example() { return json_obj({{"part", "A_A"}}); }
 };
 
 template <>
@@ -240,7 +240,7 @@ struct OpTraits<engrave::AddStaff> {
     static constexpr loia::StrView name = "add_staff";
     static constexpr auto bindings = loia::make_tuple(bind_field<&engrave::AddStaff::part>("part", OpFieldKind::PART_REF));
 
-    static Json example() { return json_obj({{"part", "A_A"}}); }
+    static inline Json example() { return json_obj({{"part", "A_A"}}); }
 };
 
 template <>
@@ -248,7 +248,7 @@ struct OpTraits<engrave::RemoveStaff> {
     static constexpr loia::StrView name = "remove_staff";
     static constexpr auto bindings = loia::make_tuple(bind_field<&engrave::RemoveStaff::staff>("staff", OpFieldKind::STAFF_REF));
 
-    static Json example() { return json_obj({{"staff", 2}}); }
+    static inline Json example() { return json_obj({{"staff", 2}}); }
 };
 
 template <>
@@ -256,7 +256,7 @@ struct OpTraits<engrave::GenerateExcerpts> {
     static constexpr loia::StrView name = "generate_excerpts";
     static constexpr auto bindings = loia::make_tuple(bind_field<&engrave::GenerateExcerpts::parts>("parts", OpFieldKind::PART_REF_LIST));
 
-    static Json example() { return json_obj({{"parts", json_array({"A_A"})}}); }
+    static inline Json example() { return json_obj({{"parts", json_array({"A_A"})}}); }
 };
 
 template <>
@@ -267,7 +267,7 @@ struct OpTraits<engrave::AddSpanner> {
                                                       bind_field<&engrave::AddSpanner::end>("end", OpFieldKind::ANCHOR),
                                                       bind_field<&engrave::AddSpanner::props>("props", OpFieldKind::NAMED_PROPS, false));
 
-    static Json example() {
+    static inline Json example() {
         return json_obj(
             {{"type", "HairPin"}, {"start", json_obj({{"measure", 1}})}, {"end", json_obj({{"measure", 2}, {"offset", "1/2"}})}});
     }
@@ -279,7 +279,7 @@ struct OpTraits<engrave::AddTie> {
     static constexpr auto bindings = loia::make_tuple(bind_field<&engrave::AddTie::note>("note", OpFieldKind::EDIT_REF),
                                                       bind_field<&engrave::AddTie::end_note>("end_note", OpFieldKind::EDIT_REF, false));
 
-    static Json example() { return json_obj({{"note", "A_A"}}); }
+    static inline Json example() { return json_obj({{"note", "A_A"}}); }
 };
 
 template <>
@@ -290,7 +290,7 @@ struct OpTraits<engrave::AddTuplet> {
                                                       bind_field<&engrave::AddTuplet::actual>("actual", OpFieldKind::INT_1_1024, false),
                                                       bind_field<&engrave::AddTuplet::normal>("normal", OpFieldKind::INT_1_1024, false));
 
-    static Json example() { return json_obj({{"first", "A_A"}, {"last", "A_A"}}); }
+    static inline Json example() { return json_obj({{"first", "A_A"}, {"last", "A_A"}}); }
 };
 
 template <>
@@ -300,7 +300,7 @@ struct OpTraits<engrave::AddText> {
                                                       bind_field<&engrave::AddText::style>("style", OpFieldKind::TEXT),
                                                       bind_field<&engrave::AddText::text>("text", OpFieldKind::XML_LONG_TEXT));
 
-    static Json example() { return json_obj({{"at", detail::first_beat_example()}, {"style", "staff"}, {"text", "text"}}); }
+    static inline Json example() { return json_obj({{"at", detail::first_beat_example()}, {"style", "staff"}, {"text", "text"}}); }
 };
 
 template <>
@@ -310,7 +310,7 @@ struct OpTraits<engrave::Add> {
                                                       bind_field<&engrave::Add::type>("type", OpFieldKind::TEXT),
                                                       bind_field<&engrave::Add::props>("props", OpFieldKind::NAMED_PROPS, false));
 
-    static Json example() {
+    static inline Json example() {
         return json_obj({{"anchor", json_obj({{"measure", 1}})},
                          {"type", "Articulation"},
                          {"props", json_array({json_obj({{"name", "symbol"}, {"value", "articStaccatoAbove"}})})}});
@@ -326,7 +326,7 @@ struct OpTraits<engrave::AddSpannerToBarEnd> {
                          bind_field<&engrave::AddSpannerToBarEnd::end>("end", OpFieldKind::MEASURE_REF),
                          bind_field<&engrave::AddSpannerToBarEnd::props>("props", OpFieldKind::NAMED_PROPS, false));
 
-    static Json example() { return json_obj({{"type", "Pedal"}, {"start", json_obj({{"measure", 1}})}, {"end", 2}}); }
+    static inline Json example() { return json_obj({{"type", "Pedal"}, {"start", json_obj({{"measure", 1}})}, {"end", 2}}); }
 };
 
 template <>
@@ -338,7 +338,7 @@ struct OpTraits<engrave::SetRepeatBarlines> {
                          bind_field<&engrave::SetRepeatBarlines::end>("end", OpFieldKind::BOOL, false),
                          bind_field<&engrave::SetRepeatBarlines::count>("count", OpFieldKind::INT_2_1024, false));
 
-    static Json example() { return json_obj({{"measure", 1}, {"start", true}}); }
+    static inline Json example() { return json_obj({{"measure", 1}, {"start", true}}); }
 };
 
 template <>
@@ -350,7 +350,7 @@ struct OpTraits<engrave::AddVolta> {
                          bind_field<&engrave::AddVolta::endings>("endings", OpFieldKind::INT_1_1024_LIST),
                          bind_field<&engrave::AddVolta::closed>("closed", OpFieldKind::BOOL, false));
 
-    static Json example() { return json_obj({{"first_measure", 3}, {"last_measure", 4}, {"endings", json_array({1})}}); }
+    static inline Json example() { return json_obj({{"first_measure", 3}, {"last_measure", 4}, {"endings", json_array({1})}}); }
 };
 
 template <>
@@ -364,7 +364,7 @@ struct OpTraits<engrave::AddGraceChord> {
         bind_field<+[](engrave::AddGraceChord &op) noexcept -> auto & { return op.grace.pitches; }>("pitches", OpFieldKind::PITCH_LIST),
         bind_field<&engrave::AddGraceChord::event_end>("event_end", OpFieldKind::FRACTION, false));
 
-    static Json example() {
+    static inline Json example() {
         return json_obj(
             {{"principal", "A_A"}, {"kind", "acciac"}, {"duration", "1/4"}, {"pitches", json_array({json_obj({{"pitch", 60}})})}});
     }
@@ -377,7 +377,9 @@ struct OpTraits<engrave::EnterDrums> {
                                                       bind_field<&engrave::EnterDrums::duration>("duration", OpFieldKind::FRACTION),
                                                       bind_field<&engrave::EnterDrums::keys>("keys", OpFieldKind::DRUM_KEY_LIST));
 
-    static Json example() { return json_obj({{"at", detail::first_beat_example()}, {"duration", "1/4"}, {"keys", json_array({60})}}); }
+    static inline Json example() {
+        return json_obj({{"at", detail::first_beat_example()}, {"duration", "1/4"}, {"keys", json_array({60})}});
+    }
 };
 
 // Published tools.json / runtime_info wire order (distinct from engrave::Op variant index order).

@@ -180,7 +180,7 @@ struct JsonMeta<music::api::detail::args_wire::ScoreOpenArgs> {
         json_field(&T::path, music::api::detail::filename_check), json_field(&T::data, json_max_chars(music::api::base64_max_chars)),
         json_field(&T::filename_hint, music::api::detail::filename_check), json_field(&T::strict_ids, json_default));
 
-    static bool validate(const T &v, JsonDecodeError &err) {
+    static inline bool validate(const T &v, JsonDecodeError &err) {
         if (v.path.has_value() == v.data.has_value()) {
             err.code = JsonErrorCode::ConstraintViolated;
             err.path.assign("path");
@@ -203,7 +203,7 @@ struct JsonMeta<music::api::detail::args_wire::ScoreCreateArgs> {
                     json_field(&T::composer, json_default, json_max_chars(music::api::text_max_chars), music::api::detail::xml_text_check),
                     json_field(&T::lyricist, json_default, json_max_chars(music::api::text_max_chars), music::api::detail::xml_text_check));
 
-    static bool validate(const T &v, JsonDecodeError &err) {
+    static inline bool validate(const T &v, JsonDecodeError &err) {
         if (v.template_id.has_value() && v.template_path.has_value()) {
             err.code = JsonErrorCode::ConstraintViolated;
             err.path.assign("template_path");
@@ -234,7 +234,7 @@ struct JsonMeta<music::api::detail::args_wire::ScoreQueryArgs> {
     static constexpr auto null_policy = JsonNullPolicy::Reject;
     static constexpr auto fields = json_fields(json_field(&T::document, json_max_chars(music::api::document_max_chars)));
 
-    static bool validate(const T &v, JsonDecodeError &err) {
+    static inline bool validate(const T &v, JsonDecodeError &err) {
         if (v.mode == M::PROPERTIES && !v.target.has_value()) {
             err.code = JsonErrorCode::ConstraintViolated;
             err.path.assign("target");
@@ -290,7 +290,7 @@ struct JsonMeta<music::api::detail::args_wire::RuntimeInfoArgs> {
         json_field(&T::scope, json_default), json_field(&T::query, json_max_chars(music::api::text_max_chars)),
         json_field(&T::type, json_max_chars(music::api::text_max_chars)), json_field(&T::op, json_max_chars(music::api::text_max_chars)));
 
-    static bool validate(const T &v, JsonDecodeError &err) {
+    static inline bool validate(const T &v, JsonDecodeError &err) {
         const bool is_type = v.scope == S::TYPE;
         if (v.type.has_value() != is_type) {
             err.code = JsonErrorCode::ConstraintViolated;
@@ -334,7 +334,7 @@ struct JsonMeta<music::api::detail::args_wire::RuntimeConfigureArgs> {
     using T = music::api::detail::args_wire::RuntimeConfigureArgs;
     static constexpr auto null_policy = JsonNullPolicy::Reject;
 
-    static bool validate(const T &v, JsonDecodeError &err) {
+    static inline bool validate(const T &v, JsonDecodeError &err) {
         if (!v.add_font.has_value() && !v.soundfonts.has_value()) {
             err.code = JsonErrorCode::ConstraintViolated;
             err.path.assign("add_font");
