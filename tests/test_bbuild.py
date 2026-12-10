@@ -588,7 +588,10 @@ class BBuildTests(unittest.TestCase):
                         "mnemonic": "CppCompile",
                         "arguments": [
                             "bazel-out/k8-opt-exec/bin/external/loia+/bazel/depprune/depprune",
-                            "@bazel-out/k8-opt/bin/engrave_mcp/app.o-0.params",
+                            "--depfile=bazel-out/k8-opt/bin/engrave_mcp/app.o.unused.d",
+                            "--output=bazel-out/k8-opt/bin/engrave_mcp/app.o.unused",
+                            "bazel-out/k8-opt/bin/foo.pcm",
+                            "--",
                             "external/xclang/bin/clang.exe",
                             "-std=c++23",
                             "@bazel-out/k8-opt/bin/app.modmap.rsp",

@@ -317,9 +317,16 @@ def generate_compdb(
         raw_args = list(action.get("arguments", []))
         if not raw_args:
             continue
-        # Unwrap loia's `depprune` compile wrapper (`depprune @<params> <compiler> <args...>`).
-        if len(raw_args) >= 3 and Path(raw_args[0]).stem.lower() == "depprune" and raw_args[1].startswith("@"):
-            raw_args = raw_args[2:]
+        # Unwrap loia's `depprune` compile wrapper.
+        # Bazel executes `depprune @<params> [--] <compiler> <args...>`, while `bazel aquery`
+        # expands `@<params>` inline (`depprune --depfile=... <candidates...> -- <compiler> <args...>`).
+        if len(raw_args) >= 3 and Path(raw_args[0]).stem.lower() == "depprune":
+            if "--" in raw_args[1:]:
+                sep = raw_args.index("--", 1)
+                if sep + 1 < len(raw_args):
+                    raw_args = raw_args[sep + 1 :]
+            elif raw_args[1].startswith("@"):
+                raw_args = raw_args[2:]
         src_arg: str | None = None
         src_idx: int | None = None
         out_arg: str | None = None
