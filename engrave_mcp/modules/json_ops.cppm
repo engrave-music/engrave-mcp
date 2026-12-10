@@ -349,13 +349,17 @@ struct OpTraits<engrave::AddVolta> {
 
 template <>
 struct OpTraits<engrave::AddGraceChord> {
+    static inline engrave::GraceKind &grace_kind(engrave::AddGraceChord &op) noexcept { return op.grace.kind; }
+
+    static inline engrave::Fraction &grace_written_duration(engrave::AddGraceChord &op) noexcept { return op.grace.written_duration; }
+
+    static inline decltype(engrave::GraceEntry::pitches) &grace_pitches(engrave::AddGraceChord &op) noexcept { return op.grace.pitches; }
+
     static constexpr loia::StrView name = "add_grace_chord";
     static constexpr auto bindings = loia::make_tuple(
         bind_field<&engrave::AddGraceChord::principal>("principal", OpFieldKind::EDIT_REF),
-        bind_field<+[](engrave::AddGraceChord &op) noexcept -> auto & { return op.grace.kind; }>("kind", OpFieldKind::GRACE_KIND),
-        bind_field<+[](engrave::AddGraceChord &op) noexcept -> auto & { return op.grace.written_duration; }>("duration",
-                                                                                                             OpFieldKind::FRACTION),
-        bind_field<+[](engrave::AddGraceChord &op) noexcept -> auto & { return op.grace.pitches; }>("pitches", OpFieldKind::PITCH_LIST),
+        bind_field<&grace_kind>("kind", OpFieldKind::GRACE_KIND), bind_field<&grace_written_duration>("duration", OpFieldKind::FRACTION),
+        bind_field<&grace_pitches>("pitches", OpFieldKind::PITCH_LIST),
         bind_field<&engrave::AddGraceChord::event_end>("event_end", OpFieldKind::FRACTION, false));
 
     static inline Json example() {
