@@ -317,6 +317,9 @@ def generate_compdb(
         raw_args = list(action.get("arguments", []))
         if not raw_args:
             continue
+        # Unwrap loia's `depprune` compile wrapper (`depprune @<params> <compiler> <args...>`).
+        if len(raw_args) >= 3 and Path(raw_args[0]).stem.lower() == "depprune" and raw_args[1].startswith("@"):
+            raw_args = raw_args[2:]
         src_arg: str | None = None
         src_idx: int | None = None
         out_arg: str | None = None
@@ -368,8 +371,18 @@ def generate_compdb(
             if tok.startswith("-frandom-seed="):
                 i += 1
                 continue
-            if tok in {"-fmodules-reduced-bmi", "-fno-modules-reduced-bmi", "-static-libstdc++", "-static-libgcc"}:
+            if tok in {
+                "-fmodules-reduced-bmi",
+                "-fno-modules-reduced-bmi",
+                "-fmodule-file-deps",
+                "-MD",
+                "-static-libstdc++",
+                "-static-libgcc",
+            }:
                 i += 1
+                continue
+            if tok == "-MF" and i + 1 < len(raw_args):
+                i += 2
                 continue
             if tok.startswith(("-fmodule-output=", "-fmodule-file=", "-fprebuilt-module-path=")):
                 i += 1

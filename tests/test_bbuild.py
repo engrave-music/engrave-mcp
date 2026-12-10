@@ -541,6 +541,95 @@ class BBuildTests(unittest.TestCase):
             self.assertFalse(any(a.startswith("@") for a in app_args))
             self.assertIn("-c", app_args)
 
+    def test_generate_compdb_unwraps_depprune_and_strips_depfile_flags(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory).resolve()
+            root = base / "repo"
+            output_base = base / "output_base"
+            execroot = output_base / "execroot/_main"
+            (root / "engrave_mcp").mkdir(parents=True)
+            (execroot / "engrave_mcp").mkdir(parents=True)
+            clang_bin = output_base / "external/xclang/bin/clang.exe"
+            clang_bin.parent.mkdir(parents=True)
+            clang_bin.write_text("", encoding="utf-8")
+
+            local_cppm = root / "engrave_mcp/mod.cppm"
+            local_cppm.write_text("export module foo;\n", encoding="utf-8")
+            (execroot / "engrave_mcp/mod.cppm").write_text("export module foo;\n", encoding="utf-8")
+            local_cpp = root / "engrave_mcp/app.cpp"
+            local_cpp.write_text("import foo;\n", encoding="utf-8")
+            (execroot / "engrave_mcp/app.cpp").write_text("import foo;\n", encoding="utf-8")
+
+            aquery_payload = {
+                "actions": [
+                    {
+                        "mnemonic": "CppModulePrecompile",
+                        "arguments": [
+                            "bazel-out/x64_windows-opt-exec/bin/external/loia+/bazel/depprune/depprune.exe",
+                            "@bazel-out/x64_windows-opt/bin/engrave_mcp/foo.full.pcm-0.params",
+                            "external/xclang/bin/clang.exe",
+                            "-std=c++23",
+                            "-x",
+                            "c++-module",
+                            "--precompile",
+                            "-fmodules-reduced-bmi",
+                            "-fmodule-output=bazel-out/x64_windows-opt/bin/foo.pcm",
+                            "@bazel-out/x64_windows-opt/bin/foo.modmap.rsp",
+                            str(local_cppm),
+                            "-o",
+                            "bazel-out/x64_windows-opt/bin/foo.full.pcm",
+                            "-MD",
+                            "-MF",
+                            "bazel-out/x64_windows-opt/bin/foo.full.pcm.unused.d",
+                            "-fmodule-file-deps",
+                        ],
+                    },
+                    {
+                        "mnemonic": "CppCompile",
+                        "arguments": [
+                            "bazel-out/k8-opt-exec/bin/external/loia+/bazel/depprune/depprune",
+                            "@bazel-out/k8-opt/bin/engrave_mcp/app.o-0.params",
+                            "external/xclang/bin/clang.exe",
+                            "-std=c++23",
+                            "@bazel-out/k8-opt/bin/app.modmap.rsp",
+                            "-c",
+                            str(local_cpp),
+                            "-o",
+                            "bazel-out/k8-opt/bin/engrave_mcp/app.o",
+                            "-MD",
+                            "-MF",
+                            "bazel-out/k8-opt/bin/engrave_mcp/app.o.unused.d",
+                            "-fmodule-file-deps",
+                        ],
+                    },
+                ]
+            }
+
+            def fake_run(cmd, **kwargs):
+                if "info" in cmd:
+                    return bbuild.subprocess.CompletedProcess(cmd, 0, stdout=f"{execroot}\n", stderr="")
+                return bbuild.subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(aquery_payload), stderr="")
+
+            out_dir = root / "build/release"
+            with (
+                patch.object(bbuild.subprocess, "call", return_value=0),
+                patch.object(bbuild.subprocess, "run", side_effect=fake_run),
+            ):
+                rc = bbuild.generate_compdb("bazel", root, {}, [], [], ["//:engrave-mcp"], out_dir)
+
+            self.assertEqual(rc, 0)
+            entries = json.loads((out_dir / "compile_commands.json").read_text(encoding="utf-8"))
+            by_file = {Path(e["file"]).resolve(): e["arguments"] for e in entries}
+            self.assertEqual(set(by_file), {local_cppm.resolve(), local_cpp.resolve()})
+            for src_path in (local_cppm, local_cpp):
+                args = by_file[src_path.resolve()]
+                self.assertEqual(args[0], str(clang_bin).replace("\\", "/"))
+                self.assertNotIn("-MD", args)
+                self.assertNotIn("-MF", args)
+                self.assertNotIn("-fmodule-file-deps", args)
+                self.assertFalse(any(a.startswith("@") for a in args))
+                self.assertFalse(any("depprune" in a for a in args))
+
     def test_stage_bep_outputs_skips_pcm_on_linux(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
