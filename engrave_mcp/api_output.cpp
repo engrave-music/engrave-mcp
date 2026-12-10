@@ -1,44 +1,24 @@
-#include "api_output.h"
+module;
 
-#include <engrave/audio.h>
-#include <engrave/document.h>
-#include <engrave/fs.h>
-#include <engrave/output.h>
-#include <engrave/testing/write470.h>
-#include <loia/algo.h>
-#include <loia/assert.h>
-#include <loia/atomic.h>
-#include <loia/box.h>
-#include <loia/charconv.h>
-#include <loia/env.h>
-#include <loia/expected.h>
-#include <loia/fmt.h>
-#include <loia/io.h>
-#include <loia/io_error.h>
-#include <loia/json.h>
-#include <loia/json_reflect.h>
-#include <loia/optional.h>
-#include <loia/span.h>
-#include <loia/str_view.h>
-#include <loia/string.h>
-#include <loia/sync.h>
-#include <loia/thread.h>
-#include <loia/time.h>
-#include <loia/traits.h>
-#include <loia/utility.h>
-#include <loia/variant.h>
-#include <loia/vec.h>
+#include <loia/macros/assert.h>
 
-#include "api_json_decode.h"
-#include "audio_budget.h"
-#include "containers.h"
-#include "export_timing.h"
-#include "publication.h"
-#include "publication_gate.h"
-#include "terminal_diagnostic.h"
-#include "test_hooks.h"
-#include "tool_result.h"
-#include "utf8_text.h"
+module engrave_mcp.host;
+
+import engrave;
+import engrave.fs;
+import engrave.testing;
+import engrave_mcp.decode_internal;
+import engrave_mcp.json;
+import engrave_mcp.publication;
+import engrave_mcp.types;
+import loia.containers.hash;
+import loia.containers.seq;
+import loia.core;
+import loia.json;
+import loia.mem;
+import loia.reflect;
+import loia.sys;
+import loia.text;
 
 namespace music::api::output_wire {
 

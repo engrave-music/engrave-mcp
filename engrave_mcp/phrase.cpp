@@ -1,18 +1,12 @@
-#include "phrase.h"
+module engrave_mcp.host;
 
-#include <loia/algo.h>
-#include <loia/fmt.h>
-#include <loia/optional.h>
-#include <loia/span.h>
-#include <loia/str_view.h>
-#include <loia/string.h>
-#include <loia/utility.h>
-#include <loia/vec.h>
-
-#include "api_json_internal.h"
-#include "arguments.h"
-#include "types.h"
-#include "utf8_text.h"
+import engrave;
+import engrave_mcp.json;
+import engrave_mcp.types;
+import loia.containers.seq;
+import loia.core;
+import loia.json;
+import loia.text;
 
 namespace music::api {
 namespace {

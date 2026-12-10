@@ -1,15 +1,12 @@
-#pragma once
+export module engrave_mcp.publication;
 
-#include <engrave/fs.h>
-#include <loia/expected.h>
-#include <loia/io_error.h>
-#include <loia/optional.h>
-#include <loia/str_view.h>
-#include <loia/string.h>
+import engrave.fs;
+import engrave_mcp.types;
+import loia.core;
+import loia.sys;
+import loia.text;
 
-#include "types.h"
-
-namespace music {
+export namespace music {
 
 template <class T>
 using PathResult = loia::Expected<T, loia::StrView>;

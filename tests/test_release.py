@@ -27,8 +27,10 @@ class ReleaseTest(unittest.TestCase):
         self.work = Path(temp.name)
 
     def declare_version(self, version):
-        (self.work / "engrave_mcp").mkdir(exist_ok=True)
-        (self.work / "engrave_mcp/version.h").write_text(f'const auto host_version = "{version}";\n', encoding="utf-8")
+        (self.work / "engrave_mcp" / "modules").mkdir(parents=True, exist_ok=True)
+        (self.work / "engrave_mcp/modules/types.cppm").write_text(
+            f'inline constexpr loia::StrView host_version = "{version}";\n', encoding="utf-8"
+        )
         (self.work / "MODULE.bazel").write_text(f'module(version = "{version}")\n', encoding="utf-8")
         (self.work / "pixi.toml").write_text(f'[workspace]\nversion = "{version}"\n', encoding="utf-8")
 

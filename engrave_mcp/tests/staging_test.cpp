@@ -1,13 +1,4 @@
 // Direct regression for the private staging and publication ACL contract.
-#include <engrave/fs.h>
-#include <loia/fmt.h>
-#include <loia/io.h>
-#include <loia/str_view.h>
-#include <loia/string.h>
-#include <loia/test.h>
-#include <loia/utility.h>
-#include <loia/vec.h>
-
 #ifdef _WIN32
 #include <windows.h>
 #include <aclapi.h>
@@ -16,9 +7,17 @@
 #include <sys/stat.h>
 #endif
 
-#include "containers.h"
-#include "publication.h"
-#include "utf8_text.h"
+#include <loia/macros/test.h>
+
+import engrave.fs;
+import engrave_mcp.publication;
+import engrave_mcp.types;
+import loia.containers.hash;
+import loia.containers.seq;
+import loia.core;
+import loia.sys;
+import loia.test;
+import loia.text;
 
 namespace {
 

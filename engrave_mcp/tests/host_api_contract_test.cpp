@@ -1,15 +1,19 @@
-#include <engrave/document.h>
-#include <loia/algo.h>
-#include <loia/atomic.h>
-#include <loia/expected.h>
-#include <loia/limits.h>
-#include <loia/thread.h>
-#include <loia/time.h>
-#include <loia/utility.h>
-#include <loia/variant.h>
+#include <loia/macros/test.h>
 
-#include "op_defs.h"
-#include "tests/host_api_test_support.h"
+import engrave;
+import engrave.fs;
+import engrave_mcp.host;
+import engrave_mcp.host_api_test_support;
+import engrave_mcp.json;
+import engrave_mcp.registry;
+import engrave_mcp.test_json;
+import engrave_mcp.types;
+import loia.containers.seq;
+import loia.core;
+import loia.json;
+import loia.sys;
+import loia.test;
+import loia.text;
 
 using namespace host_api_test;
 using music::api::HostApi;

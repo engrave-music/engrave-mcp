@@ -1,6 +1,6 @@
-#include <loia/io.h>
-
-#include "registry.h"
+import engrave_mcp.json;
+import engrave_mcp.registry;
+import loia.sys;
 
 int main() {
     if (!loia::io::set_stdout_binary()) return 1;

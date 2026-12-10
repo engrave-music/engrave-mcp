@@ -1,17 +1,21 @@
 // Linux durability ordering and error visibility; link with --wrap=fsync.
-#include "publication.h"
-
 #include <errno.h>
-
-#include <engrave/fs.h>
-#include <loia/string.h>
-#include <loia/test.h>
-#include <loia/vec.h>
 
 #ifndef _WIN32
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
 
+#include <loia/macros/test.h>
+
+import engrave.fs;
+import engrave_mcp.publication;
+import loia.containers.seq;
+import loia.core;
+import loia.test;
+import loia.text;
+
+#ifndef _WIN32
 namespace {
 
 int g_calls = 0;

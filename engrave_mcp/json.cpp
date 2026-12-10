@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
-#include "json.h"
+module engrave_mcp.json;
+
+import loia.core;
+import loia.json;
+import loia.text;
 
 namespace music { inline namespace host_json {
 

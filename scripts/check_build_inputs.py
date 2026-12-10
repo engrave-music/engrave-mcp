@@ -41,7 +41,7 @@ def validate(project_root: Path, source_root: Path) -> list[str]:
         "host MODULE.bazel": project_root / "MODULE.bazel",
         "host BUILD.bazel": project_root / "BUILD.bazel",
         "host .bazelversion": project_root / ".bazelversion",
-        "host version header": project_root / "engrave_mcp" / "version.h",
+        "host types module": project_root / "engrave_mcp" / "modules" / "types.cppm",
         "host windows manifest": project_root / "engrave_mcp" / "utf8.manifest",
         "host pixi manifest": project_root / "pixi.toml",
         "tool schema source": project_root / "engrave_mcp" / "tools.json",

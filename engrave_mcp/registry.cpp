@@ -1,9 +1,11 @@
-#include "registry.h"
+module engrave_mcp.registry;
 
-#include <loia/array.h>
-#include <loia/io.h>
-
-#include "containers.h"
+import engrave_mcp.json;
+import engrave_mcp.types;
+import loia.containers.hash;
+import loia.core;
+import loia.sys;
+import loia.text;
 
 namespace music::api {
 

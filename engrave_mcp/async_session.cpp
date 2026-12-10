@@ -1,33 +1,20 @@
-#include "async_session.h"
+module;
 
 #include <stdlib.h>
 
-#include <engrave/fs.h>
-#include <loia/algo.h>
-#include <loia/arc.h>
-#include <loia/atomic.h>
-#include <loia/box.h>
-#include <loia/charconv.h>
-#include <loia/expected.h>
-#include <loia/fmt.h>
-#include <loia/io.h>
-#include <loia/optional.h>
-#include <loia/ring.h>
-#include <loia/string.h>
-#include <loia/sync.h>
-#include <loia/thread.h>
-#include <loia/time.h>
-#include <loia/utility.h>
-#include <loia/vec.h>
+module engrave_mcp.host;
 
-#include "api_output.h"
-#include "export_timing.h"
-#include "host_api.h"
-#include "json_enum.h"
-#include "publication_gate.h"
-#include "registry.h"
-#include "test_hooks.h"
-#include "unique_fn.h"
+import engrave;
+import engrave.fs;
+import engrave_mcp.json;
+import engrave_mcp.registry;
+import engrave_mcp.types;
+import loia.containers.seq;
+import loia.core;
+import loia.json;
+import loia.mem;
+import loia.sys;
+import loia.text;
 
 namespace music {
 

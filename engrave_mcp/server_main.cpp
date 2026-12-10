@@ -1,19 +1,15 @@
-#include "server_main.h"
+module engrave_mcp.host;
 
-#include <engrave/fs.h>
-#include <loia/arc.h>
-#include <loia/io.h>
-#include <loia/optional.h>
-#include <loia/str_view.h>
-#include <loia/string.h>
-#include <loia/utility.h>
-
-#include "async_session.h"
-#include "mcp_transport.h"
-#include "publication.h"
-#include "registry.h"
-#include "test_hooks.h"
-#include "version.h"
+import engrave;
+import engrave.fs;
+import engrave_mcp.json;
+import engrave_mcp.publication;
+import engrave_mcp.registry;
+import engrave_mcp.types;
+import loia.core;
+import loia.mem;
+import loia.sys;
+import loia.text;
 
 namespace music {
 

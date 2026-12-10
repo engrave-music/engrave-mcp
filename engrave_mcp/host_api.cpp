@@ -1,32 +1,22 @@
-#include "host_api.h"
+module;
 
-#include <engrave/audio.h>
-#include <engrave/describe.h>
-#include <engrave/document.h>
-#include <engrave/edit.h>
-#include <engrave/engine.h>
-#include <engrave/fs.h>
-#include <engrave/music.h>
-#include <engrave/output.h>
-#include <engrave/query.h>
-#include <loia/algo.h>
-#include <loia/array.h>
-#include <loia/atomic.h>
-#include <loia/fmt.h>
-#include <loia/io.h>
-#include <loia/rng.h>
-#include <loia/span.h>
-#include <loia/thread.h>
-#include <loia/try.h>
-#include <loia/utility.h>
+#include <loia/macros/try.h>
 
-#include "api_json_internal.h"
-#include "arguments.h"
-#include "containers.h"
-#include "music_window.h"
-#include "op_defs.h"
-#include "phrase.h"
-#include "publication.h"
+module engrave_mcp.host;
+
+import engrave;
+import engrave.fs;
+import engrave_mcp.json;
+import engrave_mcp.publication;
+import engrave_mcp.registry;
+import engrave_mcp.types;
+import loia.containers.hash;
+import loia.containers.seq;
+import loia.core;
+import loia.json;
+import loia.mem;
+import loia.sys;
+import loia.text;
 
 namespace music::api {
 

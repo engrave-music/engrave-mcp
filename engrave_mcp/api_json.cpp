@@ -1,15 +1,15 @@
-#include "api_json.h"
+module engrave_mcp.host;
 
-#include <engrave/fs.h>
-#include <loia/algo.h>
-#include <loia/array.h>
-#include <loia/fmt.h>
-#include <loia/json_reflect.h>
-#include <loia/traits.h>
-#include <loia/utility.h>
-#include <loia/variant.h>
-
-#include "api_json_decode.h"
+import engrave;
+import engrave.fs;
+import engrave_mcp.decode_internal;
+import engrave_mcp.json;
+import engrave_mcp.types;
+import loia.containers.seq;
+import loia.core;
+import loia.json;
+import loia.reflect;
+import loia.text;
 
 namespace music::api::json_wire {
 

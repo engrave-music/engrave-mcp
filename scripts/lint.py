@@ -36,6 +36,8 @@ MODULE_INTERFACE_EXTENSIONS = {".cppm", ".ixx", ".ccm"}
 CPP_EXTENSIONS = {".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".cppm", ".ixx", ".ccm"}
 HEADER_EXTENSIONS = {".h", ".hh", ".hpp", ".hxx"}
 PYTHON_EXTENSIONS = {".py", ".pyi"}
+# Translation units excluded from the host build on Windows (`target_compatible_with = ["@platforms//os:linux"]`).
+WINDOWS_INCOMPATIBLE_SOURCES = {"engrave_mcp/tests/publication_test.cpp"}
 
 BACKENDS = ("auto", "clice", "clang-tidy")
 
@@ -360,7 +362,13 @@ def run_clang_tidy(
     extra = sorted(
         path
         for path in requested
-        if path not in known and (path.suffix.lower() not in HEADER_EXTENSIONS or path in explicit_files)
+        if path not in known
+        and (path.suffix.lower() not in HEADER_EXTENSIONS or path in explicit_files)
+        and not (
+            os.name == "nt"
+            and path not in explicit_files
+            and path.relative_to(repo_root.resolve()).as_posix() in WINDOWS_INCOMPATIBLE_SOURCES
+        )
     )
     jobs = sorted(known)
     jobs += extra
@@ -461,7 +469,13 @@ def lint_cpp(args: argparse.Namespace, repo_root: Path, cpp_files: list[Path]) -
     extra = sorted(
         path
         for path in requested
-        if path not in known and (path.suffix.lower() not in HEADER_EXTENSIONS or path in explicit_files)
+        if path not in known
+        and (path.suffix.lower() not in HEADER_EXTENSIONS or path in explicit_files)
+        and not (
+            os.name == "nt"
+            and path not in explicit_files
+            and path.relative_to(repo_root.resolve()).as_posix() in WINDOWS_INCOMPATIBLE_SOURCES
+        )
     )
 
     backend, binary, workspace = resolve_backend(args, repo_root)

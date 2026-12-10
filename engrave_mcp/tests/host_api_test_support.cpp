@@ -1,15 +1,24 @@
-#include "tests/host_api_test_support.h"
+module;
 
-#include <loia/atomic.h>
-#include <loia/box.h>
-#include <loia/env.h>
-#include <loia/fmt.h>
-#include <loia/io.h>
-#include <loia/test.h>
-#include <loia/vec.h>
+#include <loia/macros/test.h>
 
-#include "publication.h"
-#include "registry.h"
+module engrave_mcp.host_api_test_support;
+
+import engrave;
+import engrave.fs;
+import engrave_mcp.host;
+import engrave_mcp.json;
+import engrave_mcp.publication;
+import engrave_mcp.registry;
+import engrave_mcp.test_json;
+import engrave_mcp.types;
+import loia.containers.seq;
+import loia.core;
+import loia.json;
+import loia.mem;
+import loia.sys;
+import loia.test;
+import loia.text;
 
 using music::api::HostApi;
 using music::api::Json;
@@ -169,7 +178,7 @@ HostApiTest::HostApiTest() : host_(make_host()) {}
 
 // Positional arguments are the host_api_test paths; every other argument is a test-runner flag. The tests share engine
 // state per process, so they run serially unless the caller passes -j.
-int main(int argc, char **argv) {
+extern "C++" int main(int argc, char **argv) {
     static char jobs_flag[] = "-j";
     static char jobs_one[] = "1";
     loia::Vec<char *> runner_args;

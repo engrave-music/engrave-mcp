@@ -1,21 +1,17 @@
-#include "registry.h"
+#include <loia/macros/test.h>
 
-#include <loia/fmt.h>
-#include <loia/io.h>
-#include <loia/json_reflect.h>
-#include <loia/optional.h>
-#include <loia/str_view.h>
-#include <loia/string.h>
-#include <loia/test.h>
-#include <loia/utility.h>
-#include <loia/variant.h>
-
-#include "arguments.h"
-#include "containers.h"
-#include "schema_defs.h"
-#include "tests/test_json.h"
-#include "tool_result.h"
-#include "types.h"
+import engrave;
+import engrave_mcp.json;
+import engrave_mcp.registry;
+import engrave_mcp.test_json;
+import engrave_mcp.types;
+import loia.containers.hash;
+import loia.core;
+import loia.json;
+import loia.reflect;
+import loia.sys;
+import loia.test;
+import loia.text;
 
 namespace {
 using namespace music::api;

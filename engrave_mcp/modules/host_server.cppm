@@ -1,16 +1,14 @@
-#pragma once
+export module engrave_mcp.host:server;
 
-#include <loia/arc.h>
-#include <loia/str_view.h>
-#include <loia/string.h>
+import :api;
+import engrave;
+import engrave_mcp.json;
+import engrave_mcp.types;
+import loia.core;
+import loia.mem;
+import loia.text;
 
-#include "event_loop.h"
-#include "json.h"
-#include "publication_gate.h"
-#include "types.h"
-#include "unique_fn.h"
-
-namespace music {
+export namespace music {
 
 struct ToolCallOutcome {
     enum class Kind { VALUE, ABORTED, ERROR };
@@ -52,5 +50,27 @@ using AsyncToolCall =
 // until all engine completion handlers have returned.
 int serve_stdio_async(UniqueFn<Json()> list_tools, UniqueFn<bool(loia::StrView)> tool_exists, AsyncToolCall call_tool,
                       UniqueFn<void() noexcept> shutdown);
+
+// Invoke on the session thread. A separate owning OS thread contains the engine.
+struct AsyncSession {
+    [[nodiscard]] static loia::Expected<AsyncSession, loia::String> create(engrave::EngineOptions options);
+    AsyncSession(AsyncSession &&) noexcept;
+    AsyncSession &operator=(AsyncSession &&) noexcept;
+    ~AsyncSession();
+    AsyncSession(const AsyncSession &) = delete;
+    AsyncSession &operator=(const AsyncSession &) = delete;
+
+    void call(EventLoop &loop, loia::String name, Json arguments, loia::Optional<loia::Arc<RequestExecution>> execution,
+              loia::Optional<loia::Arc<CancelSignal>> cancel, ToolCallCallback callback);
+    void shutdown() noexcept;
+
+private:
+    struct Impl;
+    explicit AsyncSession(loia::Arc<Impl> impl) noexcept;
+
+    loia::Optional<loia::Arc<Impl>> impl_;
+};
+
+int run_server(int argc, char **argv);
 
 } // namespace music

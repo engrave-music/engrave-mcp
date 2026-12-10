@@ -1,18 +1,13 @@
-#include "schema_defs.h"
+module engrave_mcp.registry;
 
-#include <loia/io.h>
-#include <loia/span.h>
-#include <loia/str_view.h>
-#include <loia/string.h>
-#include <loia/utility.h>
-
-#include "api_json_internal.h"
-#include "arguments.h"
-#include "containers.h"
-#include "json_enum.h"
-#include "op_defs.h"
-#include "runtime_limits.h"
-#include "types.h"
+import engrave;
+import engrave_mcp.json;
+import engrave_mcp.types;
+import loia.containers.hash;
+import loia.core;
+import loia.json;
+import loia.sys;
+import loia.text;
 
 namespace music::api {
 namespace {

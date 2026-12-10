@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Enforce public engine includes in every native host and test source."""
+"""Enforce public engine module and include boundaries in every native host and test source."""
 
 from __future__ import annotations
 
@@ -16,14 +16,14 @@ def main() -> int:
     parser.add_argument("--engine-source", type=Path, default=ROOT / "vendor/engrave")
     args = parser.parse_args()
     native = ROOT / "engrave_mcp"
-    public = args.engine_source / "engrave/include"
+    public = args.engine_source / "engrave/modules"
     if not public.is_dir():
-        parser.error(f"engine public include directory does not exist: {public}")
+        parser.error(f"engine public module directory does not exist: {public}")
     errors = audit(native, public)
     if errors:
         print("\n".join(errors))
         return 1
-    print(f"native includes: public engine headers only ({native})")
+    print(f"native includes: public engine modules and macro/OS headers only ({native})")
     return 0
 
 

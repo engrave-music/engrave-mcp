@@ -41,7 +41,7 @@ def _workspace_version(text: str) -> str | None:
 def read_host_version(root: Path) -> str:
     versions = {}
     for name, parse in (
-        ("engrave_mcp/version.h", _header_version),
+        ("engrave_mcp/modules/types.cppm", _header_version),
         ("MODULE.bazel", _module_version),
         ("pixi.toml", _workspace_version),
     ):
@@ -56,4 +56,4 @@ def read_host_version(root: Path) -> str:
     if len(set(versions.values())) != 1:
         details = ", ".join(f"{name}={value!r}" for name, value in versions.items())
         raise ValueError(f"host version mismatch: {details}")
-    return versions["engrave_mcp/version.h"]
+    return versions["engrave_mcp/modules/types.cppm"]

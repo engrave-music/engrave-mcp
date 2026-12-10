@@ -1,21 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Test-only checked JSON accessors (fail via loia::test + loia::panic instead of exceptions).
-#pragma once
+export module engrave_mcp.test_json;
 
-#include <loia/io.h>
-#include <loia/str_view.h>
-#include <loia/string.h>
-#include <loia/test.h>
-#include <loia/traits.h>
+import engrave_mcp.json;
+import loia.core;
+import loia.json;
+import loia.text;
 
-#include "json.h"
+export namespace music { inline namespace host_json {
 
-namespace music { inline namespace host_json {
-
-[[noreturn]] inline void test_fatal(loia::StrView msg) noexcept {
-    CHECK(false, "{}", msg);
-    loia::panic(msg);
-}
+[[noreturn]] void test_fatal(loia::StrView msg) noexcept;
 
 [[nodiscard]] inline Json &json_at(Json &object, loia::StrView key) {
     if (Json *found = object.find(key)) return *found;

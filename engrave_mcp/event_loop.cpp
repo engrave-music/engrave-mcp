@@ -1,7 +1,11 @@
-#include "event_loop.h"
+module engrave_mcp.host;
 
-#include <loia/alloc.h>
-#include <loia/limits.h>
+import engrave_mcp.types;
+import loia.alloc;
+import loia.containers.seq;
+import loia.core;
+import loia.mem;
+import loia.sys;
 
 namespace music {
 

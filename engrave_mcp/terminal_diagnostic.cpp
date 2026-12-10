@@ -1,4 +1,4 @@
-#include "terminal_diagnostic.h"
+module;
 
 #ifdef _WIN32
 #include <windows.h>
@@ -8,7 +8,9 @@
 #include <unistd.h>
 #endif
 
-#include "utf8_text.h"
+module engrave_mcp.types;
+
+import loia.core;
 
 namespace music {
 

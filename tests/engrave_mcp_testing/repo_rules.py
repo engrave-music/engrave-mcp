@@ -342,7 +342,7 @@ def audit_markdown_links(repo_root: Path, md_files: list[Path]) -> list[str]:
 def audit_repo(repo_root: Path) -> list[str]:
     """Run all static host repository rule checks."""
     errors: list[str] = []
-    errors.extend(audit_cpp_tree(repo_root / "engrave_mcp", extra_header_dirs=(repo_root / "bazel/pch",)))
+    errors.extend(audit_cpp_tree(repo_root / "engrave_mcp"))
     errors.extend(audit_python_test_boundaries(repo_root / "tests/integration"))
     md_files: list[Path] = []
     for p in sorted(repo_root.glob("*.md")):

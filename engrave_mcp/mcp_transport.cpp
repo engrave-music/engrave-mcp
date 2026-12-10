@@ -1,28 +1,6 @@
-#include "mcp_transport.h"
+module;
 
 #include <stdlib.h>
-
-#include <engrave/fs.h>
-#include <loia/algo.h>
-#include <loia/arc.h>
-#include <loia/ascii.h>
-#include <loia/atomic.h>
-#include <loia/charconv.h>
-#include <loia/env.h>
-#include <loia/expected.h>
-#include <loia/fmt.h>
-#include <loia/io.h>
-#include <loia/json.h>
-#include <loia/optional.h>
-#include <loia/ring.h>
-#include <loia/str_view.h>
-#include <loia/string.h>
-#include <loia/sync.h>
-#include <loia/thread.h>
-#include <loia/time.h>
-#include <loia/unique_fn.h>
-#include <loia/utility.h>
-#include <loia/vec.h>
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -42,15 +20,18 @@
 #undef EOF
 #endif
 
-#include "error_code.h"
-#include "json_enum.h"
-#include "publication_gate.h"
-#include "runtime_limits.h"
-#include "schema_defs.h"
-#include "terminal_diagnostic.h"
-#include "test_hooks.h"
-#include "tool_result.h"
-#include "utf8_text.h"
+module engrave_mcp.host;
+
+import engrave.fs;
+import engrave_mcp.json;
+import engrave_mcp.registry;
+import engrave_mcp.types;
+import loia.containers.seq;
+import loia.core;
+import loia.json;
+import loia.mem;
+import loia.sys;
+import loia.text;
 
 namespace music {
 

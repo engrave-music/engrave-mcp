@@ -1,18 +1,6 @@
-#include "publication.h"
+module;
 
 #include <errno.h>
-
-#include <loia/charconv.h>
-#include <loia/env.h>
-#include <loia/fmt.h>
-#include <loia/io.h>
-#include <loia/rng.h>
-#include <loia/span.h>
-#include <loia/string.h>
-#include <loia/thread.h>
-#include <loia/time.h>
-#include <loia/utility.h>
-#include <loia/vec.h>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -23,7 +11,14 @@
 #include <unistd.h>
 #endif
 
-#include "test_hooks.h"
+module engrave_mcp.publication;
+
+import engrave.fs;
+import engrave_mcp.types;
+import loia.containers.seq;
+import loia.core;
+import loia.sys;
+import loia.text;
 
 namespace music {
 namespace {

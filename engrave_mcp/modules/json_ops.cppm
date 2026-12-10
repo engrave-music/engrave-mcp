@@ -1,17 +1,11 @@
-#pragma once
+export module engrave_mcp.json:ops;
 
-#include <engrave/edit.h>
-#include <loia/array.h>
-#include <loia/span.h>
-#include <loia/str_view.h>
-#include <loia/traits.h>
-#include <loia/tuple.h>
-#include <loia/utility.h>
-#include <loia/variant.h>
+import :core;
+import engrave;
+import loia.core;
+import loia.text;
 
-#include "json.h"
-
-namespace music::api {
+export namespace music::api {
 
 enum struct OpFieldKind {
     EDIT_REF,

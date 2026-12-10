@@ -1,5 +1,5 @@
-#include "server_main.h"
-#include "test_hooks.h"
+import engrave_mcp.host;
+import engrave_mcp.types;
 
 int main(int argc, char **argv) {
     music::enable_test_hooks();

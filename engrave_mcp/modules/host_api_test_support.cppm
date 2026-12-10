@@ -1,21 +1,16 @@
-#pragma once
+export module engrave_mcp.host_api_test_support;
 
-#include <engrave/fs.h>
-#include <loia/box.h>
-#include <loia/fmt.h>
-#include <loia/io.h>
-#include <loia/span.h>
-#include <loia/str_view.h>
-#include <loia/string.h>
-#include <loia/test.h>
-#include <loia/utility.h>
-#include <loia/vec.h>
+import engrave;
+import engrave.fs;
+import engrave_mcp.host;
+import engrave_mcp.json;
+import engrave_mcp.test_json;
+import loia.containers.seq;
+import loia.core;
+import loia.mem;
+import loia.text;
 
-#include "api_json.h"
-#include "host_api.h"
-#include "tests/test_json.h"
-
-namespace host_api_test {
+export namespace host_api_test {
 
 extern loia::Vec<loia::String> g_args;
 
@@ -86,10 +81,10 @@ music::api::Json short_score(music::api::HostApi &api, int bars);
 } // namespace host_api_test
 
 // A fresh HostApi per test, created and destroyed on the test thread that owns it.
-struct HostApiTest {
+export struct HostApiTest {
     HostApiTest();
 
-    music::api::HostApi &session() { return *host_; }
+    inline music::api::HostApi &session() { return *host_; }
 
 private:
     loia::Box<music::api::HostApi> host_;

@@ -1,4 +1,4 @@
-"""Regression checks for the native public-header boundary."""
+"""Regression checks for the native public-module and include boundary."""
 
 import tempfile
 import unittest
@@ -8,39 +8,52 @@ from engrave_mcp_testing.native_includes import audit
 
 
 class IncludeBoundaryTest(unittest.TestCase):
-    def test_public_and_host_headers_only(self):
+    def test_public_modules_and_macro_headers_only(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             native = root / "native"
             public = root / "public"
             native.mkdir()
-            (public / "engrave").mkdir(parents=True)
-            (public / "engrave/engine.h").touch()
-            (native / "local.h").touch()
+            public.mkdir()
+            (public / "engrave.cppm").write_text("export module engrave;\n", encoding="utf-8")
+            (public / "fs.cppm").write_text("export module engrave.fs;\n", encoding="utf-8")
+            (public / "testing_write470.cppm").write_text("export module engrave.testing;\n", encoding="utf-8")
             source = native / "test.cpp"
             source.write_text(
-                '#include "local.h"\n#include <engrave/engine.h>\n'
-                "#include <loia/fn.h>\n#include <loia/vec.h>\n"
-                "#include <loia/hash_map.h>\n#include <loia/variant.h>\n#include <loia/dyn.h>\n"
+                "#include <loia/macros/assert.h>\n"
+                "#include <loia/macros/try.h>\n"
+                "#include <loia/macros/test.h>\n"
+                "import engrave;\n"
+                "import engrave.fs;\n"
+                "import engrave.testing;\n"
+                "import engrave_mcp.types;\n"
+                "import :part;\n"
+                "import loia.core;\n"
+                "import loia.json;\n"
+                "import loia.reflect;\n",
+                encoding="utf-8",
             )
             self.assertEqual(audit(native, public), [])
             for include in (
+                '"local.h"',
                 '"engrave/src/api/state.h"',
+                "<engrave/engine.h>",
+                "<engrave/fs.h>",
+                "<engrave/fs_win32.h>",
                 "<engraving/dom/score.h>",
                 "<muse/framework/global.h>",
                 '"../internal.h"',
                 "<engrave/../internal.h>",
-                "<engrave/fs_win32.h>",
                 "<global/types.h>",
+                "<loia/fn.h>",
+                "<loia/vec.h>",
                 "<algorithm>",
                 "<array>",
                 "<assert.h>",
                 "<asio.hpp>",
-                "<asio/awaitable.hpp>",
                 "<atomic>",
                 "<bit>",
                 "<bitset>",
-                "<boost/asio.hpp>",
                 "<cassert>",
                 "<cctype>",
                 "<cerrno>",
@@ -112,8 +125,25 @@ class IncludeBoundaryTest(unittest.TestCase):
                 "<dyn/dyn.h>",
                 "HEADER_MACRO",
             ):
-                source.write_text(f"#include {include}\n")
+                source.write_text(f"#include {include}\n", encoding="utf-8")
                 self.assertEqual(len(audit(native, public)), 1, include)
+
+            for bad_import in (
+                "muse.global",
+                "muse.draw",
+                "muse.audio",
+                "engrave.engraving.dom",
+                "engrave.engraving.types",
+                "engrave.iex.mnx",
+                "engrave.mnx.model",
+                "engrave.internal",
+                "engrave.audio.internal",
+                "std",
+                "std.compat",
+                "<vector>",
+            ):
+                source.write_text(f"import {bad_import};\n", encoding="utf-8")
+                self.assertEqual(len(audit(native, public)), 1, bad_import)
 
     def test_boundary_allowlist_is_scoped_to_named_file(self):
         from unittest import mock
@@ -138,7 +168,7 @@ class IncludeBoundaryTest(unittest.TestCase):
             bridge_h.write_text("#include <vector>\n", encoding="utf-8")
             self.assertEqual(len(audit(native, public)), 1)
 
-    def test_c_headers_allowed_and_platform_headers_forbidden_in_headers(self):
+    def test_c_headers_allowed_and_platform_headers_forbidden_in_interfaces(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             native = root / "native"
@@ -154,12 +184,14 @@ class IncludeBoundaryTest(unittest.TestCase):
             )
             self.assertEqual(audit(native, public), [])
 
-            hdr = native / "bad.h"
-            for plat in ("<windows.h>", "<fcntl.h>", "<sys/stat.h>", "<unistd.h>"):
-                hdr.write_text(f"#include {plat}\n", encoding="utf-8")
-                errs = audit(native, public)
-                self.assertEqual(len(errs), 1, plat)
-                self.assertIn("platform header", errs[0])
+            for iface_name in ("bad.h", "bad.cppm"):
+                iface = native / iface_name
+                for plat in ("<windows.h>", "<fcntl.h>", "<sys/stat.h>", "<unistd.h>"):
+                    iface.write_text(f"module;\n#include {plat}\nexport module demo;\n", encoding="utf-8")
+                    errs = audit(native, public)
+                    self.assertEqual(len(errs), 1, f"{iface_name}: {plat}")
+                    self.assertIn("platform header", errs[0])
+                iface.unlink()
 
 
 if __name__ == "__main__":
