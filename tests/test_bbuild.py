@@ -916,7 +916,7 @@ class BBuildTests(unittest.TestCase):
     def test_preload_matches_build_flags_with_nobuild_and_skips_checks_and_staging(self):
         cases = [
             (["--profile", "release"], []),
-            (["--profile", "releasedbg", "--no-pch", "--playback-harness", "-j", "4"], ["engrave_mcp"]),
+            (["--profile", "releasedbg", "--playback-harness", "-j", "4"], ["engrave_mcp"]),
         ]
         for flags, targets in cases:
             preload_calls: list[list[str]] = []

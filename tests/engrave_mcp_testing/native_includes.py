@@ -5,11 +5,11 @@ from __future__ import annotations
 import re
 from pathlib import Path, PurePosixPath
 
-from engrave_mcp_testing.repo_rules import strip_cpp_comments_and_strings
+from engrave_mcp_testing.repo_rules import strip_cpp_comments_and_strings, strip_cpp_comments_for_directives
 
 DIRECTIVE = re.compile(r"^\s*#\s*include\b(.*)$")
 LITERAL = re.compile(r'^\s*([<"])([^">]+)([">])')
-IMPORT_DIRECTIVE = re.compile(r"^\s*(?:export\s+)?import\s+([^;\s]+)\s*;")
+IMPORT_DIRECTIVE = re.compile(r'^\s*(?:export\s+)?import\s+("[^"]+"|<[^>]+>|[^;\s]+)\s*;')
 EXPORT_MODULE_DECL = re.compile(r"^\s*export\s+module\s+([A-Za-z_][A-Za-z0-9_.]*)\s*;", re.MULTILINE)
 
 
@@ -226,7 +226,7 @@ def audit(native: Path, public: Path) -> list[str]:
         file_allowed = ALLOWED_FILE_SYSTEM_HEADERS.get(rel_path, frozenset())
         is_interface = source.suffix in INTERFACE_EXTENSIONS
         text = source.read_text(encoding="utf-8")
-        stripped = strip_cpp_comments_and_strings(text)
+        stripped = strip_cpp_comments_for_directives(text)
         for number, line in enumerate(stripped.splitlines(), 1):
             imp = IMPORT_DIRECTIVE.match(line)
             if imp:

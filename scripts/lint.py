@@ -88,9 +88,9 @@ def parse_args() -> argparse.Namespace:
         choices=BACKENDS,
         default="auto",
         help=(
-            "'auto' uses scoped parallel clang-tidy on the requested files; explicit 'clice' checks every "
-            "translation unit in the compilation database (host and engine); 'clang-tidy' forces clang-tidy "
-            "(default: auto)"
+            "'auto' uses scoped clice 1.2+ for modular C++23 units and parallel clang-tidy for non-modular "
+            "files or --fix; explicit 'clice' checks every translation unit in the compilation database (or "
+            "the requested DB units); 'clang-tidy' forces clang-tidy (default: auto)"
         ),
     )
     parser.add_argument("--engine-root", type=Path, default=ENGINE_ROOT, help="engine checkout (with --engine)")
@@ -132,10 +132,10 @@ def resolve_backend(args: argparse.Namespace, repo_root: Path) -> tuple[str, Pat
         if args.backend == "clice":
             print("lint: no clice binary (CLICE_BIN or PATH) or no clice.toml; using clang-tidy", file=sys.stderr)
         return "clang-tidy", None, None
-    # clice lint checks every translation unit of the compilation database (both
-    # host and engine), so auto keeps host lint runs fast and scoped to tracked
-    # host files via parallel clang-tidy. Explicit --backend clice triggers the
-    # full-database clice lint pass.
+    # Explicit --backend clice runs full-database or strict-DB clice lint here.
+    # For --backend auto, lint_cpp() routes modular C++23 translation units to
+    # scoped clice 1.2+ (has_modular_units) and falls back to clang-tidy only
+    # for non-modular files or --fix.
     if args.backend == "auto":
         return "clang-tidy", None, None
     return "clice", binary, workspace

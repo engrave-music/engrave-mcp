@@ -68,9 +68,10 @@ _VOID_CAST_RE = re.compile(r"\(\s*void\s*\)\s*(?:[A-Za-z_(&*!~+-]|::)")
 _AUTO_SPACESHIP_RE = re.compile(r"\bauto\s+operator\s*<=>\s*\([^)]*\)(?:\s*(?:const|noexcept))*\s*=\s*default\b")
 _BANNED_STD_RE = re.compile(r"\bstd::(" + "|".join(BANNED_STD_IDENTIFIERS) + r")\b")
 _BANNED_MODULE_IMPORT_RE = re.compile(
-    r"^\s*(?:export\s+)?import\s+(?:std(?:\.compat)?\s*;|<[^>]+>\s*;)",
+    r'^\s*(?:export\s+)?import\s+(?:std(?:\.compat)?\s*;|<[^>]+>\s*;|"[^"]+"\s*;)',
     re.MULTILINE,
 )
+_DIRECTIVE_QUOTED_PREFIX_RE = re.compile(r"^\s*(?:#\s*include|(?:export\s+)?import)\s+$")
 _PRAGMA_ONCE_RE = re.compile(r"^\s*#\s*pragma\s+once\b", re.MULTILINE)
 _IFNDEF_RE = re.compile(r"^\s*#\s*ifndef\s+([A-Za-z_]\w*)\b")
 _DEFINE_RE = re.compile(r"^\s*#\s*define\s+([A-Za-z_]\w*)\b")
@@ -79,9 +80,16 @@ _MD_LINK_RE = re.compile(r"(?<!!)\[[^\]]+\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
 _MD_INLINE_CODE_RE = re.compile(r"`[^`]*`")
 
 
-def strip_cpp_comments_and_strings(text: str) -> str:
-    """Replace C++ comments and string/char literals with spaces while preserving line numbers."""
+def strip_cpp_comments_and_strings(text: str, *, preserve_directive_quotes: bool = False) -> str:
+    """Replace C++ comments and string/char literals with spaces while preserving line numbers.
+
+    When preserve_directive_quotes is True, single-line header-name quotes immediately following
+    ``#include`` or ``[export] import`` on a line are retained verbatim so directive scanners can
+    still catch quoted includes and quoted header-unit imports while ignoring comments and raw
+    or ordinary string literals.
+    """
     out: list[str] = []
+    line_start_idx = 0
     i = 0
     n = len(text)
     while i < n:
@@ -102,7 +110,11 @@ def strip_cpp_comments_and_strings(text: str) -> str:
                     out.append("  ")
                     i += 2
                     break
-                out.append("\n" if text[i] == "\n" else " ")
+                if text[i] == "\n":
+                    out.append("\n")
+                    line_start_idx = len(out)
+                else:
+                    out.append(" ")
                 i += 1
             continue
 
@@ -124,20 +136,38 @@ def strip_cpp_comments_and_strings(text: str) -> str:
                 if end_idx != -1:
                     end_pos = end_idx + len(end_seq)
                     for c in text[i:end_pos]:
-                        out.append("\n" if c == "\n" else " ")
+                        if c == "\n":
+                            out.append("\n")
+                            line_start_idx = len(out)
+                        else:
+                            out.append(" ")
                     i = end_pos
                     continue
 
         if ch == '"':
-            out.append(" ")
+            keep_quotes = preserve_directive_quotes and bool(
+                _DIRECTIVE_QUOTED_PREFIX_RE.match("".join(out[line_start_idx:]))
+            )
+            out.append('"' if keep_quotes else " ")
             i += 1
             while i < n:
                 c = text[i]
-                if c == "\\" and i + 1 < n:
-                    out.append("\n" if text[i + 1] == "\n" else " ")
+                if not keep_quotes and c == "\\" and i + 1 < n:
+                    if text[i + 1] == "\n":
+                        out.append("\n")
+                        line_start_idx = len(out)
+                    else:
+                        out.append(" ")
                     i += 2
                     continue
-                out.append("\n" if c == "\n" else " ")
+                if c == "\n":
+                    out.append("\n")
+                    line_start_idx = len(out)
+                    i += 1
+                    if keep_quotes:
+                        break
+                    continue
+                out.append(c if keep_quotes else " ")
                 i += 1
                 if c == '"':
                     break
@@ -158,15 +188,26 @@ def strip_cpp_comments_and_strings(text: str) -> str:
                     out.append(" ")
                     i += 2
                     continue
-                out.append("\n" if c == "\n" else " ")
+                if c == "\n":
+                    out.append("\n")
+                    line_start_idx = len(out)
+                else:
+                    out.append(" ")
                 i += 1
                 if c == "'":
                     break
             continue
 
         out.append(ch)
+        if ch == "\n":
+            line_start_idx = len(out)
         i += 1
     return "".join(out)
+
+
+def strip_cpp_comments_for_directives(text: str) -> str:
+    """Strip C++ comments and non-directive strings while preserving #include/import quoted header names."""
+    return strip_cpp_comments_and_strings(text, preserve_directive_quotes=True)
 
 
 def _blank_template_param_lists(stripped: str) -> str:
@@ -258,8 +299,9 @@ def audit_cpp_tree(native_root: Path, extra_header_dirs: tuple[Path, ...] = ()) 
             lineno = _line_number(stripped, match.start())
             errors.append(f"{source}:{lineno}: forbidden '{match.group(0)}' (use @loia equivalent)")
 
-        for match in _BANNED_MODULE_IMPORT_RE.finditer(stripped):
-            lineno = _line_number(stripped, match.start())
+        directive_stripped = strip_cpp_comments_for_directives(text) if "import" in text else stripped
+        for match in _BANNED_MODULE_IMPORT_RE.finditer(directive_stripped):
+            lineno = _line_number(directive_stripped, match.start())
             errors.append(f"{source}:{lineno}: forbidden '{match.group(0).strip()}' (no std/header-unit imports)")
 
     return errors

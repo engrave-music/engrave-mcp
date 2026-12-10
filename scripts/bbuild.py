@@ -634,7 +634,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--profile", choices=PROFILES, default="release")
     parser.add_argument("--build-directory", type=Path)
     parser.add_argument("-j", "--jobs", type=int)
-    parser.add_argument("--no-pch", action="store_true", help="Disable precompiled headers")
     parser.add_argument("--playback-harness", action="store_true", help="Enable ENGRAVE_PLAYBACK_HARNESS")
     parser.add_argument("--max-disk-cache-mb", type=int, help="Target upper bound in MiB for prune-cache")
     parser.add_argument(
@@ -705,8 +704,6 @@ def main(argv: list[str] | None = None) -> int:
         # MinGW xclang emits PDBs via -Wl,--pdb= without declaring them in Bazel's pdb_file output group;
         # avoid disk-cache hits on the link step so the sibling PDB is always materialized beside the exe.
         common_flags.append("--modify_execution_info=CppLink=+no-remote-cache")
-    if args.no_pch:
-        common_flags.append("--@engrave//bazel:pch=false")
     if args.playback_harness:
         common_flags.append("--@engrave//bazel:playback_harness=true")
 

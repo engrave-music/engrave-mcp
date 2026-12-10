@@ -167,17 +167,19 @@ cc_module_library(
     ],
     copts = HOST_BASE_COPTS,
     impl_copts = HOST_IMPL_COPTS,
+    implementation_deps = [
+        ":engrave_mcp_types",
+        "@engrave//:engrave_api",
+        "@loia//:containers_hash",
+        "@loia//:json",
+        "@loia//:sys",
+    ],
     interface = "engrave_mcp/modules/registry.cppm",
     interface_copts = HOST_INTERFACE_COPTS,
     module_name = "engrave_mcp.registry",
     deps = [
         ":engrave_mcp_json",
-        ":engrave_mcp_types",
-        "@engrave//:engrave_api",
-        "@loia//:containers_hash",
         "@loia//:core",
-        "@loia//:json",
-        "@loia//:sys",
         "@loia//:text",
     ],
 )
@@ -195,12 +197,10 @@ cc_module_library(
     two_phase = True,
     deps = [
         ":engrave_mcp_json",
-        ":engrave_mcp_publication",
         ":engrave_mcp_registry",
         ":engrave_mcp_types",
         "@engrave//:engrave_api",
         "@engrave//:engrave_fs",
-        "@loia//:containers_hash",
         "@loia//:containers_seq",
         "@loia//:core",
         "@loia//:json",
@@ -280,6 +280,7 @@ cc_module_library(
 
 cc_module_library(
     name = "engrave_mcp_test_json",
+    testonly = True,
     srcs = ["engrave_mcp/tests/test_json.cpp"],
     copts = HOST_BASE_COPTS,
     impl_copts = HOST_IMPL_COPTS,
@@ -290,6 +291,7 @@ cc_module_library(
     interface = "engrave_mcp/modules/test_json.cppm",
     interface_copts = HOST_INTERFACE_COPTS,
     module_name = "engrave_mcp.test_json",
+    visibility = ["//visibility:private"],
     deps = [
         ":engrave_mcp_json",
         "@loia//:core",
@@ -300,6 +302,7 @@ cc_module_library(
 
 cc_module_library(
     name = "engrave_mcp_host_api_test_support",
+    testonly = True,
     srcs = ["engrave_mcp/tests/host_api_test_support.cpp"],
     copts = HOST_BASE_COPTS,
     impl_copts = HOST_IMPL_COPTS,
@@ -314,6 +317,7 @@ cc_module_library(
     interface = "engrave_mcp/modules/host_api_test_support.cppm",
     interface_copts = HOST_INTERFACE_COPTS,
     module_name = "engrave_mcp.host_api_test_support",
+    visibility = ["//visibility:private"],
     deps = [
         ":engrave_mcp_host",
         ":engrave_mcp_json",
@@ -342,6 +346,7 @@ cc_module_binary(
 
 cc_module_binary(
     name = "registry_test",
+    testonly = True,
     srcs = ["engrave_mcp/tests/registry_test.cpp"],
     copts = HOST_BASE_COPTS,
     impl_copts = HOST_IMPL_COPTS,
@@ -396,6 +401,7 @@ alias(
 
 cc_module_binary(
     name = "host_api_test",
+    testonly = True,
     srcs = [
         "engrave_mcp/tests/event_loop_test.cpp",
         "engrave_mcp/tests/host_api_contract_test.cpp",
@@ -478,10 +484,12 @@ staged_binary_group(
         "@platforms//os:linux": [":publication_test"],
         "//conditions:default": [],
     }),
+    testonly = True,
 )
 
 filegroup(
     name = "all_binaries",
+    testonly = True,
     srcs = [
         ":host_binaries",
         "@engrave//:engine_tests",

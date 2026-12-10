@@ -141,9 +141,27 @@ class IncludeBoundaryTest(unittest.TestCase):
                 "std",
                 "std.compat",
                 "<vector>",
+                '"local.h"',
+                '"dir/foo bar.h"',
             ):
                 source.write_text(f"import {bad_import};\n", encoding="utf-8")
                 self.assertEqual(len(audit(native, public)), 1, bad_import)
+                source.write_text(f"export import {bad_import};\n", encoding="utf-8")
+                self.assertEqual(len(audit(native, public)), 1, f"export {bad_import}")
+
+            source.write_text('#include "local.h"\n', encoding="utf-8")
+            errs = audit(native, public)
+            self.assertEqual(len(errs), 1)
+            self.assertIn("forbidden or unknown include 'local.h'", errs[0])
+
+            source.write_text(
+                '// #include "commented.h"\n'
+                '// import "commented.h";\n'
+                'const char *s = R"(\n#include "raw.h"\nimport "raw.h";\n)";\n'
+                'const char *t = "import \\"quoted.h\\";";\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(audit(native, public), [])
 
     def test_boundary_allowlist_is_scoped_to_named_file(self):
         from unittest import mock

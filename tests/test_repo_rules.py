@@ -63,6 +63,8 @@ class RepoRulesTest(unittest.TestCase):
             "export_import_std.cppm": "export module demo.es;\nexport import std;\n",
             "import_header_unit.cpp": "import <vector>;\nint f() { return 0; }\n",
             "export_import_header_unit.cppm": "export module demo.hu;\nexport import <string>;\n",
+            "import_quoted_header_unit.cpp": 'import "foo.h";\nint f() { return 0; }\n',
+            "export_import_quoted_header_unit.cppm": 'export module demo.qhu;\nexport import "dir/bar.h";\n',
         }
         for filename, content in cases.items():
             with self.subTest(filename=filename), tempfile.TemporaryDirectory() as directory:
@@ -84,8 +86,9 @@ class RepoRulesTest(unittest.TestCase):
                 mod.write_text(
                     "export module engrave.sample;\n"
                     "import loia.core;\n"
-                    "// import std; import <vector>;\n"
-                    'export const char *kNote = "import std.compat; import <string>;";\n'
+                    '// import std; import <vector>; import "comment.h";\n'
+                    'export const char *kNote = "import std.compat; import <string>; import \\"str.h\\";";\n'
+                    'export const char *kRaw = R"(\nimport "raw.h";\n)";\n'
                     "export struct Sample { int value = 0; };\n",
                     encoding="utf-8",
                 )
