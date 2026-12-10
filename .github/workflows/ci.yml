@@ -65,6 +65,7 @@ jobs:
             tests/test_repo_rules.py \
             tests/test_engine_gate.py \
             tests/test_bbuild.py \
+            tests/test_lint.py \
             tests/test_verify_milestone.py \
             tests/test_packaging.py \
             tests/test_release.py; do

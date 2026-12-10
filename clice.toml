@@ -23,6 +23,14 @@ patterns = ["vendor/engrave/**/thirdparty/**", ".pixi/**"]
 lint = false
 format = false
 
+# External Bazel module interfaces (e.g. @loia .cppm units in output_base/external/
+# or sibling ../loia / worktree ../../../loia under local_path_override): keep scanned
+# and indexed so downstream imports resolve cleanly, but never lint or format them here.
+[[rules]]
+patterns = ["**/external/**", "../loia/**", "../../../loia/**"]
+lint = false
+format = false
+
 # One tag per Bazel build profile. scripts/bbuild.py defaults to
 # `build/<tag>/compile_commands.json` (`bbuild.py --profile <tag> compdb`).
 [[rules]]

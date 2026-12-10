@@ -26,6 +26,34 @@ from _bazel_common import sanitize_bazel_env  # noqa: E402
 
 PROFILES = ("release", "dist", "debug", "releasedbg", "asan", "tsan")
 MIB = 1024 * 1024
+MODULE_INTERFACE_EXTENSIONS = frozenset({".cppm", ".ixx", ".ccm"})
+_COMPDB_SOURCE_EXTENSIONS = (".cppm", ".ixx", ".ccm", ".cpp", ".cc", ".cxx", ".c")
+_COMPDB_SKIP_EXTENSIONS = (".h", ".hpp", ".s", ".pcm")
+_COMPDB_VALUE_FLAGS = frozenset(
+    {
+        "-o",
+        "-c",
+        "-x",
+        "-Xclang",
+        "-I",
+        "-iquote",
+        "-isystem",
+        "-stdlib++-isystem",
+        "-idirafter",
+        "-imsvc",
+        "-include",
+        "-include-pch",
+        "-MF",
+        "-MT",
+        "-MQ",
+        "-D",
+        "-U",
+        "-L",
+        "-fmodule-output",
+        "-fmodule-file",
+        "-fprebuilt-module-path",
+    }
+)
 
 HOST_TARGETS: dict[str, list[str]] = {
     "engrave_mcp": ["//:engrave-mcp"],
@@ -154,7 +182,7 @@ def stage_bep_outputs(bep_path: Path, out_dir: Path, *, stage_sibling_pdbs: bool
             continue
         if os.name != "nt":
             shared_library = src.suffix == ".so" or ".so." in src.name
-            if not shared_library and (src.suffix in {".a", ".o", ".h", ".pch"} or not os.access(src, os.X_OK)):
+            if not shared_library and (src.suffix in {".a", ".o", ".h", ".pch", ".pcm"} or not os.access(src, os.X_OK)):
                 continue
         _stage_file(src)
         if os.name == "nt" and stage_sibling_pdbs and src.suffix.lower() == ".exe":
@@ -197,6 +225,9 @@ def _expand_clang_cfg(
         i = 0
         while i < len(tokens):
             tok = tokens[i]
+            if tok in {"-static-libstdc++", "-static-libgcc"}:
+                i += 1
+                continue
             if tok.startswith("@") and len(tok) > 1:
                 nested = (cfg_path.parent / tok[1:]).resolve()
                 if nested.is_file():
@@ -205,13 +236,18 @@ def _expand_clang_cfg(
                     out.append(tok)
                 i += 1
                 continue
+            if tok == "-L" and i + 1 < len(tokens):
+                i += 2
+                continue
+            if tok.startswith(("-L", "-rtlib=", "-fuse-ld=", "-unwindlib=", "--unwindlib=", "-Wl,", "--ld-path=")):
+                i += 1
+                continue
             if tok in {
                 "-stdlib++-isystem",
                 "-isystem",
                 "-idirafter",
                 "-I",
                 "-imsvc",
-                "-L",
                 "-Xmicrosoft-windows-sys-root",
             } and i + 1 < len(tokens):
                 rel = tokens[i + 1]
@@ -225,6 +261,8 @@ def _expand_clang_cfg(
                     break
             out.append(tok)
             i += 1
+    if "-stdlib++-isystem" in out:
+        out = [tok for tok in out if not tok.startswith("-stdlib=")]
     return out
 
 
@@ -257,7 +295,7 @@ def generate_compdb(
     root_resolved = root.resolve()
     root_posix = str(root_resolved).replace("\\", "/")
 
-    query = f'mnemonic("CppCompile", deps({" + ".join(labels)}))'
+    query = f'mnemonic("CppCompile|CppModulePrecompile", deps({" + ".join(labels)}))'
     aq = subprocess.run(
         [bazel, *startup_flags, "aquery", "--output=jsonproto", "--include_artifacts=false", *compdb_flags, query],
         cwd=root,
@@ -274,41 +312,103 @@ def generate_compdb(
     data = json.loads(aq.stdout)
     entries: list[dict[str, object]] = []
     for action in data.get("actions", []):
+        if action.get("mnemonic") == "CppModuleCodegen":
+            continue
         raw_args = list(action.get("arguments", []))
         if not raw_args:
             continue
         src_arg: str | None = None
+        src_idx: int | None = None
         out_arg: str | None = None
-        for idx, tok in enumerate(raw_args):
+        has_precompile = False
+        idx = 1
+        while idx < len(raw_args):
+            tok = raw_args[idx]
             if tok == "-c" and idx + 1 < len(raw_args):
                 src_arg = raw_args[idx + 1]
-            elif tok == "-o" and idx + 1 < len(raw_args):
+                src_idx = idx + 1
+                idx += 2
+                continue
+            if tok == "-o" and idx + 1 < len(raw_args):
                 out_arg = raw_args[idx + 1]
-        if not src_arg or src_arg.endswith((".h", ".hpp", ".S", ".s")):
+                idx += 2
+                continue
+            if tok == "--precompile":
+                has_precompile = True
+                idx += 1
+                continue
+            if tok in _COMPDB_VALUE_FLAGS and idx + 1 < len(raw_args):
+                idx += 2
+                continue
+            if not tok.startswith(("-", "@")) and src_arg is None and tok.lower().endswith(_COMPDB_SOURCE_EXTENSIONS):
+                src_arg = tok
+                src_idx = idx
+            idx += 1
+
+        if not src_arg or src_arg.lower().endswith(_COMPDB_SKIP_EXTENSIONS):
             continue
         if out_arg and "-exec" in out_arg:
             continue
         real_src = _resolve_bazel_path(src_arg, execroot, output_base)
-        if not real_src.is_file() or not real_src.is_relative_to(root_resolved):
+        if not real_src.is_file():
+            continue
+        is_module_interface = real_src.suffix.lower() in MODULE_INTERFACE_EXTENSIONS
+        if not is_module_interface and not real_src.is_relative_to(root_resolved):
             continue
 
+        is_c_source = real_src.suffix.lower() == ".c"
         cooked: list[str] = []
         compiler_path = _resolve_bazel_path(raw_args[0], execroot, output_base)
         cooked.append(str(compiler_path if compiler_path.exists() else raw_args[0]).replace("\\", "/"))
 
         i = 1
+        emitted_compile_src = False
         while i < len(raw_args):
             tok = raw_args[i]
             if tok.startswith("-frandom-seed="):
                 i += 1
                 continue
+            if tok in {"-fmodules-reduced-bmi", "-fno-modules-reduced-bmi", "-static-libstdc++", "-static-libgcc"}:
+                i += 1
+                continue
+            if tok.startswith(("-fmodule-output=", "-fmodule-file=", "-fprebuilt-module-path=")):
+                i += 1
+                continue
+            if tok in {"-fmodule-output", "-fmodule-file", "-fprebuilt-module-path"} and i + 1 < len(raw_args):
+                i += 2
+                continue
+            if tok.startswith("@") and tok.lower().endswith((".modmap.rsp", ".modmap")):
+                i += 1
+                continue
+            if tok == "--precompile":
+                i += 1
+                continue
+            if has_precompile and tok == "-o" and i + 1 < len(raw_args) and raw_args[i + 1].lower().endswith(".pcm"):
+                i += 2
+                continue
             if tok == "-include-pch" and i + 1 < len(raw_args):
                 i += 2
+                continue
+            if tok == "-include" and i + 1 < len(raw_args):
+                inc = raw_args[i + 1]
+                resolved_inc = _resolve_bazel_path(inc, execroot, output_base)
+                cooked.extend(["-include", str(resolved_inc).replace("\\", "/") if resolved_inc.exists() else inc])
+                i += 2
+                continue
+            if tok.startswith("-include") and len(tok) > len("-include"):
+                inc = tok[len("-include") :]
+                resolved_inc = _resolve_bazel_path(inc, execroot, output_base)
+                cooked.append("-include" + str(resolved_inc).replace("\\", "/") if resolved_inc.exists() else tok)
+                i += 1
                 continue
             if raw_args[i : i + 4] == ["-Xclang", "-isysroot", "-Xclang", "."]:
                 i += 4
                 continue
-            if tok == "-Xclang" and i + 1 < len(raw_args) and raw_args[i + 1] == "-fno-validate-pch":
+            if (
+                tok == "-Xclang"
+                and i + 1 < len(raw_args)
+                and raw_args[i + 1] in {"-fno-validate-pch", "-fmodules-embed-all-files", "-fmodule-file-home-is-cwd"}
+            ):
                 i += 2
                 continue
             if tok.startswith("--config="):
@@ -318,8 +418,21 @@ def generate_compdb(
                     cfg_cache[rel_cfg] = (
                         _expand_clang_cfg(cfg_file, execroot, output_base) if cfg_file.is_file() else [tok]
                     )
-                cooked.extend(cfg_cache[rel_cfg])
+                expanded = cfg_cache[rel_cfg]
+                if is_c_source:
+                    j = 0
+                    while j < len(expanded):
+                        if expanded[j] == "-stdlib++-isystem" and j + 1 < len(expanded):
+                            j += 2
+                            continue
+                        cooked.append(expanded[j])
+                        j += 1
+                else:
+                    cooked.extend(expanded)
                 i += 1
+                continue
+            if tok == "-stdlib++-isystem" and is_c_source and i + 1 < len(raw_args):
+                i += 2
                 continue
             if tok in {"-I", "-iquote", "-isystem", "-stdlib++-isystem", "-idirafter"} and i + 1 < len(raw_args):
                 inc = raw_args[i + 1]
@@ -343,10 +456,19 @@ def generate_compdb(
                 continue
             if tok == "-c" and i + 1 < len(raw_args):
                 cooked.extend(["-c", str(real_src).replace("\\", "/")])
+                emitted_compile_src = True
                 i += 2
+                continue
+            if has_precompile and i == src_idx:
+                cooked.extend(["-c", str(real_src).replace("\\", "/")])
+                emitted_compile_src = True
+                i += 1
                 continue
             cooked.append(tok)
             i += 1
+
+        if not emitted_compile_src:
+            cooked.extend(["-c", str(real_src).replace("\\", "/")])
 
         norm_args: list[str] = []
         skip_next = False
@@ -370,7 +492,7 @@ def generate_compdb(
             "file": str(real_src).replace("\\", "/"),
             "arguments": cooked,
         }
-        if out_arg:
+        if out_arg and not (has_precompile and out_arg.lower().endswith(".pcm")):
             entry["output"] = str(execroot / out_arg).replace("\\", "/")
         entries.append(entry)
 

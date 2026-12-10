@@ -274,7 +274,11 @@ class BBuildTests(unittest.TestCase):
                 "@../../xclang_sdk/sdk.cfg\n"
                 "--target=x86_64-unknown-linux-gnu\n"
                 "--sysroot=external/xclang/sysroot\n"
-                "-stdlib++-isystem external/xclang/include/c++/v1\n",
+                "-stdlib++-isystem external/xclang/include/c++/v1\n"
+                "-rtlib=compiler-rt\n"
+                "-stdlib=libc++\n"
+                "-fuse-ld=lld\n"
+                "-L external/xclang/lib\n",
                 encoding="utf-8",
             )
 
@@ -342,12 +346,333 @@ class BBuildTests(unittest.TestCase):
             self.assertNotIn("-isysroot", args)
             self.assertFalse(any(a.startswith("--config=") for a in args))
             self.assertFalse(any(a.startswith("@") for a in args))
+            self.assertFalse(any(a.startswith(("-rtlib=", "-stdlib=", "-fuse-ld=", "-L")) for a in args))
+            self.assertNotIn("-L", args)
             self.assertIn("--target=x86_64-unknown-linux-gnu", args)
             self.assertIn(f"--sysroot={str(sysroot_dir.resolve()).replace(chr(92), '/')}", args)
             self.assertIn("-Xmicrosoft-windows-sys-root", args)
             self.assertIn(str(sdk_dir.resolve()).replace("\\", "/"), args)
             self.assertIn("-imsvc", args)
             self.assertIn(str(msvc_inc_dir.resolve()).replace("\\", "/"), args)
+
+    def test_generate_compdb_handles_cppm_single_pass_two_phase_and_external_modules(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory).resolve()
+            root = base / "engrave_mcp_repo"
+            output_base = base / "output_base"
+            execroot = output_base / "execroot/_main"
+            sibling_loia = base / "loia"
+            (root / "engrave_mcp").mkdir(parents=True)
+            (execroot / "engrave_mcp").mkdir(parents=True)
+            (output_base / "external/loia+/modules").mkdir(parents=True)
+            (output_base / "external/zlib+/src").mkdir(parents=True)
+            (sibling_loia / "modules").mkdir(parents=True)
+
+            local_cppm = root / "engrave_mcp/host.cppm"
+            local_cppm.write_text("export module engrave.host;\n", encoding="utf-8")
+            (execroot / "engrave_mcp/host.cppm").write_text("export module engrave.host;\n", encoding="utf-8")
+
+            local_cpp = root / "engrave_mcp/app.cpp"
+            local_cpp.write_text("import engrave.host;\n", encoding="utf-8")
+            (execroot / "engrave_mcp/app.cpp").write_text("import engrave.host;\n", encoding="utf-8")
+
+            ext_loia_cppm = output_base / "external/loia+/modules/loia.core.cppm"
+            ext_loia_cppm.write_text("export module loia.core;\n", encoding="utf-8")
+
+            sib_loia_cppm = sibling_loia / "modules/loia.json.ixx"
+            sib_loia_cppm.write_text("export module loia.json;\n", encoding="utf-8")
+
+            ext_zlib_c = output_base / "external/zlib+/src/adler32.c"
+            ext_zlib_c.write_text("int adler32() { return 0; }\n", encoding="utf-8")
+
+            full_pcm = execroot / "bazel-out/loia.core.full.pcm"
+            full_pcm.parent.mkdir(parents=True, exist_ok=True)
+            full_pcm.write_bytes(b"pcm")
+
+            captured_queries: list[str] = []
+            aquery_payload = {
+                "actions": [
+                    # Single-pass local .cppm with ephemeral module flags
+                    {
+                        "mnemonic": "CppCompile",
+                        "arguments": [
+                            "clang++",
+                            "-x",
+                            "c++-module",
+                            "-std=c++23",
+                            "-fmodules-reduced-bmi",
+                            "-fmodule-output=bazel-out/host.pcm",
+                            "-fmodule-file=loia.core=bazel-out/loia.core.pcm",
+                            "-fprebuilt-module-path=bazel-out/pcms",
+                            "-Xclang",
+                            "-fmodules-embed-all-files",
+                            "-Xclang",
+                            "-fmodule-file-home-is-cwd",
+                            "@bazel-out/_modmaps/host/host.modmap.rsp",
+                            "-c",
+                            str(local_cppm),
+                            "-o",
+                            "bazel-out/host.o",
+                        ],
+                    },
+                    # Two-phase external @loia .cppm precompile (positional source, no -c)
+                    {
+                        "mnemonic": "CppModulePrecompile",
+                        "arguments": [
+                            "clang++",
+                            "-x",
+                            "c++-module",
+                            "--precompile",
+                            "-std=c++23",
+                            "-fmodules-reduced-bmi",
+                            "-fmodule-output",
+                            "bazel-out/loia.core.pcm",
+                            "-o",
+                            "bazel-out/loia.core.full.pcm",
+                            "external/loia+/modules/loia.core.cppm",
+                        ],
+                    },
+                    # Two-phase codegen action (.full.pcm -> .o): must be skipped
+                    {
+                        "mnemonic": "CppModuleCodegen",
+                        "arguments": [
+                            "clang++",
+                            "-c",
+                            "bazel-out/loia.core.full.pcm",
+                            "-o",
+                            "bazel-out/loia.core.o",
+                        ],
+                    },
+                    # Sibling external .ixx module interface (e.g., local_path_override ../loia)
+                    {
+                        "mnemonic": "CppCompile",
+                        "arguments": [
+                            "clang++",
+                            "-x",
+                            "c++-module",
+                            "-std=c++23",
+                            "-fno-modules-reduced-bmi",
+                            "-fmodule-file",
+                            "loia.core=bazel-out/loia.core.pcm",
+                            "-c",
+                            str(sib_loia_cppm),
+                            "-o",
+                            "bazel-out/loia.json.o",
+                        ],
+                    },
+                    # External third-party .c: must remain excluded
+                    {
+                        "mnemonic": "CppCompile",
+                        "arguments": [
+                            "clang",
+                            "-c",
+                            "external/zlib+/src/adler32.c",
+                            "-o",
+                            "bazel-out/adler32.o",
+                        ],
+                    },
+                    # Consumer .cpp with stock Bazel @...modmap and @...modmap.rsp
+                    {
+                        "mnemonic": "CppCompile",
+                        "arguments": [
+                            "clang++",
+                            "-std=c++23",
+                            "@bazel-out/app.modmap",
+                            "@bazel-out/_modmaps/app/app.modmap.rsp",
+                            "-c",
+                            str(local_cpp),
+                            "-o",
+                            "bazel-out/app.o",
+                        ],
+                    },
+                ]
+            }
+
+            def fake_run(cmd, **kwargs):
+                res = MagicMock()
+                res.returncode = 0
+                res.stderr = ""
+                if cmd[1] == "info":
+                    res.stdout = str(execroot) + "\n"
+                else:
+                    captured_queries.append(cmd[-1])
+                    res.stdout = json.dumps(aquery_payload)
+                return res
+
+            out_dir = root / "build/release"
+            with (
+                patch.object(bbuild.subprocess, "call", return_value=0),
+                patch.object(bbuild.subprocess, "run", side_effect=fake_run),
+            ):
+                rc = bbuild.generate_compdb("bazel", root, {}, [], [], ["//:engrave-mcp"], out_dir)
+
+            self.assertEqual(rc, 0)
+            self.assertEqual(captured_queries, ['mnemonic("CppCompile|CppModulePrecompile", deps(//:engrave-mcp))'])
+            entries = json.loads((out_dir / "compile_commands.json").read_text(encoding="utf-8"))
+            by_file = {Path(e["file"]).resolve(): e["arguments"] for e in entries}
+
+            # Local .cppm, local .cpp, external @loia .cppm, and sibling .ixx are included;
+            # CppModuleCodegen (.pcm) and external third-party .c are excluded.
+            self.assertEqual(
+                set(by_file),
+                {local_cppm.resolve(), local_cpp.resolve(), ext_loia_cppm.resolve(), sib_loia_cppm.resolve()},
+            )
+
+            # Verify ephemeral module flags are stripped and -x c++-module is preserved.
+            for src_path in (local_cppm, ext_loia_cppm, sib_loia_cppm):
+                args = by_file[src_path.resolve()]
+                self.assertIn("-x", args)
+                self.assertIn("c++-module", args)
+                self.assertNotIn("--precompile", args)
+                self.assertNotIn("-fmodules-reduced-bmi", args)
+                self.assertNotIn("-fno-modules-reduced-bmi", args)
+                self.assertNotIn("-fmodules-embed-all-files", args)
+                self.assertNotIn("-fmodule-file-home-is-cwd", args)
+                self.assertFalse(any(a.startswith("-fmodule-output") for a in args))
+                self.assertFalse(any(a.startswith("-fmodule-file") for a in args))
+                self.assertFalse(any(a.startswith("-fprebuilt-module-path") for a in args))
+                self.assertFalse(any(a.startswith("@") for a in args))
+                self.assertFalse(any(a.lower().endswith(".pcm") for a in args))
+                self.assertIn("-c", args)
+                c_idx = args.index("-c")
+                self.assertEqual(args[c_idx + 1], str(src_path.resolve()).replace("\\", "/"))
+
+            app_args = by_file[local_cpp.resolve()]
+            self.assertFalse(any(a.startswith("@") for a in app_args))
+            self.assertIn("-c", app_args)
+
+    def test_stage_bep_outputs_skips_pcm_on_linux(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            src_dir = root / "bazel-out/bin"
+            src_dir.mkdir(parents=True)
+            exe_file = src_dir / "engrave-mcp"
+            pcm_file = src_dir / "loia.core.pcm"
+            exe_file.write_bytes(b"elf-binary")
+            pcm_file.write_bytes(b"bmi-payload")
+            os.chmod(exe_file, 0o755)
+            os.chmod(pcm_file, 0o755)
+
+            bep_events = [
+                {
+                    "id": {"namedSet": {"id": "0"}},
+                    "namedSetOfFiles": {"files": [{"uri": exe_file.as_uri()}, {"uri": pcm_file.as_uri()}]},
+                },
+                {"completed": {"outputGroup": [{"name": "default", "fileSets": [{"id": "0"}]}]}},
+            ]
+            bep_path = root / "bep.json"
+            bep_path.write_text("\n".join(json.dumps(ev) for ev in bep_events) + "\n", encoding="utf-8")
+
+            out_dir = root / "build/release"
+            uri_map = {exe_file.as_uri(): exe_file, pcm_file.as_uri(): pcm_file}
+            with (
+                patch.object(bbuild, "_uri_to_path", side_effect=uri_map.get),
+                patch.object(bbuild.os, "name", "posix"),
+                patch.object(bbuild.os, "access", return_value=True),
+            ):
+                rc = bbuild.stage_bep_outputs(bep_path, out_dir)
+            self.assertEqual(rc, 0)
+            self.assertTrue((out_dir / "engrave-mcp").is_file())
+            self.assertFalse((out_dir / "loia.core.pcm").exists())
+
+    def test_generate_compdb_strips_linux_static_libs_c_stdlib_and_rebases_include(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory).resolve()
+            root = base / "repo"
+            output_base = base / "output_base"
+            execroot = output_base / "execroot/_main"
+            (root / "engrave_mcp").mkdir(parents=True)
+            (execroot / "engrave_mcp").mkdir(parents=True)
+            (output_base / "external/loia+").mkdir(parents=True)
+            cfg_dir = output_base / "external/xclang/cfg"
+            cfg_dir.mkdir(parents=True)
+            cxx_inc = output_base / "external/xclang/include/c++/v1"
+            cxx_inc.mkdir(parents=True)
+
+            linux_cfg = cfg_dir / "x86_64-linux-gnu.cfg"
+            linux_cfg.write_text(
+                "--target=x86_64-unknown-linux-gnu\n"
+                "-stdlib++-isystem external/xclang/include/c++/v1\n"
+                "-static-libstdc++\n"
+                "-static-libgcc\n",
+                encoding="utf-8",
+            )
+            extra_inc = output_base / "external/loia+/extra.inc"
+            extra_inc.write_text("#define EXTRA 1\n", encoding="utf-8")
+
+            c_src = root / "engrave_mcp/shim.c"
+            c_src.write_text("int shim(void) { return 0; }\n", encoding="utf-8")
+            cpp_src = root / "engrave_mcp/unit.cpp"
+            cpp_src.write_text("int unit() { return 1; }\n", encoding="utf-8")
+
+            aquery_payload = {
+                "actions": [
+                    {
+                        "mnemonic": "CppCompile",
+                        "arguments": [
+                            "clang",
+                            "--config=external/xclang/cfg/x86_64-linux-gnu.cfg",
+                            "-stdlib++-isystem",
+                            "external/xclang/include/c++/v1",
+                            "-include",
+                            "external/loia+/extra.inc",
+                            "-include",
+                            "plain_search_header.h",
+                            "-c",
+                            str(c_src),
+                            "-o",
+                            "bazel-out/shim.o",
+                        ],
+                    },
+                    {
+                        "mnemonic": "CppCompile",
+                        "arguments": [
+                            "clang++",
+                            "--config=external/xclang/cfg/x86_64-linux-gnu.cfg",
+                            "-includeexternal/loia+/extra.inc",
+                            "-includeplain_attached.h",
+                            "-c",
+                            str(cpp_src),
+                            "-o",
+                            "bazel-out/unit.o",
+                        ],
+                    },
+                ]
+            }
+
+            def fake_run(cmd, **kwargs):
+                res = MagicMock()
+                res.returncode = 0
+                res.stderr = ""
+                res.stdout = str(execroot) + "\n" if cmd[1] == "info" else json.dumps(aquery_payload)
+                return res
+
+            out_dir = root / "build/release"
+            with (
+                patch.object(bbuild.subprocess, "call", return_value=0),
+                patch.object(bbuild.subprocess, "run", side_effect=fake_run),
+            ):
+                rc = bbuild.generate_compdb("bazel", root, {}, [], [], ["//:engrave-mcp"], out_dir)
+
+            self.assertEqual(rc, 0)
+            entries = json.loads((out_dir / "compile_commands.json").read_text(encoding="utf-8"))
+            by_file = {Path(e["file"]).resolve(): e["arguments"] for e in entries}
+            extra_posix = str(extra_inc.resolve()).replace("\\", "/")
+
+            c_args = by_file[c_src.resolve()]
+            self.assertNotIn("-static-libstdc++", c_args)
+            self.assertNotIn("-static-libgcc", c_args)
+            self.assertNotIn("-stdlib++-isystem", c_args)
+            self.assertNotIn(str(cxx_inc.resolve()).replace("\\", "/"), c_args)
+            inc_indices = [idx for idx, tok in enumerate(c_args) if tok == "-include"]
+            self.assertEqual([c_args[idx + 1] for idx in inc_indices], [extra_posix, "plain_search_header.h"])
+
+            cpp_args = by_file[cpp_src.resolve()]
+            self.assertNotIn("-static-libstdc++", cpp_args)
+            self.assertNotIn("-static-libgcc", cpp_args)
+            self.assertIn("-stdlib++-isystem", cpp_args)
+            self.assertIn(f"-include{extra_posix}", cpp_args)
+            self.assertIn("-includeplain_attached.h", cpp_args)
 
     def test_dist_profile_passes_thinlto_cache_repo_env(self):
         self.assertIn("dist", bbuild.PROFILES)

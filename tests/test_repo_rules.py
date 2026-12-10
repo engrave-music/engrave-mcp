@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from engrave_mcp_testing.native_includes import audit as audit_native_includes
 from engrave_mcp_testing.repo_rules import (
     audit_cpp_tree,
     audit_markdown_links,
@@ -52,6 +53,16 @@ class RepoRulesTest(unittest.TestCase):
             "void_cast.cpp": "void f(int x) { (void)x; }\n",
             "spaceship.cpp": "struct K { int a; auto operator<=>(const K &) const = default; };\n",
             "banned_std.cpp": 'void f() { std::vector<int> v; std::string s; auto *p = std::getenv("X"); }\n',
+            "pragma_once.cppm": "module;\n#pragma once\nexport module demo;\nexport struct A {};\n",
+            "pragma_once.ixx": "#pragma once\nexport module demo.ixx;\n",
+            "pragma_once.ccm": "#pragma once\nexport module demo.ccm;\n",
+            "virtual_mod.cppm": "export module demo.v;\nexport struct Base { virtual ~Base() = default; };\n",
+            "banned_std.cppm": "export module demo.s;\nexport void f() { std::string s; }\n",
+            "import_std.cpp": "import std;\nint f() { return 0; }\n",
+            "import_std_compat.cppm": "export module demo.sc;\nimport std.compat;\n",
+            "export_import_std.cppm": "export module demo.es;\nexport import std;\n",
+            "import_header_unit.cpp": "import <vector>;\nint f() { return 0; }\n",
+            "export_import_header_unit.cppm": "export module demo.hu;\nexport import <string>;\n",
         }
         for filename, content in cases.items():
             with self.subTest(filename=filename), tempfile.TemporaryDirectory() as directory:
@@ -60,6 +71,35 @@ class RepoRulesTest(unittest.TestCase):
                 (native / filename).write_text(content, encoding="utf-8")
                 errors = audit_cpp_tree(native)
                 self.assertTrue(errors, f"expected violation for {filename}")
+
+    def test_cpp_module_interfaces_accepted_without_pragma_once_and_reject_platform_headers(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            native = root / "engrave_mcp"
+            public = root / "public"
+            native.mkdir()
+            public.mkdir()
+            for ext in (".cppm", ".ixx", ".ccm"):
+                mod = native / f"clean{ext}"
+                mod.write_text(
+                    "export module engrave.sample;\n"
+                    "import loia.core;\n"
+                    "// import std; import <vector>;\n"
+                    'export const char *kNote = "import std.compat; import <string>;";\n'
+                    "export struct Sample { int value = 0; };\n",
+                    encoding="utf-8",
+                )
+            self.assertEqual(audit_cpp_tree(native), [])
+            self.assertEqual(audit_native_includes(native, public), [])
+
+            for ext in (".cppm", ".ixx", ".ccm"):
+                with self.subTest(ext=ext):
+                    bad = native / f"bad_plat{ext}"
+                    bad.write_text("module;\n#include <windows.h>\nexport module engrave.bad;\n", encoding="utf-8")
+                    errs = audit_native_includes(native, public)
+                    self.assertEqual(len(errs), 1)
+                    self.assertIn("platform header", errs[0])
+                    bad.unlink()
 
     def test_python_integration_boundaries(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

@@ -6,8 +6,9 @@ import ast
 import re
 from pathlib import Path
 
-CPP_SOURCE_EXTENSIONS = frozenset({".h", ".hh", ".hpp", ".hxx", ".c", ".cc", ".cpp", ".cxx"})
+CPP_SOURCE_EXTENSIONS = frozenset({".h", ".hh", ".hpp", ".hxx", ".c", ".cc", ".cpp", ".cxx", ".cppm", ".ixx", ".ccm"})
 CPP_HEADER_EXTENSIONS = frozenset({".h", ".hh", ".hpp", ".hxx"})
+CPP_MODULE_INTERFACE_EXTENSIONS = frozenset({".cppm", ".ixx", ".ccm"})
 
 BANNED_STD_IDENTIFIERS = (
     "array",
@@ -66,6 +67,10 @@ _CLASS_DECL_RE = re.compile(r"(?<!\benum\s)\bclass\s+[A-Za-z_]\w*\b")
 _VOID_CAST_RE = re.compile(r"\(\s*void\s*\)\s*(?:[A-Za-z_(&*!~+-]|::)")
 _AUTO_SPACESHIP_RE = re.compile(r"\bauto\s+operator\s*<=>\s*\([^)]*\)(?:\s*(?:const|noexcept))*\s*=\s*default\b")
 _BANNED_STD_RE = re.compile(r"\bstd::(" + "|".join(BANNED_STD_IDENTIFIERS) + r")\b")
+_BANNED_MODULE_IMPORT_RE = re.compile(
+    r"^\s*(?:export\s+)?import\s+(?:std(?:\.compat)?\s*;|<[^>]+>\s*;)",
+    re.MULTILINE,
+)
 _PRAGMA_ONCE_RE = re.compile(r"^\s*#\s*pragma\s+once\b", re.MULTILINE)
 _IFNDEF_RE = re.compile(r"^\s*#\s*ifndef\s+([A-Za-z_]\w*)\b")
 _DEFINE_RE = re.compile(r"^\s*#\s*define\s+([A-Za-z_]\w*)\b")
@@ -206,6 +211,7 @@ def audit_cpp_tree(native_root: Path, extra_header_dirs: tuple[Path, ...] = ()) 
         text = source.read_text(encoding="utf-8")
         stripped = strip_cpp_comments_and_strings(text)
         is_header = source.suffix in CPP_HEADER_EXTENSIONS
+        is_module_interface = source.suffix in CPP_MODULE_INTERFACE_EXTENSIONS
 
         if is_header:
             if not _PRAGMA_ONCE_RE.search(stripped):
@@ -220,6 +226,10 @@ def audit_cpp_tree(native_root: Path, extra_header_dirs: tuple[Path, ...] = ()) 
                             f"{source}:{lineno}: use #pragma once instead of #ifndef {m_ifndef.group(1)} include guard"
                         )
                         break
+        elif is_module_interface:
+            for match in _PRAGMA_ONCE_RE.finditer(stripped):
+                lineno = _line_number(stripped, match.start())
+                errors.append(f"{source}:{lineno}: module interface must not use #pragma once")
 
         for match in _VIRTUAL_RE.finditer(stripped):
             lineno = _line_number(stripped, match.start())
@@ -247,6 +257,10 @@ def audit_cpp_tree(native_root: Path, extra_header_dirs: tuple[Path, ...] = ()) 
         for match in _BANNED_STD_RE.finditer(stripped):
             lineno = _line_number(stripped, match.start())
             errors.append(f"{source}:{lineno}: forbidden '{match.group(0)}' (use @loia equivalent)")
+
+        for match in _BANNED_MODULE_IMPORT_RE.finditer(stripped):
+            lineno = _line_number(stripped, match.start())
+            errors.append(f"{source}:{lineno}: forbidden '{match.group(0).strip()}' (no std/header-unit imports)")
 
     return errors
 

@@ -31,7 +31,7 @@ from _clice_common import should_ignore as _should_ignore
 from engine_style import ENGINE_ROOT
 
 FORMATTERS = {
-    "clang-format": {".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx"},
+    "clang-format": {".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".cppm", ".ixx", ".ccm"},
     "ruff": {".py", ".pyi"},
     "prettier": {".json", ".md", ".yaml", ".yml"},
     "taplo": {".toml"},

@@ -158,6 +158,8 @@ PLATFORM_HEADERS = frozenset(
 )
 
 HEADER_EXTENSIONS = frozenset({".h", ".hh", ".hpp", ".hxx", ".inl"})
+MODULE_INTERFACE_EXTENSIONS = frozenset({".cppm", ".ixx", ".ccm"})
+INTERFACE_EXTENSIONS = HEADER_EXTENSIONS | MODULE_INTERFACE_EXTENSIONS
 
 assert SYSTEM_HEADERS.isdisjoint(FORBIDDEN_STL_HEADERS)
 assert PLATFORM_HEADERS.isdisjoint(FORBIDDEN_STL_HEADERS)
@@ -180,6 +182,7 @@ def audit(native: Path, public: Path) -> list[str]:
         ".mm",
         ".ixx",
         ".cppm",
+        ".ccm",
     }
     native_root = native.resolve()
     for source in sorted(p for p in native.rglob("*") if p.suffix in extensions):
@@ -212,13 +215,14 @@ def audit(native: Path, public: Path) -> list[str]:
                 candidate = (native / name).resolve()
                 allowed = candidate.is_relative_to(native_root) and candidate.is_file()
             elif safe:
-                is_header = source.suffix in HEADER_EXTENSIONS
-                if name in PLATFORM_HEADERS and is_header:
-                    errors.append(f"{source}:{number}: platform header {name!r} must not be included from a header")
+                is_interface = source.suffix in INTERFACE_EXTENSIONS
+                if name in PLATFORM_HEADERS and is_interface:
+                    kind = "module interface" if source.suffix in MODULE_INTERFACE_EXTENSIONS else "header"
+                    errors.append(f"{source}:{number}: platform header {name!r} must not be included from a {kind}")
                     continue
                 allowed = (
                     (name in SYSTEM_HEADERS and name not in FORBIDDEN_STL_HEADERS)
-                    or (name in PLATFORM_HEADERS and not is_header)
+                    or (name in PLATFORM_HEADERS and not is_interface)
                     or name in file_allowed
                     or name.startswith("loia/")
                     or name.startswith("gtest/")

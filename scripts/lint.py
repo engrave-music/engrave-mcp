@@ -23,22 +23,48 @@ from pathlib import Path
 
 from _clice_common import (
     clice_project_root,
+    clice_suppression_pattern,
     find_clice,
     project_files,
+    scoped_clice_lint_config,
+    text_uses_cpp_modules,
     worker_count,
 )
 from engine_style import ENGINE_ROOT
 
-CPP_EXTENSIONS = {".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx"}
+MODULE_INTERFACE_EXTENSIONS = {".cppm", ".ixx", ".ccm"}
+CPP_EXTENSIONS = {".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".cppm", ".ixx", ".ccm"}
 HEADER_EXTENSIONS = {".h", ".hh", ".hpp", ".hxx"}
 PYTHON_EXTENSIONS = {".py", ".pyi"}
 
 BACKENDS = ("auto", "clice", "clang-tidy")
 
-# Flags that only name the object file's place. Two database entries for one
+# Flags that only name the object/BMI file's place. Two database entries for one
 # file that differ in these compile the same source the same way.
-SEPARATE_OUTPUT_FLAGS = {"-o", "-MF", "-MT", "-MQ", "-Fd", "/Fo", "/Fd", "--output"}
-ATTACHED_OUTPUT_PREFIXES = ("/Fo", "/Fd", "-MF", "-MT", "-MQ", "-Fd")
+SEPARATE_OUTPUT_FLAGS = {
+    "-o",
+    "-MF",
+    "-MT",
+    "-MQ",
+    "-Fd",
+    "/Fo",
+    "/Fd",
+    "--output",
+    "-fmodule-output",
+    "-fmodule-file",
+    "-fprebuilt-module-path",
+}
+ATTACHED_OUTPUT_PREFIXES = (
+    "/Fo",
+    "/Fd",
+    "-MF",
+    "-MT",
+    "-MQ",
+    "-Fd",
+    "-fmodule-output=",
+    "-fmodule-file=",
+    "-fprebuilt-module-path=",
+)
 
 
 def parse_args() -> argparse.Namespace:
@@ -208,12 +234,122 @@ def selected_units(database: list[dict], requested: set[Path]) -> tuple[list[dic
     return entries, duplicates, variants
 
 
-def run_clang_tidy(args: argparse.Namespace, repo_root: Path, cpp_files: list[Path]) -> int:
+def entry_arguments(entry: dict) -> list[str]:
+    arguments = entry.get("arguments")
+    if arguments is None:
+        return shlex.split(entry.get("command", ""), posix=False)
+    return list(arguments)
+
+
+def is_module_interface_entry(entry: dict) -> bool:
+    if entry_path(entry).suffix.lower() in MODULE_INTERFACE_EXTENSIONS:
+        return True
+    args = entry_arguments(entry)
+    for idx, tok in enumerate(args):
+        if tok == "-x" and idx + 1 < len(args) and args[idx + 1] == "c++-module":
+            return True
+    return False
+
+
+def source_uses_modules(path: Path) -> bool:
+    if path.suffix.lower() in MODULE_INTERFACE_EXTENSIONS:
+        return True
     try:
-        database_path, database = compile_database(repo_root)
-    except (OSError, ValueError) as error:
-        print(f"lint: {error}", file=sys.stderr)
-        return 1
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return text_uses_cpp_modules(text)
+
+
+def has_modular_units(units: list[dict], extra_paths: list[Path]) -> bool:
+    for entry in units:
+        if is_module_interface_entry(entry) or source_uses_modules(entry_path(entry)):
+            return True
+    return any(source_uses_modules(path) for path in extra_paths)
+
+
+def run_scoped_clice_lint(
+    binary: Path,
+    workspace: Path,
+    database: list[dict],
+    units: list[dict],
+    jobs: int,
+    *,
+    quiet: bool = False,
+) -> int:
+    """Run `clice lint` scoped to `units` while supplying all module interfaces from `database`."""
+    selected_paths = {entry_path(entry) for entry in units}
+    scoped_entries: list[dict] = list(units)
+    seen: set[tuple[Path, str, tuple[str, ...]]] = {
+        (entry_path(entry), entry_directory(entry), normalized_arguments(entry)) for entry in units
+    }
+    suppressed_patterns: set[str] = set()
+    ws_resolved = workspace.resolve()
+
+    for entry in database:
+        if not is_module_interface_entry(entry):
+            continue
+        path = entry_path(entry)
+        key = (path, entry_directory(entry), normalized_arguments(entry))
+        if key not in seen:
+            seen.add(key)
+            scoped_entries.append(entry)
+        if path not in selected_paths:
+            suppressed_patterns.add(clice_suppression_pattern(path, ws_resolved))
+
+    if not quiet:
+        print(
+            f"Running scoped clice lint on {len(selected_paths)} modular file(s) "
+            f"({len(scoped_entries)} database entries incl. module providers) with {worker_count(jobs)} job(s)...",
+            flush=True,
+        )
+
+    with tempfile.TemporaryDirectory(prefix="engrave-clice-lint-") as tmp_dir:
+        tmp_path = Path(tmp_dir)
+        (tmp_path / "compile_commands.json").write_text(json.dumps(scoped_entries), encoding="utf-8")
+        try:
+            with scoped_clice_lint_config(ws_resolved, tmp_path, suppressed_patterns) as cfg_tag:
+                result = subprocess.run(
+                    [
+                        str(binary),
+                        "lint",
+                        "--workspace",
+                        str(ws_resolved),
+                        "--configuration",
+                        cfg_tag,
+                        "--jobs",
+                        str(worker_count(jobs)),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    errors="replace",
+                )
+        except OSError as error:
+            print(f"lint: failed to run {binary} ({error})", file=sys.stderr)
+            return 2
+
+    if result.stdout:
+        print(result.stdout, end="", flush=True)
+    if result.stderr:
+        print(result.stderr, end="", file=sys.stderr, flush=True)
+    return result.returncode
+
+
+def run_clang_tidy(
+    args: argparse.Namespace,
+    repo_root: Path,
+    cpp_files: list[Path],
+    *,
+    database_info: tuple[Path, list[dict]] | None = None,
+) -> int:
+    if database_info is None:
+        try:
+            database_path, database = compile_database(repo_root)
+        except (OSError, ValueError) as error:
+            print(f"lint: {error}", file=sys.stderr)
+            return 1
+    else:
+        database_path, database = database_info
 
     requested = {path.resolve() for path in cpp_files}
     explicit_files = {path.resolve() for path in args.paths if path.is_file()}
@@ -312,18 +448,77 @@ def lint_clice(binary: Path, workspace: Path, jobs: int) -> int:
 
 
 def lint_cpp(args: argparse.Namespace, repo_root: Path, cpp_files: list[Path]) -> int:
+    try:
+        database_path, database = compile_database(repo_root)
+    except (OSError, ValueError) as error:
+        print(f"lint: {error}", file=sys.stderr)
+        return 1
+
+    requested = {path.resolve() for path in cpp_files}
+    explicit_files = {path.resolve() for path in args.paths if path.is_file()}
+    units, _, _ = selected_units(database, requested)
+    known = {entry_path(entry) for entry in units}
+    extra = sorted(
+        path
+        for path in requested
+        if path not in known and (path.suffix.lower() not in HEADER_EXTENSIONS or path in explicit_files)
+    )
+
     backend, binary, workspace = resolve_backend(args, repo_root)
     if backend == "clice" and binary is not None and workspace is not None:
-        if not covers_project(args.paths, repo_root):
+        if covers_project(args.paths, repo_root):
+            returncode = lint_clice(binary, workspace, args.jobs)
+            if returncode != 2:
+                return returncode
+            print("lint: clice lint could not run here; using clang-tidy", file=sys.stderr)
+        else:
+            if extra:
+                names = ", ".join(str(path) for path in extra)
+                print(f"lint: requested file(s) missing from compile_commands.json: {names}", file=sys.stderr)
+                return 1
+            if not units:
+                print("lint: no compiled C++ translation units selected", file=sys.stderr)
+                return 1
+            returncode = run_scoped_clice_lint(binary, workspace, database, units, args.jobs, quiet=args.quiet)
+            if returncode != 2:
+                return returncode
+            print("lint: clice lint could not run here; using clang-tidy", file=sys.stderr)
+
+    if args.backend == "auto" and has_modular_units(units, extra):
+        if args.fix:
             print(
-                "lint: clice lint checks the project's whole compilation database; the path list does not narrow it",
+                "lint: --fix is not supported for C++23 module units (clang-tidy cannot parse modules without a module builder)",
                 file=sys.stderr,
             )
-        returncode = lint_clice(binary, workspace, args.jobs)
-        if returncode != 2:
-            return returncode
-        print("lint: clice lint could not run here; using clang-tidy", file=sys.stderr)
-    return run_clang_tidy(args, repo_root, cpp_files)
+            return 1
+        clice_bin = find_clice("lint")
+        clice_ws = clice_project_root(repo_root)
+        if clice_bin is None or clice_ws is None:
+            print(
+                "lint: selected files use C++23 modules, which clang-tidy cannot parse without a module builder; "
+                "install clice 1.2+ (or set CLICE_BIN) with a workspace clice.toml to lint modular translation units",
+                file=sys.stderr,
+            )
+            return 1
+        missing_modular = [path for path in extra if source_uses_modules(path)]
+        if missing_modular:
+            names = ", ".join(str(path) for path in missing_modular)
+            print(
+                f"lint: modular file(s) missing from compile_commands.json ({names}); run `pixi run compdb`",
+                file=sys.stderr,
+            )
+            return 1
+        rc = 0
+        if units:
+            rc = run_scoped_clice_lint(clice_bin, clice_ws, database, units, args.jobs, quiet=args.quiet)
+        extra_non_modular = [path for path in extra if path not in missing_modular]
+        if extra_non_modular:
+            extra_rc = run_clang_tidy(args, repo_root, extra_non_modular, database_info=(database_path, database))
+            if rc == 0:
+                rc = extra_rc
+        return rc
+
+    return run_clang_tidy(args, repo_root, cpp_files, database_info=(database_path, database))
 
 
 def main() -> int:
