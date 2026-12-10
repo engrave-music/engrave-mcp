@@ -11,11 +11,10 @@
 - `deps/` contains the notices from statically built Bazel dependencies.
   - `cairo/` for Cairo 1.18.6 (`1.18.6.engrave.1`; elected under LGPL-2.1; dual-licensed LGPL-2.1 / MPL-1.1)
   - `fluidsynth/` for FluidSynth 2.3.3 (`2.3.3.engrave.2`, LGPL-2.1-or-later)
-  - `harfbuzz/` for HarfBuzz 12.3.0, including `hb-ucd.cc` (ISC, generated from Unicode 17.0.0 character data under `Unicode-3.0`) and its Microsoft Universal Shaping Engine tables
+  - `harfbuzz/` for HarfBuzz 12.3.0 (`12.3.0.engrave.1` fork), including `hb-ucd.cc` (ISC, generated from Unicode 17.0.0 character data under `Unicode-3.0`) and its Microsoft Universal Shaping Engine tables
   - `libpng/` for libpng 1.6.59
-  - `loia/` for `engrave-music/loia` 0.13.0 (MIT; core vocabulary, UTF-8 utilities, fat-pointer traits, formatting/JSON, and OS/path/FS/env/IO utilities; attribution for its bundled `vitaut/zmij` MIT-licensed floating-point serializer is recorded in `engine-THIRD_PARTY_NOTICES.md`)
+  - `loia/` for `engrave-music/loia` 0.20.0 (MIT; pure C++23 modules for core vocabulary, UTF-8 utilities, fat-pointer traits, formatting/JSON/XML, and OS/path/FS/env/IO utilities; `loia/THIRD_PARTY.md` records the MIT attributions for its incorporated `pugixml 1.15` core (`loia.xml`), `vitaut/zmij`, and `OffsetAllocator`)
   - `pixman/` for pixman 0.46.4 (`0.46.4.engrave.1`, MIT)
-  - `pugixml/` for pugixml 1.15 (`1.15.bcr.1`)
   - `stb_vorbis/` for `stb_vorbis` 1.22 (MIT / Unlicense)
   - `zlib/` for zlib 1.3.2
 - `engine/kors_logger-LICENSE` contains the MIT notice from the engine's
