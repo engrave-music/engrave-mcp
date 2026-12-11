@@ -27,13 +27,7 @@ format = false
 # or sibling ../loia / worktree ../../../loia under local_path_override): keep scanned
 # and indexed so downstream imports resolve cleanly, but never lint or format them here.
 [[rules]]
-patterns = [
-  "**/external/**",
-  "../loia/**",
-  "../../../loia/**",
-  "../harfbuzz/**",
-  "../../../harfbuzz/**",
-]
+patterns = ["**/external/**", "../loia/**", "../../../loia/**"]
 lint = false
 format = false
 
