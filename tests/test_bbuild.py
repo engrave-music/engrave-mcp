@@ -541,7 +541,7 @@ class BBuildTests(unittest.TestCase):
             self.assertFalse(any(a.startswith("@") for a in app_args))
             self.assertIn("-c", app_args)
 
-    def test_generate_compdb_unwraps_depprune_and_strips_depfile_flags(self):
+    def test_generate_compdb_strips_depfile_flags(self):
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory).resolve()
             root = base / "repo"
@@ -565,8 +565,6 @@ class BBuildTests(unittest.TestCase):
                     {
                         "mnemonic": "CppModulePrecompile",
                         "arguments": [
-                            "bazel-out/x64_windows-opt-exec/bin/external/loia+/bazel/depprune/depprune.exe",
-                            "@bazel-out/x64_windows-opt/bin/engrave_mcp/foo.full.pcm-0.params",
                             "external/xclang/bin/clang.exe",
                             "-std=c++23",
                             "-x",
@@ -587,11 +585,6 @@ class BBuildTests(unittest.TestCase):
                     {
                         "mnemonic": "CppCompile",
                         "arguments": [
-                            "bazel-out/k8-opt-exec/bin/external/loia+/bazel/depprune/depprune",
-                            "--depfile=bazel-out/k8-opt/bin/engrave_mcp/app.o.unused.d",
-                            "--output=bazel-out/k8-opt/bin/engrave_mcp/app.o.unused",
-                            "bazel-out/k8-opt/bin/foo.pcm",
-                            "--",
                             "external/xclang/bin/clang.exe",
                             "-std=c++23",
                             "@bazel-out/k8-opt/bin/app.modmap.rsp",
@@ -631,7 +624,6 @@ class BBuildTests(unittest.TestCase):
                 self.assertNotIn("-MF", args)
                 self.assertNotIn("-fmodule-file-deps", args)
                 self.assertFalse(any(a.startswith("@") for a in args))
-                self.assertFalse(any("depprune" in a for a in args))
 
     def test_stage_bep_outputs_skips_pcm_on_linux(self):
         with tempfile.TemporaryDirectory() as directory:

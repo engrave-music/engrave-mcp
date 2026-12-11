@@ -317,16 +317,6 @@ def generate_compdb(
         raw_args = list(action.get("arguments", []))
         if not raw_args:
             continue
-        # Unwrap loia's `depprune` compile wrapper.
-        # Bazel executes `depprune @<params> [--] <compiler> <args...>`, while `bazel aquery`
-        # expands `@<params>` inline (`depprune --depfile=... <candidates...> -- <compiler> <args...>`).
-        if len(raw_args) >= 3 and Path(raw_args[0]).stem.lower() == "depprune":
-            if "--" in raw_args[1:]:
-                sep = raw_args.index("--", 1)
-                if sep + 1 < len(raw_args):
-                    raw_args = raw_args[sep + 1 :]
-            elif raw_args[1].startswith("@"):
-                raw_args = raw_args[2:]
         src_arg: str | None = None
         src_idx: int | None = None
         out_arg: str | None = None
@@ -647,8 +637,10 @@ def run_module_deps(
     env: dict[str, str],
     *,
     check: bool,
+    cache_dir: Path | None = None,
 ) -> int:
-    """Regenerate (or --check) bazel/module_deps.bzl of the host and engine packages through one Bazel server."""
+    """Regenerate (or --check) bazel/module_deps.bzl of the host and engine packages through one Bazel server.
+    With `cache_dir`, the generator skips the query while BUILD/.bzl inputs and file names are unchanged."""
     generator = root / "vendor/engrave/tools/gen_module_deps.py"
     for package_root, package, hint in MODULE_DEPS_PACKAGES:
         cmd = [
@@ -668,6 +660,7 @@ def run_module_deps(
             *(f"--startup-arg={flag}" for flag in startup_flags),
             *(f"--query-arg={flag}" for flag in query_flags),
             *(["--check"] if check else []),
+            *(["--cache-dir", str(cache_dir)] if cache_dir is not None else []),
         ]
         rc = subprocess.call(cmd, cwd=root, env=env)
         if rc != 0:
@@ -830,7 +823,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     if rc != 0:
         return rc
-    rc = run_module_deps(py_exe, root, bazel, startup_flags, query_flags, env, check=False)
+    rc = run_module_deps(
+        py_exe, root, bazel, startup_flags, query_flags, env, check=False, cache_dir=root / "build/.module_deps_cache"
+    )
     if rc != 0:
         return rc
 

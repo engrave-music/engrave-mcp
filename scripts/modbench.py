@@ -4,7 +4,8 @@
 Measures clean builds of //:engrave-mcp and a fixed set of one-file edits for the header era, modules-v1, a
 candidate and any extra named host refs. Every config builds in its own Bazel output_base with the disk and remote
 caches disabled; the repository cache is shared. Interface edits resolve per era to the file that declares the probed
-type.
+type. Import edits add an import line to one TU; configs with generated module deps regenerate them (unmeasured)
+around the edit, so only TUs whose module closure changes should rebuild.
 
 Examples (Windows, from the repo root):
   pixi run --locked python scripts/modbench.py --candidate-dir .            # all configs, clean + edits, n=3
@@ -74,10 +75,11 @@ ENGINE_GENERATED_SRCS = frozenset({"engrave_revision.cc"})
 @dataclass(frozen=True)
 class Edit:
     name: str
-    kind: str  # "body" (1 TU) or "interface" (declaring header / module interface)
-    paths: tuple[str, ...] = ()  # body edits: candidate relative paths, first existing wins
+    kind: str  # "body" (1 TU), "interface" (declaring header / module interface) or "import" (1 TU's import set)
+    paths: tuple[str, ...] = ()  # body and import edits: candidate relative paths, first existing wins
     root: str = ""  # interface edits: search root
     symbols: tuple[str, ...] = ()  # interface edits: declared type names, first symbol with a match wins
+    line: str = ""  # import edits: declaration inserted after the TU's first import
 
 
 EDITS = (
@@ -104,7 +106,18 @@ EDITS = (
     ),
     # Engraving subsystem interface outside DOM: the playback renderer API.
     Edit("playback_iface", "interface", root="vendor/engrave/src/engraving", symbols=("PlaybackEventsRenderer",)),
+    # One TU of the 48-source rendering target gains the internal :spacing partition (not in its closure before).
+    # With per-source closures only paint.cpp recompiles; a shift in other TUs' modmaps shows as extra actions.
+    Edit(
+        "rendering_import",
+        "import",
+        paths=("vendor/engrave/src/engraving/rendering/score/paint.cpp",),
+        line="import :spacing;",
+    ),
 )
+_IMPORT_LINE = re.compile(rb"^(?:export\s+)?import\s+[^;\n]+;[ \t]*(\r?\n)", re.M)
+# (path prefix of an edited file, package root, label prefix): the generated module deps an edit can change.
+MODULE_DEPS_PACKAGES = (("vendor/engrave/", "vendor/engrave", "@engrave//"), ("", ".", "//"))
 DECL_SUFFIXES = {".h", ".hpp", ".cppm", ".ixx"}
 
 
@@ -624,8 +637,15 @@ def resolve_configs(args: argparse.Namespace, root: Path) -> list[Config]:
     return configs
 
 
+def add_import(text: bytes, line: str) -> bytes:
+    m = _IMPORT_LINE.search(text)
+    if not m:
+        raise RuntimeError(f"no import line to add {line!r} after")
+    return text[: m.end()] + line.encode("ascii") + m.group(1) + text[m.end() :]
+
+
 def resolve_edit(workdir: Path, edit: Edit) -> Path:
-    if edit.kind == "body":
+    if edit.kind in ("body", "import"):
         for rel in edit.paths:
             if (workdir / rel).is_file():
                 return workdir / rel
@@ -1056,18 +1076,61 @@ class Bench:
                 self.pending[path] = orig
                 rec = {"path": cfg.edit_paths[e.name], "kind": e.kind, "samples": []}
                 self.block["edits"][cfg.name][e.name] = rec
+                generated = self.module_deps_file(cfg, path) if e.kind == "import" else None
+                if generated:
+                    self.pending[generated] = generated.read_bytes()
                 try:
                     for r in range(self.args.repeats):
-                        sep = b"" if orig.endswith(b"\n") else b"\n"
+                        edited = add_import(orig, e.line) if e.kind == "import" else orig
+                        sep = b"" if edited.endswith(b"\n") else b"\n"
                         probe = f"// modbench-probe {self.run_id} {cfg.name} {e.name} r{r}\n".encode("ascii")
-                        path.write_bytes(orig + sep + probe)
+                        path.write_bytes(edited + sep + probe)
+                        if generated:
+                            self.regen_module_deps(cfg, generated)
                         rec["samples"].append(self.measured(cfg, f"edit-{e.name}-r{r}"))
                         path.write_bytes(orig)
+                        if generated:
+                            generated.write_bytes(self.pending[generated])
                         self.bazel_run(cfg, "build", *self.flags(cfg), TARGET)
                         self.write()
                 finally:
                     path.write_bytes(orig)
                     self.pending.pop(path, None)
+                    if generated:
+                        generated.write_bytes(self.pending.pop(generated))
+
+    def module_deps_file(self, cfg: Config, edited: Path) -> Path | None:
+        """The generated module deps an edit of `edited` can change; None for eras without generated deps."""
+        rel = edited.relative_to(cfg.workdir).as_posix()
+        _, package_root, _ = next(entry for entry in MODULE_DEPS_PACKAGES if rel.startswith(entry[0]))
+        generated = cfg.workdir / package_root / "bazel/module_deps.bzl"
+        tool = cfg.workdir / "vendor/engrave/tools/gen_module_deps.py"
+        return generated if generated.is_file() and tool.is_file() else None
+
+    def regen_module_deps(self, cfg: Config, generated: Path) -> None:
+        package_root = generated.parent.parent
+        package = next(p for _, r, p in MODULE_DEPS_PACKAGES if (cfg.workdir / r).resolve() == package_root.resolve())
+        query_args = [f"--repository_cache={self.repo_cache}", "--repo_contents_cache="]
+        if cfg.checkout:
+            query_args.append("--lockfile_mode=error")
+        cmd = [
+            sys.executable,
+            str(cfg.workdir / "vendor/engrave/tools/gen_module_deps.py"),
+            "--package-root",
+            str(package_root),
+            "--package",
+            package,
+            "--workspace",
+            str(cfg.workdir),
+            "--bazel",
+            self.bazel,
+            f"--startup-arg=--output_base={cfg.output_base}",
+            *(f"--query-arg={a}" for a in query_args),
+            "--quiet",
+        ]
+        res = run(cmd, cwd=cfg.workdir, check=False, env=self.env, capture_output=True)
+        if res.returncode:
+            raise RuntimeError(f"{cfg.name}: module deps regeneration failed:\n{res.stdout}\n{res.stderr}")
 
     def cleanup(self) -> None:
         for path, orig in self.pending.items():

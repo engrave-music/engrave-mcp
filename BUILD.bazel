@@ -93,13 +93,13 @@ cc_module_library(
     srcs = ["engrave_mcp/terminal_diagnostic.cpp"],
     copts = HOST_BASE_COPTS,
     impl_copts = HOST_IMPL_COPTS,
-    implementation_deps = MODULE_IMPL_DEPS["engrave_mcp_types"] + [":host_defines"],
+    implementation_deps = MODULE_IMPL_DEPS.get("engrave_mcp_types", []) + [":host_defines"],
     interface = "engrave_mcp/modules/types.cppm",
     interface_copts = HOST_INTERFACE_COPTS,
     module_name = "engrave_mcp.types",
-    src_imports = SRC_IMPORTS["engrave_mcp_types"],
+    src_imports = SRC_IMPORTS.get("engrave_mcp_types", {}),
     two_phase = True,
-    deps = MODULE_DEPS["engrave_mcp_types"],
+    deps = MODULE_DEPS.get("engrave_mcp_types", []),
 )
 
 cc_module_library(
@@ -107,7 +107,7 @@ cc_module_library(
     srcs = ["engrave_mcp/publication.cpp"],
     copts = HOST_BASE_COPTS,
     impl_copts = HOST_IMPL_COPTS,
-    implementation_deps = MODULE_IMPL_DEPS["engrave_mcp_publication"] + [":host_defines"],
+    implementation_deps = MODULE_IMPL_DEPS.get("engrave_mcp_publication", []) + [":host_defines"],
     interface = "engrave_mcp/modules/publication.cppm",
     interface_copts = HOST_INTERFACE_COPTS,
     linkopts = select({
@@ -115,8 +115,8 @@ cc_module_library(
         "//conditions:default": [],
     }),
     module_name = "engrave_mcp.publication",
-    src_imports = SRC_IMPORTS["engrave_mcp_publication"],
-    deps = MODULE_DEPS["engrave_mcp_publication"],
+    src_imports = SRC_IMPORTS.get("engrave_mcp_publication", {}),
+    deps = MODULE_DEPS.get("engrave_mcp_publication", []),
 )
 
 cc_module_library(
@@ -132,9 +132,9 @@ cc_module_library(
         "engrave_mcp/modules/json_wire.cppm": "engrave_mcp.json:wire",
         "engrave_mcp/modules/json_ops.cppm": "engrave_mcp.json:ops",
     },
-    src_imports = SRC_IMPORTS["engrave_mcp_json"],
+    src_imports = SRC_IMPORTS.get("engrave_mcp_json", {}),
     two_phase = True,
-    deps = MODULE_DEPS["engrave_mcp_json"],
+    deps = MODULE_DEPS.get("engrave_mcp_json", []),
 )
 
 cc_module_library(
@@ -145,12 +145,12 @@ cc_module_library(
     ],
     copts = HOST_BASE_COPTS,
     impl_copts = HOST_IMPL_COPTS,
-    implementation_deps = MODULE_IMPL_DEPS["engrave_mcp_registry"],
+    implementation_deps = MODULE_IMPL_DEPS.get("engrave_mcp_registry", []),
     interface = "engrave_mcp/modules/registry.cppm",
     interface_copts = HOST_INTERFACE_COPTS,
     module_name = "engrave_mcp.registry",
-    src_imports = SRC_IMPORTS["engrave_mcp_registry"],
-    deps = MODULE_DEPS["engrave_mcp_registry"],
+    src_imports = SRC_IMPORTS.get("engrave_mcp_registry", {}),
+    deps = MODULE_DEPS.get("engrave_mcp_registry", []),
 )
 
 cc_module_library(
@@ -164,7 +164,7 @@ cc_module_library(
         "engrave_mcp/modules/host_server.cppm": "engrave_mcp.host:server",
     },
     two_phase = True,
-    deps = MODULE_DEPS["engrave_mcp_host_iface"],
+    deps = MODULE_DEPS.get("engrave_mcp_host_iface", []),
 )
 
 cc_module_library(
@@ -175,10 +175,10 @@ cc_module_library(
     interface = "engrave_mcp/modules/decode_internal.cppm",
     interface_copts = HOST_INTERFACE_COPTS,
     module_name = "engrave_mcp.decode_internal",
-    src_imports = SRC_IMPORTS["engrave_mcp_decode_internal"],
+    src_imports = SRC_IMPORTS.get("engrave_mcp_decode_internal", {}),
     two_phase = True,
     visibility = ["//visibility:private"],
-    deps = MODULE_DEPS["engrave_mcp_decode_internal"],
+    deps = MODULE_DEPS.get("engrave_mcp_decode_internal", []),
 )
 
 cc_module_library(
@@ -199,9 +199,9 @@ cc_module_library(
     ],
     copts = HOST_BASE_COPTS,
     impl_copts = HOST_IMPL_COPTS,
-    implementation_deps = MODULE_IMPL_DEPS["engrave_mcp_host"] + [":host_defines"],
+    implementation_deps = MODULE_IMPL_DEPS.get("engrave_mcp_host", []) + [":host_defines"],
     linkopts = HOST_LINKOPTS,
-    src_imports = SRC_IMPORTS["engrave_mcp_host"],
+    src_imports = SRC_IMPORTS.get("engrave_mcp_host", {}),
     deps = ["@engrave"],
 )
 
@@ -211,13 +211,13 @@ cc_module_library(
     srcs = ["engrave_mcp/tests/test_json.cpp"],
     copts = HOST_BASE_COPTS,
     impl_copts = HOST_IMPL_COPTS,
-    implementation_deps = MODULE_IMPL_DEPS["engrave_mcp_test_json"],
+    implementation_deps = MODULE_IMPL_DEPS.get("engrave_mcp_test_json", []),
     interface = "engrave_mcp/modules/test_json.cppm",
     interface_copts = HOST_INTERFACE_COPTS,
     module_name = "engrave_mcp.test_json",
-    src_imports = SRC_IMPORTS["engrave_mcp_test_json"],
+    src_imports = SRC_IMPORTS.get("engrave_mcp_test_json", {}),
     visibility = ["//visibility:private"],
-    deps = MODULE_DEPS["engrave_mcp_test_json"],
+    deps = MODULE_DEPS.get("engrave_mcp_test_json", []),
 )
 
 cc_module_library(
@@ -226,13 +226,13 @@ cc_module_library(
     srcs = ["engrave_mcp/tests/host_api_test_support.cpp"],
     copts = HOST_BASE_COPTS,
     impl_copts = HOST_IMPL_COPTS,
-    implementation_deps = MODULE_IMPL_DEPS["engrave_mcp_host_api_test_support"],
+    implementation_deps = MODULE_IMPL_DEPS.get("engrave_mcp_host_api_test_support", []),
     interface = "engrave_mcp/modules/host_api_test_support.cppm",
     interface_copts = HOST_INTERFACE_COPTS,
     module_name = "engrave_mcp.host_api_test_support",
-    src_imports = SRC_IMPORTS["engrave_mcp_host_api_test_support"],
+    src_imports = SRC_IMPORTS.get("engrave_mcp_host_api_test_support", {}),
     visibility = ["//visibility:private"],
-    deps = MODULE_DEPS["engrave_mcp_host_api_test_support"] + [
+    deps = MODULE_DEPS.get("engrave_mcp_host_api_test_support", []) + [
         ":engrave_mcp_host",
         "@engrave",
     ],
@@ -243,9 +243,9 @@ cc_module_binary(
     srcs = ["engrave_mcp/tools/registry_dump.cpp"],
     copts = HOST_BASE_COPTS,
     impl_copts = HOST_IMPL_COPTS,
-    implementation_deps = MODULE_IMPL_DEPS["registry_dump"],
+    implementation_deps = MODULE_IMPL_DEPS.get("registry_dump", []),
     linkopts = HOST_LINKOPTS,
-    src_imports = SRC_IMPORTS["registry_dump"],
+    src_imports = SRC_IMPORTS.get("registry_dump", {}),
 )
 
 cc_module_binary(
@@ -254,9 +254,9 @@ cc_module_binary(
     srcs = ["engrave_mcp/tests/registry_test.cpp"],
     copts = HOST_BASE_COPTS,
     impl_copts = HOST_IMPL_COPTS,
-    implementation_deps = MODULE_IMPL_DEPS["registry_test"],
+    implementation_deps = MODULE_IMPL_DEPS.get("registry_test", []),
     linkopts = HOST_LINKOPTS,
-    src_imports = SRC_IMPORTS["registry_test"],
+    src_imports = SRC_IMPORTS.get("registry_test", {}),
     deps = ["@loia//:test_main"],
 )
 
@@ -265,9 +265,9 @@ cc_module_binary(
     srcs = ["engrave_mcp/main.cpp"],
     copts = HOST_BASE_COPTS,
     impl_copts = HOST_IMPL_COPTS,
-    implementation_deps = MODULE_IMPL_DEPS["engrave-mcp"],
+    implementation_deps = MODULE_IMPL_DEPS.get("engrave-mcp", []),
     linkopts = HOST_LINKOPTS,
-    src_imports = SRC_IMPORTS["engrave-mcp"],
+    src_imports = SRC_IMPORTS.get("engrave-mcp", {}),
     deps = [":engrave_mcp_host"] + WIN_MANIFEST_DEPS,
 )
 
@@ -281,9 +281,9 @@ cc_module_binary(
     srcs = ["engrave_mcp/tests/main_test.cpp"],
     copts = HOST_BASE_COPTS,
     impl_copts = HOST_IMPL_COPTS,
-    implementation_deps = MODULE_IMPL_DEPS["engrave-mcp-test"],
+    implementation_deps = MODULE_IMPL_DEPS.get("engrave-mcp-test", []),
     linkopts = HOST_LINKOPTS,
-    src_imports = SRC_IMPORTS["engrave-mcp-test"],
+    src_imports = SRC_IMPORTS.get("engrave-mcp-test", {}),
     deps = [":engrave_mcp_host"] + WIN_MANIFEST_DEPS,
 )
 
@@ -305,9 +305,9 @@ cc_module_binary(
     ],
     copts = HOST_BASE_COPTS,
     impl_copts = HOST_IMPL_COPTS,
-    implementation_deps = MODULE_IMPL_DEPS["host_api_test"],
+    implementation_deps = MODULE_IMPL_DEPS.get("host_api_test", []),
     linkopts = HOST_LINKOPTS,
-    src_imports = SRC_IMPORTS["host_api_test"],
+    src_imports = SRC_IMPORTS.get("host_api_test", {}),
     deps = [
         ":engrave_mcp_host",
         "@engrave",
@@ -319,10 +319,10 @@ cc_module_binary(
     srcs = ["engrave_mcp/tests/staging_test.cpp"],
     copts = HOST_BASE_COPTS,
     impl_copts = HOST_IMPL_COPTS,
-    implementation_deps = MODULE_IMPL_DEPS["staging_test"],
+    implementation_deps = MODULE_IMPL_DEPS.get("staging_test", []),
     linkopts = HOST_LINKOPTS,
     local_defines = HOST_DEFINES,
-    src_imports = SRC_IMPORTS["staging_test"],
+    src_imports = SRC_IMPORTS.get("staging_test", {}),
     deps = ["@loia//:test_main"],
 )
 
@@ -331,9 +331,9 @@ cc_module_binary(
     srcs = ["engrave_mcp/tests/publication_test.cpp"],
     copts = HOST_BASE_COPTS,
     impl_copts = HOST_IMPL_COPTS,
-    implementation_deps = MODULE_IMPL_DEPS["publication_test"],
+    implementation_deps = MODULE_IMPL_DEPS.get("publication_test", []),
     linkopts = HOST_LINKOPTS + ["-Wl,--wrap=fsync"],
-    src_imports = SRC_IMPORTS["publication_test"],
+    src_imports = SRC_IMPORTS.get("publication_test", {}),
     target_compatible_with = ["@platforms//os:linux"],
 )
 
