@@ -201,74 +201,79 @@ Result<void> check_export_options_for_format(const ExportOptionsWire &opts, Expo
     return {};
 }
 
-Result<engrave::SoundFontSelection> resolve_soundfont(const engrave::SoundFontSelection &selection, const RuntimeOptions &runtime) {
-    if (loia::holds_alternative<loia::Monostate>(selection)) return selection;
-    if (const auto *index = loia::get_if<i32>(&selection)) {
-        if (*index < 0 || static_cast<usize>(*index) >= runtime.soundfonts.size()) {
-            return loia::Unexpected(invalid_error("SoundFont index is out of range"));
-        }
-        return engrave::SoundFontSelection{*index};
-    }
-    const auto &name = loia::get<loia::String>(selection);
-    const auto normalized = engrave::fs::lexically_normal(name);
-    const auto abs = engrave::fs::absolute(name);
-    for (usize i = 0; i < runtime.soundfonts.size(); ++i) {
-        const auto &font = runtime.soundfonts[i];
-        const auto source_abs = engrave::fs::absolute(font.source);
-        if (engrave::fs::path_equal(name, font.source) || engrave::fs::path_equal(normalized, engrave::fs::lexically_normal(font.source)) ||
-            (abs && source_abs &&
-             engrave::fs::path_equal(engrave::fs::lexically_normal(*abs), engrave::fs::lexically_normal(*source_abs))) ||
-            engrave::fs::path_equal(name, font.copy)) {
-            return engrave::SoundFontSelection{static_cast<i32>(i)};
-        }
-    }
-    for (usize i = 0; i < runtime.soundfonts.size(); ++i) {
-        const auto &file = runtime.soundfonts[i].copy;
-        if (name == engrave::fs::filename(file) || name == engrave::fs::stem(file)) {
-            return engrave::SoundFontSelection{static_cast<i32>(i)};
-        }
-    }
-    return loia::Unexpected(host_error(HostErrorCode::NOT_FOUND, loia::format("no SoundFont named '{}'", name)));
+// Match the engine's lexical path comparison (ASCII case-insensitive on Windows).
+loia::String soundfont_path_key(loia::StrView path) {
+    auto key = engrave::fs::lexically_normal(path);
+#if defined(_WIN32)
+    for (char &c : key) c = loia::to_ascii_lower(c);
+#endif
+    return key;
 }
 
-Result<engrave::AudioOptions> effective_mix(engrave::Document &document, const ExportRequest &request, const RuntimeOptions &runtime) {
-    auto result = request.audio_options;
-    auto defaults_res = document.audio_tracks(result.score);
-    if (!defaults_res) return loia::Unexpected(api_error(defaults_res.error()));
-    const auto &defaults = *defaults_res;
-    if (defaults.tracks.size() > 256) return loia::Unexpected(host_error(HostErrorCode::RESOURCE_LIMIT, "audio track count exceeds 256"));
-    result.master_volume_db = result.master_volume_db.value_or(defaults.master.volume_db);
-    result.master_balance = result.master_balance.value_or(defaults.master.balance);
-    HashSet<i32> seen;
-    for (const auto &track : result.tracks) {
-        if (!seen.insert(track.track).second) return loia::Unexpected(invalid_error("duplicate audio track"));
-        if (loia::none_of(defaults.tracks.begin(), defaults.tracks.end(), [&](const auto &t) { return t.track == track.track; })) {
-            return loia::Unexpected(invalid_error("audio track is out of range"));
+struct SoundFontAliases {
+    HashMap<loia::String, i32> sources, copies, names;
+
+    explicit SoundFontAliases(const RuntimeOptions &runtime) {
+        for (usize i = 0; i < runtime.soundfonts.size(); ++i) {
+            const auto &font = runtime.soundfonts[i];
+            const auto index = static_cast<i32>(i);
+            sources.emplace(soundfont_path_key(font.source), index);
+            if (const auto abs = engrave::fs::absolute(font.source)) sources.emplace(soundfont_path_key(*abs), index);
+            copies.emplace(soundfont_path_key(font.copy), index);
+            names.emplace(loia::String(engrave::fs::filename(font.copy)), index);
+            names.emplace(loia::String(engrave::fs::stem(font.copy)), index);
         }
     }
-    auto overrides = loia::move(result.tracks);
-    result.tracks.clear();
-    result.tracks.reserve(defaults.tracks.size());
-    for (const auto &track : defaults.tracks) {
-        engrave::AudioTrackOptions effective;
-        effective.track = track.track;
-        effective.volume_db = track.mix.volume_db;
-        effective.balance = track.mix.balance;
-        effective.mute = track.mix.mute;
-        effective.solo = track.mix.solo;
-        auto found = loia::find_if(overrides.begin(), overrides.end(), [&](const auto &t) { return t.track == track.track; });
-        if (found != overrides.end()) {
-            if (found->volume_db) effective.volume_db = found->volume_db;
-            if (found->balance) effective.balance = found->balance;
-            if (found->mute.has_value()) effective.mute = found->mute;
-            if (found->solo.has_value()) effective.solo = found->solo;
-            auto sf = resolve_soundfont(found->soundfont, runtime);
-            if (!sf) return loia::Unexpected(loia::move(sf.error()));
-            effective.soundfont = loia::move(*sf);
+
+    Result<i32> resolve(const loia::String &name, const RuntimeOptions &runtime) const {
+        // The earliest configured path match wins, then the earliest filename or stem.
+        const auto key = soundfont_path_key(name);
+        i32 first = max_i32;
+        if (const auto it = sources.find(key); it != sources.end()) first = it->second;
+        if (const auto abs = engrave::fs::absolute(name)) {
+            const auto it = sources.find(soundfont_path_key(*abs));
+            if (it != sources.end()) first = loia::min(first, it->second);
         }
-        result.tracks.push_back(loia::move(effective));
+        if (const auto it = copies.find(key); it != copies.end() && engrave::fs::path_equal(name, runtime.soundfonts[it->second].copy)) {
+            first = loia::min(first, it->second);
+        }
+        if (first != max_i32) return first;
+        if (const auto it = names.find(name); it != names.end()) return it->second;
+        return loia::Unexpected(host_error(HostErrorCode::NOT_FOUND, loia::format("no SoundFont named '{}'", name)));
     }
-    return result;
+};
+
+Result<void> resolve_audio_overrides(engrave::Document &document, engrave::AudioOptions &options, const RuntimeOptions &runtime) {
+    const auto tracks = document.audio_tracks(options.score);
+    if (!tracks) return loia::Unexpected(api_error(tracks.error()));
+    constexpr usize max_tracks = 256;
+    if (tracks->tracks.size() > max_tracks) {
+        return loia::Unexpected(host_error(HostErrorCode::RESOURCE_LIMIT, "audio track count exceeds 256"));
+    }
+
+    // Public track numbers are zero-based indices. Check every index before looking up
+    // SoundFonts, then resolve aliases in score order to preserve error precedence.
+    loia::Array<engrave::AudioTrackOptions *, max_tracks> by_track{};
+    for (auto &track : options.tracks) {
+        const auto index = static_cast<usize>(track.track);
+        if (index >= tracks->tracks.size()) return loia::Unexpected(invalid_error("audio track is out of range"));
+        if (by_track[index]) return loia::Unexpected(invalid_error("duplicate audio track"));
+        by_track[index] = &track;
+    }
+    loia::Optional<SoundFontAliases> aliases;
+    for (usize i = 0; i < tracks->tracks.size(); ++i) {
+        if (!by_track[i]) continue;
+        auto &selection = by_track[i]->soundfont;
+        if (const auto *name = loia::get_if<loia::String>(&selection)) {
+            if (!aliases) aliases.emplace(runtime);
+            auto index = aliases->resolve(*name, runtime);
+            if (!index) return loia::Unexpected(loia::move(index.error()));
+            selection = *index;
+        } else if (const auto *index = loia::get_if<i32>(&selection); index && static_cast<usize>(*index) >= runtime.soundfonts.size()) {
+            return loia::Unexpected(invalid_error("SoundFont index is out of range"));
+        }
+    }
+    return {};
 }
 } // namespace
 
@@ -620,24 +625,17 @@ struct ExportContext {
     Result<Json> publish(u64 source_revision, FnRef<bool()> cancelled, ExportTiming &timing,
                          loia::Optional<BeginPublication> begin_publication, loia::Vec<loia::String> *visible_paths) {
         // Preflight both complete and worst-case partial reports before any rename.
-        Json all = make_array(), paths = make_array();
+        Json all = make_array();
         for (const auto &file : staged) {
             if (auto ok = validate_report_path(file.artifact.path); !ok) return fail(loia::move(ok.error()), cancelled);
             json_push(all, encode(file.artifact));
-            json_push(paths, detail::path_text(file.artifact.path));
         }
         const auto revision = loia::format("{}", source_revision);
         Json success =
             json_obj({{"ok", true}, {"source_revision", revision}, {"artifacts", loia::move(all)}, {"export_warnings", encode(warnings)}});
-        // Export failure messages below are bounded to our 16 KiB diagnostic cap,
-        // not the schema's larger message ceiling. Control bytes maximize JSON
-        // escaping, including the duplicated text form.
-        Json partial = json_obj({{"ok", false},
-                                 {"error", json_obj({{"code", json_enum_name(HostErrorCode::ENGINE_FAILURE)},
-                                                     {"message", loia::String::repeated('\1', diagnostic_max_bytes)},
-                                                     {"published_artifacts", loia::move(paths)}})}});
         const auto report_start = ExportTiming::Clock::now();
-        const auto report_bytes = loia::max(export_report_bound(success), export_report_bound(partial));
+        const auto bounds = export_report_bounds(success, request.publication_frame);
+        const auto report_bytes = bounds.wire_limit();
         timing.add("report_preflight", report_start);
         usize report_limit = transport_response_limit;
         if (hooks) {
@@ -675,7 +673,7 @@ struct ExportContext {
         }
         if (begin_publication) {
             const auto admitted = (*begin_publication)(
-                [&] { return test_deadline || ExportTiming::Clock::now() - submitted >= limits.deadline; }, success, report_bytes);
+                [&] { return test_deadline || ExportTiming::Clock::now() - submitted >= limits.deadline; }, success, bounds);
             if (admitted == PublicationAdmission::CANCELLED) {
                 // Gate rejection is cancellation/closing/watchdog, never deadline expiry;
                 // bypass fail()'s !cancelled() -> DeadlineExceeded rewrite in case
@@ -750,9 +748,8 @@ Result<PreparedAudioExport> prepare_audio_export(engrave::Document &document, co
     auto &context = state->context;
     if (auto ok = context.stage(cancelled); !ok) return loia::Unexpected(loia::move(ok.error()));
     const auto start = ExportTiming::Clock::now();
-    auto options_res = effective_mix(document, context.request, runtime);
-    if (!options_res) return context.fail(loia::move(options_res.error()), cancelled);
-    auto options = loia::move(*options_res);
+    auto options = loia::move(context.request.audio_options);
+    if (auto ok = resolve_audio_overrides(document, options, runtime); !ok) return context.fail(loia::move(ok.error()), cancelled);
     if (options.sample_rate && options.sample_rate != runtime.audio_sample_rate) {
         return context.fail(host_error(HostErrorCode::UNSUPPORTED, "audio sample rate differs from the engine rate"), cancelled);
     }

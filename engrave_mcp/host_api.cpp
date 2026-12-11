@@ -646,8 +646,9 @@ Json HostApi::write_phrase(const Json &j, const loia::Atomic<bool> *cancelled) {
                 return document_error(HostErrorCode::CANCELLED, "phrase write cancelled before execution", args.document);
             }
             const auto score = opt_score(args.excerpt);
-            LOIA_TRY_LET(auto outline, unwrap_doc(doc.outline(score), args.document));
-            LOIA_TRY_LET(auto phrase, decode_phrase(args.lanes, outline, score));
+            LOIA_TRY_LET(auto phrase, decode_phrase(args.lanes.elements, score));
+            LOIA_TRY_LET(auto ids, unwrap_doc(doc.measure_ids(score), args.document));
+            LOIA_TRY(resolve_phrase_measures(phrase, ids));
             const CancelPoll cancel{cancelled};
             auto edited = doc.write_phrase(phrase, {opt_revision(args.expected_revision), engrave::EditMode::Atomic, cancel.fn()});
             if (!edited || edited->rejection) {
@@ -667,7 +668,7 @@ Json HostApi::edit(const Json &j, const loia::Atomic<bool> *cancelled) {
             return document_error(HostErrorCode::CANCELLED, "batch cancelled before edit", args.document);
         }
         LOIA_TRY_LET(const auto *catalogue, impl_->value_catalogue());
-        auto batch = decode_batch(args.ops, *catalogue);
+        auto batch = decode_batch(args.ops.elements, *catalogue);
         if (!batch) {
             auto err = loia::move(batch.error());
             err.applied = 0;
@@ -699,8 +700,7 @@ Json HostApi::edit(const Json &j, const loia::Atomic<bool> *cancelled) {
             e.diagnostics = loia::move(out->diagnostics);
             return loia::Unexpected(loia::move(e));
         }
-        auto result = encode(*out);
-        if (!args.detail) json_erase(result, "ops");
+        auto result = encode(*out, args.detail);
         json_set(result, "ok", true);
         return result;
     });

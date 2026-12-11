@@ -50,7 +50,7 @@ bool consume_test_trigger(loia::StrView env_name) {
 // finishes, with no mutex held across disk publication.
 PublicationAdmission begin_publication(RequestExecution *execution, PublicationScope &publication, loia::TimePoint deadline,
                                        FnRef<bool()> cancelled, FnRef<bool()> deadline_expired, const Json &success_payload,
-                                       usize report_bound) {
+                                       PublicationReportBounds bounds) {
     if (!execution) {
         if (cancelled()) return PublicationAdmission::CANCELLED;
         if (deadline_expired()) return PublicationAdmission::DEADLINE_EXCEEDED;
@@ -66,7 +66,7 @@ PublicationAdmission begin_publication(RequestExecution *execution, PublicationS
     };
 
     if (auto rejected = check_rejected()) return *rejected;
-    if (execution->prepare_report && !execution->prepare_report(success_payload, report_bound)) {
+    if (execution->prepare_report && !execution->prepare_report(success_payload, bounds)) {
         return PublicationAdmission::PREPARE_FAILED;
     }
 
@@ -393,8 +393,8 @@ struct AsyncSession::Impl {
         auto cancelled = [&] { return audio_cancelled(*run); };
         auto output = finish_audio_export(
             loia::move(prepared), cancelled, *run->timing,
-            [&](FnRef<bool()> deadline_expired, const Json &success_payload, usize report_bound) {
-                return begin_publication(execution, publication, deadline, cancelled, deadline_expired, success_payload, report_bound);
+            [&](FnRef<bool()> deadline_expired, const Json &success_payload, PublicationReportBounds bounds) {
+                return begin_publication(execution, publication, deadline, cancelled, deadline_expired, success_payload, bounds);
             },
             &visible_paths);
         if (publication.active() && execution && execution->report) {
@@ -601,8 +601,8 @@ struct AsyncSession::Impl {
             };
             auto output = live_export(
                 document, request, limits, cancelled, submitted, *timing, *runtime,
-                [&](FnRef<bool()> deadline_expired, const Json &success_payload, usize report_bound) {
-                    return begin_publication(exec_ptr, publication, deadline, cancelled, deadline_expired, success_payload, report_bound);
+                [&](FnRef<bool()> deadline_expired, const Json &success_payload, PublicationReportBounds bounds) {
+                    return begin_publication(exec_ptr, publication, deadline, cancelled, deadline_expired, success_payload, bounds);
                 },
                 &visible_paths);
             if (!visible_paths.empty() && has_test_env("ENGRAVE_MCP_TEST_THROW_DOCUMENT_CALLBACK")) {
@@ -890,6 +890,7 @@ void AsyncSession::call(EventLoop &loop, loia::String name, Json arguments, loia
             callback(ToolCallOutcome::ok(error_envelope(request.error())));
             return;
         }
+        if (execution) request->publication_frame = (*execution)->publication_frame;
         auto timing = loia::make_arc<ExportTiming>("live", request->destination.path);
         auto req_cancel = *request_cancel;
         auto finish_cb = loia::make_arc<ToolCallCallback>(loia::move(callback));
@@ -911,7 +912,7 @@ void AsyncSession::call(EventLoop &loop, loia::String name, Json arguments, loia
         } else {
             self->dispatch(
                 loop,
-                [self, request = *request, req_cancel = loia::move(req_cancel), timing, submitted, execution] {
+                [self, request = loia::move(*request), req_cancel = loia::move(req_cancel), timing, submitted, execution] {
                     return self->run_live_export(request, req_cancel, timing, submitted, execution);
                 },
                 request_cancel, execution, loia::move(cancel), loia::move(wrapped));

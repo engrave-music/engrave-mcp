@@ -265,12 +265,11 @@ private:
     }
 };
 
-Result<PhraseLane> lane(const Json &j, const loia::String &path, const Outline &outline) {
+Result<PhraseLane> lane(const Json &j, const loia::String &path) {
     auto wire = detail::decode_phrase_lane(j, path);
     if (!wire) return loia::Unexpected(loia::move(wire.error()));
-    if (wire->measure > outline.measure_count) return reject(path + ".measure", "an integer in range");
     PhraseLane result;
-    result.start.measure = outline.measures[static_cast<usize>(wire->measure - 1)].id;
+    result.start.measure_index = wire->measure - 1;
     if (wire->offset) {
         if (!phrase_terms(*wire->offset)) {
             return reject(path + ".offset", "a nonnegative fraction such as 3/8 with canonical decimal terms");
@@ -287,15 +286,26 @@ Result<PhraseLane> lane(const Json &j, const loia::String &path, const Outline &
 }
 } // namespace
 
-Result<engrave::Phrase> decode_phrase(loia::Span<const Json> lanes, const engrave::Outline &outline, engrave::ScoreSel score) {
+Result<engrave::Phrase> decode_phrase(loia::Span<const Json> lanes, engrave::ScoreSel score) {
     engrave::Phrase phrase{score, {}};
     if (lanes.empty()) return reject("lanes", "at least one lane");
+    phrase.lanes.reserve(lanes.size());
     for (usize i = 0; i < lanes.size(); ++i) {
-        auto parsed = lane(lanes[i], loia::format("lanes[{}]", i), outline);
+        auto parsed = lane(lanes[i], loia::format("lanes[{}]", i));
         if (!parsed) return loia::Unexpected(loia::move(parsed.error()));
         phrase.lanes.push_back(loia::move(*parsed));
     }
     return phrase;
+}
+
+Result<void> resolve_phrase_measures(engrave::Phrase &phrase, loia::Span<const engrave::ElementId> ids) {
+    for (usize i = 0; i < phrase.lanes.size(); ++i) {
+        auto &start = phrase.lanes[i].start;
+        const auto index = static_cast<usize>(start.measure_index);
+        if (index >= ids.size()) return reject(loia::format("lanes[{}].measure", i), "an integer in range");
+        start.measure = ids[index];
+    }
+    return {};
 }
 
 } // namespace music::api

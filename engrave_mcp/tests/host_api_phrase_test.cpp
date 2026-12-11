@@ -19,23 +19,11 @@ using music::json_as;
 using music::json_at;
 using music::json_obj;
 
-namespace {
-
-music::api::Result<engrave::Phrase> decode_lanes(const Json &lanes, const engrave::Outline &outline, engrave::ScoreSel score) {
-    return music::api::decode_phrase(lanes.elements(), outline, score);
-}
-
-} // namespace
-
 TEST("Phrase/CompactEntryAtPickupBoundary") {
-    engrave::Outline outline{};
-    outline.measure_count = 2;
-    outline.measures =
-        loia::Vec<engrave::MeasureInfo>::of(engrave::MeasureInfo{{}, 0, {0, 1}, {1, 4}}, engrave::MeasureInfo{{}, 1, {1, 4}, {1, 1}});
     const auto textual =
         music::parse_json(R"dsl([{"measure":1,"content":"acciac([D5 F#5]:e) [Eb4~ B#3]:q | 3:2([d36 d42]:e r:e Cb4:e)"}])dsl");
     REQUIRE(textual);
-    auto phrase = decode_lanes(*textual, outline, {});
+    auto phrase = music::api::decode_phrase(textual->elements(), {});
     REQUIRE(phrase, "{}", phrase.error().message.c_str());
     REQUIRE(phrase->lanes.size() == 1u);
     const auto &items = phrase->lanes.front().items;
@@ -60,10 +48,9 @@ TEST("Phrase/CompactEntryAtPickupBoundary") {
 }
 
 TEST("Phrase/BadTokensIdentifyTheirLaneAndExpectedSyntax") {
-    const engrave::Outline outline{.measure_count = 1,
-                                   .measures = loia::Vec<engrave::MeasureInfo>::of(engrave::MeasureInfo{{}, 0, {0, 1}, {1, 1}})};
     auto decode = [&](loia::StrView content) {
-        return decode_lanes(music::json_array({json_obj({{"measure", 1}, {"content", content}})}), outline, {});
+        const auto lanes = music::json_array({json_obj({{"measure", 1}, {"content", content}})});
+        return music::api::decode_phrase(lanes.elements(), {});
     };
     auto rejects = [&](loia::StrView content, loia::StrView location, loia::StrView expected) {
         const auto decoded = decode(content);
@@ -114,11 +101,10 @@ TEST("Phrase/BadTokensIdentifyTheirLaneAndExpectedSyntax") {
 
 TEST("Phrase/AllGraceDefaultsAndDurationSuffixes") {
     using namespace engrave;
-    const Outline outline{.measure_count = 1, .measures = loia::Vec<MeasureInfo>::of(MeasureInfo{{}, 0, {0, 1}, {1, 1}})};
     const auto lanes = music::parse_json(
         R"dsl([{"measure":1,"content":"acciac(D5) appog(E5) grace4(F5) grace16(G5) grace32(A5) [Cbbb4 C###5]~:h.. after8(B4) after16(A4) after32(G4) r:3/8 r:w r:q. r:e r:s r:32 r:64"}])dsl");
     REQUIRE(lanes);
-    const auto phrase = decode_lanes(*lanes, outline, {});
+    const auto phrase = music::api::decode_phrase(lanes->elements(), {});
     REQUIRE(phrase, "{}", phrase.error().message.c_str());
     const auto &items = phrase->lanes[0].items;
     const auto &chord = loia::get<PhraseEvent>(items[0]);
@@ -170,16 +156,16 @@ TEST("Phrase/AtomicWritesPreserveNotation") {
         auto doc_res = engine->open(bytes, {.format = engrave::Format::MSCX});
         REQUIRE(doc_res, "{}", doc_res.error().message.c_str());
         auto &doc = *doc_res;
-        auto outline_res = doc->outline();
-        REQUIRE(outline_res, "{}", outline_res.error().message.c_str());
-        auto &outline = *outline_res;
-        const Json lane = json_obj({{"measure", 1}, {"pitch_mode", "written"}, {"content", content}});
-        auto phrase = decode_lanes(music::json_array({lane}), outline, {});
+        const auto ids = doc->measure_ids();
+        REQUIRE(ids, "{}", ids.error().message);
+        const Json lanes = music::json_array(json_obj({{"measure", 1}, {"pitch_mode", "written"}, {"content", content}}));
+        auto phrase = music::api::decode_phrase(lanes.elements(), {});
         REQUIRE(phrase, "{}", phrase.error().message.c_str());
+        REQUIRE(music::api::resolve_phrase_measures(*phrase, *ids));
         auto edit_res = doc->write_phrase(*phrase, {1, engrave::EditMode::Atomic});
         REQUIRE(edit_res, "{}", edit_res.error().message.c_str());
         REQUIRE(!edit_res->rejection, "{}", edit_res->rejection->error.message.c_str());
-        auto read_res = doc->read_music({.measure_count = outline.measure_count});
+        auto read_res = doc->read_music({.measure_count = static_cast<loia::i32>(ids->size())});
         REQUIRE(read_res, "{}", read_res.error().message.c_str());
         auto window = music::api::music_result(*read_res, false);
         const auto note = window["measures"][0]["voices"][0]["events"][0]["notes"][0];
@@ -198,6 +184,26 @@ TEST("Phrase/AtomicWritesPreserveNotation") {
     };
     check_readback(clarinet, "[B#3 Eb4~]:e | [Cb4 Eb4] 3:2(A4:e G4:e F4:e) acciac(D5) grace16(F5) C4 after16(E5)", false);
     check_readback(kit, "d36:e r:e", true);
+}
+
+TEST("HostApiTest/PhraseParsesAllLanesBeforeResolvingBars") {
+    HostApiTest fx;
+    auto &host = fx.session();
+    const auto document = json_at(ok(host, "score_create", music::make_object()), "document");
+    const auto lane = [](int bar, loia::StrView content) { return json_obj({{"measure", bar}, {"content", content}}); };
+    const auto write = [&](Json lanes) { return host.write_phrase(json_obj({{"document", document}, {"lanes", loia::move(lanes)}})); };
+    const auto range = json_obj({{"document", document}, {"measure", 2}, {"count", 1}});
+    const auto before = host.read_music(range);
+    const auto invalid = write(music::json_array(lane(2147483647, "C4"), lane(2, "?")));
+    CHECK(invalid["error"]["code"].str_or() == "InvalidArgument");
+    CHECK(invalid["error"]["message"].str_or().starts_with("lanes[1].content"));
+    const auto bad_bar = write(music::json_array(lane(2, "D4"), lane(2147483647, "C4")));
+    CHECK(bad_bar["error"]["message"].str_or().starts_with("lanes[1].measure"));
+    CHECK(host.read_music(range) == before);
+    const auto written = write(music::json_array(lane(2, "D4")));
+    REQUIRE(written["ok"].bool_or(), "{}", music::dump_json(written));
+    const auto after = host.read_music(range);
+    CHECK(after["measures"][0]["voices"][0]["events"][0]["notes"][0]["concert"].str_or() == "D4");
 }
 
 TEST("HostApiTest/HostTripleAccidentalsAndBarDiagnostics") {

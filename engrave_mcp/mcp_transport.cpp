@@ -808,13 +808,11 @@ private:
     // Pre-builds the expected success wire line and pre-reserves bounded error/fallback
     // buffers BEFORE any staged file is renamed to its destination. If allocation fails
     // here, no file is visible yet so the caller aborts cleanly without exit 74.
-    static bool prepare_publication_report(PreparedPublicationReport &prep, const Json &id, const Json &success_payload, usize report_bound,
-                                           bool modern) noexcept {
-        const usize reserve_bytes = loia::min(report_bound, max_response_bytes);
-        if (!prep.wire_buffer.try_reserve(reserve_bytes) || !prep.text_buffer.try_reserve(reserve_bytes)) {
+    static bool prepare_publication_report(PreparedPublicationReport &prep, const Json &id, const Json &success_payload,
+                                           PublicationReportBounds bounds, bool modern) noexcept {
+        if (!prep.wire_buffer.try_reserve(bounds.failure_wire) || !prep.text_buffer.try_reserve(bounds.failure_text)) {
             return false;
         }
-        prep.id_json = music::dump_json(id);
         prep.wrapper_fault = test_hooks_enabled() && loia::env::has("ENGRAVE_MCP_TEST_THROW_WRAPPER");
         prep.success_wire.clear();
         if (auto built = make_tool_result(success_payload, true)) {
@@ -1367,13 +1365,11 @@ private:
             }
         }
 
-        Json params = make_object();
-        if (const loia::JsonRef req_params = req["params"]) {
-            if (!req_params.is_object()) {
-                send_error(id, -32602, "Invalid params: must be an object");
-                return;
-            }
-            params = *req_params.ptr();
+        Json *params_object = req.find("params");
+        const loia::JsonRef params(params_object);
+        if (params && !params.is_object()) {
+            send_error(id, -32602, "Invalid params: must be an object");
+            return;
         }
 
         const loia::JsonRef meta = params["_meta"];
@@ -1498,14 +1494,10 @@ private:
                 return;
             }
 
-            loia::String tool_name(*tool_name_sv);
-            Json arguments = make_object();
-            if (const loia::JsonRef args_ref = params["arguments"]) {
-                if (!args_ref.is_object()) {
-                    send_error(id, -32602, "Invalid params: arguments must be an object");
-                    return;
-                }
-                arguments = *args_ref.ptr();
+            Json *arguments = params_object->find("arguments");
+            if (arguments && !arguments->is_object()) {
+                send_error(id, -32602, "Invalid params: arguments must be an object");
+                return;
             }
 
             if (inflight_.size() >= max_inflight_calls) {
@@ -1513,12 +1505,12 @@ private:
                 return;
             }
 
-            if (!tool_exists_(tool_name)) {
-                send_error(id, -32602, loia::String("Unknown tool: ") + tool_name);
+            if (!tool_exists_(*tool_name_sv)) {
+                send_error(id, -32602, loia::String("Unknown tool: ") + *tool_name_sv);
                 return;
             }
 
-            start_tool_call(id, loia::move(tool_name), loia::move(arguments), modern);
+            start_tool_call(id, loia::String(*tool_name_sv), arguments ? loia::move(*arguments) : make_object(), modern);
             return;
         }
 
@@ -1691,6 +1683,8 @@ private:
                 auto &call = *call_slot;
                 call->id = id;
                 call->modern = modern;
+                auto id_json = music::dump_json(id);
+                call->output_reservation = id_json.size() + 2048;
                 call->live_export = name == "score_export";
                 call->execution->abort_transport = [self = arc_from_this()](const char *reason) { self->post_writer_failure(reason); };
                 if (call->live_export) {
@@ -1699,9 +1693,11 @@ private:
                         allocation_failed = true;
                     } else {
                         auto prep_arc = loia::move(*prep);
+                        call->execution->publication_frame = {id_json.size(), modern};
+                        prep_arc->id_json = loia::move(id_json);
                         call->execution->prepare_report = [prep_arc, id, modern](const Json &success_payload,
-                                                                                 usize report_bound) noexcept -> bool {
-                            return prepare_publication_report(*prep_arc, id, success_payload, report_bound, modern);
+                                                                                 PublicationReportBounds bounds) noexcept -> bool {
+                            return prepare_publication_report(*prep_arc, id, success_payload, bounds, modern);
                         };
                         call->execution->report = [self = arc_from_this(), prep_arc,
                                                    modern](const PublishedReport &report) noexcept -> const char * {
@@ -1722,7 +1718,6 @@ private:
         auto call = *call_slot;
         // Admission left room for a maximum response. Retain a slot and sufficient bytes
         // for a small terminal envelope, including this request's actual escaped RPC id.
-        call->output_reservation = music::dump_json(id).size() + 2048;
         {
             auto out = out_state_.lock();
             out->budget_used += call->output_reservation;

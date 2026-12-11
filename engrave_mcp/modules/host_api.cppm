@@ -279,7 +279,8 @@ struct RequestExecution {
     using ResponseState = RequestResponseState;
 
     loia::Atomic<ExecutionState> state{ExecutionState::QUEUED};
-    UniqueFn<bool(const Json &, usize) noexcept> prepare_report;
+    PublicationFrame publication_frame;
+    UniqueFn<bool(const Json &, PublicationReportBounds) noexcept> prepare_report;
     UniqueFn<const char *(const PublishedReport &) noexcept> report;
     UniqueFn<void(const char *)> abort_transport;
     mutable loia::Mutex<ResponseState> response;
@@ -304,7 +305,7 @@ Result<u64> decode_revision(const Json &);
 
 Json encode(const engrave::Outline &);
 Json encode(const engrave::QueryResult &);
-Json encode(const engrave::EditResult &);
+Json encode(const engrave::EditResult &, bool detail = true);
 Json encode(const engrave::AudioTracks &);
 
 Json encode(const engrave::Value &);
@@ -322,7 +323,9 @@ HostError api_error(const engrave::Error &);
 // The score_read_music result: structured bars plus the one-line-per-row text summary.
 Json music_result(const engrave::MusicWindow &, bool ids);
 
-Result<engrave::Phrase> decode_phrase(loia::Span<const Json> lanes, const engrave::Outline &outline, engrave::ScoreSel score);
+// Decoding records zero-based bar indices. Bind their EIDs before passing the phrase to the engine.
+Result<engrave::Phrase> decode_phrase(loia::Span<const Json> lanes, engrave::ScoreSel score);
+Result<void> resolve_phrase_measures(engrave::Phrase &phrase, loia::Span<const engrave::ElementId> ids);
 
 namespace detail {
 
@@ -389,6 +392,7 @@ struct Destination {
 };
 
 struct ExportRequest {
+    PublicationFrame publication_frame;
     loia::String document;
     loia::Optional<u64> expected_revision;
     ExportKind kind = ExportKind::SCORE;
@@ -424,7 +428,8 @@ Result<ExportRequest> decode_export(const Json &);
 Json encode(const Artifact &);
 
 enum class PublicationAdmission { COMMITTED, CANCELLED, DEADLINE_EXCEEDED, PREPARE_FAILED };
-using BeginPublication = FnRef<PublicationAdmission(FnRef<bool()> deadline_expired, const Json &success_payload, usize report_bound)>;
+using BeginPublication =
+    FnRef<PublicationAdmission(FnRef<bool()> deadline_expired, const Json &success_payload, PublicationReportBounds bounds)>;
 
 // Audio requests run prepare_audio_export and finish_audio_export back to back.
 Result<Json> live_export(engrave::Document &, const ExportRequest &, const ExportLimits &, FnRef<bool()> cancelled,

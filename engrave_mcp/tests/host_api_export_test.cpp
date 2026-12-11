@@ -324,6 +324,34 @@ TEST("HostApi/ToolContractLiveExportAndCancellation") {
         require_fs(engrave::fs::remove(target), "remove target");
     }
 
+    const auto reject_tracks = [&](Json tracks, HostErrorCode code, loia::StrView message) {
+        const auto target = scratch.child("invalid-mix.wav");
+        auto request = music::api::decode_export(json_obj({{"document", export_doc},
+                                                           {"format", "wav"},
+                                                           {"path", path_text(target)},
+                                                           {"options", json_obj({{"tracks", loia::move(tracks)}})}}));
+        REQUIRE(request, "{}", request.error().message);
+        const auto result =
+            host.with_document(music::json_sv(export_doc), {}, [&](engrave::Document &document) -> music::api::Result<void> {
+                music::api::ExportTiming timing("test", target);
+                auto prepared = music::api::prepare_audio_export(
+                    document, *request, {}, [] { return false; }, music::api::ExportTiming::Clock::now(), timing, *retained);
+                if (!prepared) return loia::Unexpected(loia::move(prepared.error()));
+                return {};
+            });
+        REQUIRE(!result);
+        CHECK(result.error().code == code);
+        CHECK(result.error().message == message);
+        CHECK(!engrave::fs::exists(target));
+    };
+    const Json unknown_font = json_obj({{"track", 0}, {"soundfont", "missing-font"}});
+    reject_tracks(music::json_array(unknown_font), HostErrorCode::NOT_FOUND, "no SoundFont named 'missing-font'");
+    reject_tracks(music::json_array(unknown_font, unknown_font), HostErrorCode::INVALID_ARGUMENT, "duplicate audio track");
+    reject_tracks(music::json_array(unknown_font, json_obj({{"track", 256}})), HostErrorCode::INVALID_ARGUMENT,
+                  "audio track is out of range");
+    reject_tracks(music::json_array(json_obj({{"track", 0}, {"soundfont", 1}})), HostErrorCode::INVALID_ARGUMENT,
+                  "SoundFont index is out of range");
+
     // Publication gate rejection must preserve exact Cancelled vs DeadlineExceeded
     // status even when request_cancel has not yet flipped to true.
     {
@@ -335,7 +363,9 @@ TEST("HostApi/ToolContractLiveExportAndCancellation") {
             music::api::ExportTiming timing("test", cancel_target);
             auto output = music::api::live_export(
                 document, *cancel_req, {}, [] { return false; }, music::api::ExportTiming::Clock::now(), timing, *retained,
-                [](music::FnRef<bool()>, const Json &, music::usize) { return music::api::PublicationAdmission::CANCELLED; });
+                [](music::FnRef<bool()>, const Json &, music::PublicationReportBounds) {
+                    return music::api::PublicationAdmission::CANCELLED;
+                });
             if (output) {
                 return loia::Unexpected(music::api::HostError{.code = HostErrorCode::ENGINE_FAILURE, .message = "expected Cancelled"});
             }
@@ -354,7 +384,9 @@ TEST("HostApi/ToolContractLiveExportAndCancellation") {
                 music::api::ExportTiming timing("test", deadline_target);
                 auto output = music::api::live_export(
                     document, *deadline_req, {}, [] { return false; }, music::api::ExportTiming::Clock::now(), timing, *retained,
-                    [](music::FnRef<bool()>, const Json &, music::usize) { return music::api::PublicationAdmission::DEADLINE_EXCEEDED; });
+                    [](music::FnRef<bool()>, const Json &, music::PublicationReportBounds) {
+                        return music::api::PublicationAdmission::DEADLINE_EXCEEDED;
+                    });
                 if (output) {
                     return loia::Unexpected(
                         music::api::HostError{.code = HostErrorCode::ENGINE_FAILURE, .message = "expected DeadlineExceeded"});

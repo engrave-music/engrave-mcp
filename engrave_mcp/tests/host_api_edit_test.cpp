@@ -130,6 +130,8 @@ TEST("HostApiTest/PresetCancellationStopsSnapshotCaptureAndLeavesTheScoreEditabl
     const auto edited = api.edit(batch, &cancelled);
     REQUIRE(json_at(edited, "ok") == true, "{}", music::dump_json(edited));
     CHECK(json_at(edited, "revision") != revision);
+    CHECK(!edited.contains("ops"));
+    CHECK(!edited["created"].elements().empty());
     const auto checkpointed = api.checkpoint(saved, &cancelled);
     REQUIRE(json_at(checkpointed, "ok") == true, "{}", music::dump_json(checkpointed));
     const auto written = api.write_phrase(phrase, &cancelled);

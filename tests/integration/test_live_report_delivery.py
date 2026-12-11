@@ -152,13 +152,18 @@ def artifact_fault(a, after=None, partial=False, wrapper=False, boundary=None, m
         env["ENGRAVE_MCP_TEST_THROW_WRAPPER"] = "1"
     if boundary:
         env["ENGRAVE_MCP_TEST_THROW_" + boundary] = "1"
-    h = Host(a, a.output / f"fault-{after}-{partial}-{wrapper}-{boundary}-{int(modern)}", env)
+    # A control-heavy id needs six wire bytes per character. Exercise the actual
+    # id budget on the pre-reserved, post-rename fallback path.
+    ident = "\x01" * (96 * 1024) if modern else 30
+    h = Host(a, a.output / f"fault-{after}-{partial}-{wrapper}-{boundary}-{int(modern)}", env, bufsize=65536)
     try:
         pages = h.pages()
         if partial:
             (pages / "page-0002.svg").mkdir()
-        h.export(pages, modern=modern)
-        envelope = h.read()["result"]
+        h.export(pages, ident=ident, modern=modern)
+        response = h.read()
+        assert response["id"] == ident
+        envelope = response["result"]
         if modern:
             assert envelope["resultType"] == "complete", envelope
             assert envelope["_meta"]["io.modelcontextprotocol/serverInfo"]["name"] == "engrave-mcp", envelope

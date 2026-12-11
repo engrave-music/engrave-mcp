@@ -416,13 +416,18 @@ struct ScoreReadMusicArgs {
     bool include_ids = false;
 };
 
+// Decoded synchronously while the tool arguments own the DOM.
+struct ArrayView {
+    loia::Span<const Json> elements{};
+};
+
 struct ScoreEditArgs {
     loia::String document{};
     loia::Optional<WireRevision> expected_revision{};
     loia::Optional<engrave::ElementId> excerpt{};
     bool atomic = true;
     bool detail = false;
-    loia::Vec<Json> ops{};
+    ArrayView ops{};
 };
 
 struct RuntimeInfoArgs {
@@ -442,12 +447,12 @@ struct ScoreWritePhraseArgs {
     loia::String document{};
     loia::Optional<WireRevision> expected_revision{};
     loia::Optional<engrave::ElementId> excerpt{};
-    loia::Vec<Json> lanes{};
+    ArrayView lanes{};
 };
 
 enum class PitchModeWire : u8 { CONCERT, WRITTEN };
 
-// One score_write_phrase lane. The bar is checked against the score's outline after decoding.
+// One score_write_phrase lane. The bar is checked against the selected score after parsing.
 struct PhraseLaneWire {
     i32 measure = 0;
     loia::Optional<engrave::Fraction> offset{};
@@ -467,6 +472,21 @@ struct RuntimeConfigureArgs {
 } // namespace music::api
 
 export namespace loia {
+
+template <>
+struct JsonCodec<music::api::detail::args_wire::ArrayView> {
+    static constexpr auto json_kind_mask = JsonKindMask::Array;
+
+    static bool read_dom(JsonRef ref, music::api::detail::args_wire::ArrayView &out, JsonDecodeError &err) {
+        if (!ref.is_array()) {
+            err.code = JsonErrorCode::ExpectedArray;
+            err.detail.assign("expected array");
+            return false;
+        }
+        out.elements = ref.elements();
+        return true;
+    }
+};
 
 template <>
 struct JsonCodec<engrave::Fraction> {

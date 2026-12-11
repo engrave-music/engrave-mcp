@@ -38,6 +38,15 @@ template <loia::usize N>
     return json_obj(loia::Span<const JsonField>(entries, N));
 }
 
+template <loia::usize N>
+[[nodiscard]] inline Json json_obj(JsonField (&&entries)[N]) {
+    loia::JsonObject map = loia::JsonObject::sorted();
+    map.reserve(N);
+    for (auto &[key, value] : entries) map.push_back(loia::String(key), loia::move(value));
+    map.sort_keys();
+    return Json(loia::move(map));
+}
+
 template <class... V>
 [[nodiscard]] inline Json json_array(V &&...values) {
     loia::JsonArray elements;
@@ -201,25 +210,20 @@ inline void add_modern_result_fields(Json &result) {
     return Json(loia::move(result));
 }
 
-inline usize export_report_bound(const Json &payload) {
-    // Budget the full payload as text so the bound remains monotonic when a
-    // smaller visible subset falls below the text cutoff.
-    auto full_text = music::dump_json_bounded(payload, api::transport_response_limit);
-    if (!full_text) return api::transport_response_limit + 1;
-    auto result_res = make_tool_result(payload);
-    if (!result_res) loia::panic(result_res.error());
-    auto result = loia::move(*result_res);
-    if (auto *content = result.find("content")) {
-        if (auto *arr = content->try_array(); arr && !arr->empty()) {
-            json_set((*arr)[0], "text", loia::move(*full_text));
-        }
-    }
-    add_modern_result_fields(result);
-    // Reserve the request-line budget for a string RPC id and room for the
-    // JSON-RPC frame and publication wrapper fallback.
-    auto encoded = music::dump_json_bounded(result, api::transport_response_limit);
-    return encoded ? encoded->size() + api::transport_request_limit + 1024 : api::transport_response_limit + 1;
-}
+struct PublicationFrame {
+    usize id_bytes = 4; // Encoded null for callers without an RPC request.
+    bool modern = false;
+};
+
+struct PublicationReportBounds {
+    usize success_wire = 0;
+    usize failure_wire = 0;
+    usize failure_text = 0;
+
+    [[nodiscard]] usize wire_limit() const { return success_wire > failure_wire ? success_wire : failure_wire; }
+};
+
+[[nodiscard]] PublicationReportBounds export_report_bounds(const Json &success, PublicationFrame frame);
 
 namespace api {
 using Json = music::Json;

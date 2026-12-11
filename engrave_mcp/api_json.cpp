@@ -94,17 +94,17 @@ struct QueryResultWire {
 };
 
 struct OpResultWire {
-    loia::Vec<loia::Optional<engrave::ElementId>> created{};
+    loia::Span<const loia::Optional<engrave::ElementId>> created{};
 };
 
 struct EditResultWire {
     loia::String revision{};
     usize applied = 0;
-    loia::Vec<OpResultWire> ops{};
-    loia::Vec<engrave::ElementId> created{};
-    loia::Vec<engrave::ElementId> removed{};
-    loia::Vec<engrave::ElementId> replaced{};
-    loia::Vec<engrave::Diagnostic> diagnostics{};
+    loia::Optional<loia::Vec<OpResultWire>> ops{};
+    loia::Span<const engrave::ElementId> created{};
+    loia::Span<const engrave::ElementId> removed{};
+    loia::Span<const engrave::ElementId> replaced{};
+    loia::Span<const engrave::Diagnostic> diagnostics{};
 };
 
 struct TemplateInfoWire {
@@ -450,7 +450,7 @@ Json encode(const engrave::QueryResult &q) {
     return loia::to_json_dom(wire);
 }
 
-Json encode(const engrave::EditResult &r) {
+Json encode(const engrave::EditResult &r, bool detail) {
     json_wire::EditResultWire wire{
         .revision = loia::format("{}", r.revision),
         .applied = r.applied,
@@ -459,8 +459,11 @@ Json encode(const engrave::EditResult &r) {
         .replaced = r.replaced,
         .diagnostics = r.diagnostics,
     };
-    wire.ops.reserve(r.ops.size());
-    for (const auto &o : r.ops) wire.ops.push_back({o.created});
+    if (detail) {
+        auto &ops = wire.ops.emplace();
+        ops.reserve(r.ops.size());
+        for (const auto &o : r.ops) ops.push_back({o.created});
+    }
     return loia::to_json_dom(wire);
 }
 

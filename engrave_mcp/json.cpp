@@ -20,20 +20,26 @@ loia::String dump_json(const Json &value, int indent) {
 namespace {
 // Measure before invoking the canonical writer. Key order does not affect length,
 // so even an oversized unsorted object needs no scratch array or encoded string.
-bool consume(usize &left, usize bytes) {
-    if (bytes > left) return false;
-    left -= bytes;
-    return true;
-}
+struct JsonSizeBudget {
+    usize left;
+    usize extra_escapes = 0; // Extra backslashes when the encoded JSON is quoted as text.
 
-bool measure_string(loia::StrView s, usize &left) {
+    bool consume(usize bytes) {
+        if (bytes > left) return false;
+        left -= bytes;
+        return true;
+    }
+};
+
+bool measure_string(loia::StrView s, JsonSizeBudget &budget) {
     // Escaping and replacing an invalid UTF-8 subpart can only increase its byte length.
-    if (!consume(left, 2) || s.size() > left) return false;
+    if (!budget.consume(2) || s.size() > budget.left) return false;
+    budget.extra_escapes += 2; // The string delimiters.
     for (usize i = 0; i < s.size();) {
         const auto c = static_cast<unsigned char>(s[i]);
         if (c >= 0x80) {
             const auto decoded = loia::utf8::decode_next(s, i);
-            if (!consume(left, decoded.valid ? decoded.len : 3)) return false;
+            if (!budget.consume(decoded.valid ? decoded.len : 3)) return false;
             i += decoded.len;
         } else {
             ++i;
@@ -43,38 +49,96 @@ bool measure_string(loia::StrView s, usize &left) {
             } else if (c < 0x20) {
                 bytes = 6;
             }
-            if (!consume(left, bytes)) return false;
+            if (bytes > 1) budget.extra_escapes += (c == '"' || c == '\\') ? 2 : 1;
+            if (!budget.consume(bytes)) return false;
         }
     }
     return true;
 }
 
-bool measure_json(const Json &value, usize &left) {
-    if (const auto *s = value.try_string()) return measure_string(*s, left);
+bool measure_json(const Json &value, JsonSizeBudget &budget) {
+    if (const auto *s = value.try_string()) return measure_string(*s, budget);
     if (value.is_array() || value.is_object()) {
         // Delimiters and commas, even for empty containers.
-        if (!consume(left, 2) || (value.size() && !consume(left, value.size() - 1))) return false;
+        if (!budget.consume(2) || (value.size() && !budget.consume(value.size() - 1))) return false;
         if (value.is_object()) {
             for (const auto &[key, field] : value.members()) {
-                if (!measure_string(key, left) || !consume(left, 1) || !measure_json(field, left)) return false;
+                if (!measure_string(key, budget) || !budget.consume(1) || !measure_json(field, budget)) return false;
             }
         } else {
             for (const auto &item : value.elements()) {
-                if (!measure_json(item, left)) return false;
+                if (!measure_json(item, budget)) return false;
             }
         }
         return true;
     }
-    if (value.is_null()) return consume(left, 4);
-    if (value.is_bool()) return consume(left, value.bool_or() ? 4 : 5);
+    if (value.is_null()) return budget.consume(4);
+    if (value.is_bool()) return budget.consume(value.bool_or() ? 4 : 5);
     // Delegate numeric formatting (including non-finite doubles) to the wire writer.
-    return consume(left, music::dump_json(value).size());
+    return budget.consume(music::dump_json(value).size());
 }
 } // namespace
 
 loia::Optional<loia::String> dump_json_bounded(const Json &value, usize limit) {
-    if (!measure_json(value, limit)) return loia::nullopt;
+    JsonSizeBudget budget{limit};
+    if (!measure_json(value, budget)) return loia::nullopt;
     return music::dump_json(value);
 }
 
 }} // namespace music::host_json
+
+namespace music {
+namespace {
+// JSON already encoded by the wire writer contains no raw control characters.
+// Only quotes and backslashes grow when it is embedded in content[0].text.
+constexpr usize embedded_size(loia::StrView json) {
+    usize size = json.size();
+    for (char c : json) {
+        if (c == '"' || c == '\\') ++size;
+    }
+    return size;
+}
+} // namespace
+
+PublicationReportBounds export_report_bounds(const Json &success, PublicationFrame frame) {
+    constexpr usize limit = api::transport_response_limit;
+    JsonSizeBudget payload{limit};
+    if (!measure_json(success, payload)) return {.success_wire = api::transport_response_limit + 1};
+
+    // Empty text, id and structuredContent slots. The final LF is on the wire.
+    constexpr loia::StrView envelope =
+        R"({"id":,"jsonrpc":"2.0","result":{"content":[{"text":"","type":"text"}],"isError":true,"structuredContent":}})";
+    constexpr loia::StrView modern_fields =
+        R"("_meta":{"io.modelcontextprotocol/serverInfo":{"name":"engrave-mcp","version":""}},"resultType":"complete",)";
+    const usize framing = envelope.size() + 1 + frame.id_bytes + (frame.modern ? modern_fields.size() + host_version.size() : 0);
+
+    // Budget the full payload as text even when the wrapper uses a short summary.
+    PublicationReportBounds bounds{.success_wire = framing + 1 /* isError:false */ + 2 * (limit - payload.left) + payload.extra_escapes};
+    constexpr loia::StrView failure = R"({"error":{"code":"","message":"","published_artifacts":[]},"ok":false})";
+    constexpr usize code_size = [] {
+        usize longest = 0;
+        for (const auto &[name, code] : loia::JsonEnum<api::HostErrorCode>::table) {
+            if (name.size() > longest) longest = name.size();
+        }
+        return longest;
+    }();
+    // A control byte such as NUL takes six bytes as \u0000 and seven when the
+    // backslash is escaped again. This also covers UTF-8 repair (three bytes).
+    bounds.failure_text = failure.size() + code_size + 6 * api::diagnostic_max_bytes;
+    usize embedded = embedded_size(failure) + code_size + 7 * api::diagnostic_max_bytes;
+    const auto artifacts = success["artifacts"].elements();
+    if (!artifacts.empty()) {
+        bounds.failure_text += artifacts.size() - 1;
+        embedded += artifacts.size() - 1;
+        for (const auto &artifact : artifacts) {
+            JsonSizeBudget path{limit};
+            if (!measure_string(artifact["path"].str_or(), path)) return {.failure_wire = limit + 1};
+            bounds.failure_text += limit - path.left;
+            embedded += limit - path.left + path.extra_escapes;
+        }
+    }
+    bounds.failure_wire = framing + bounds.failure_text + embedded;
+    return bounds;
+}
+
+} // namespace music

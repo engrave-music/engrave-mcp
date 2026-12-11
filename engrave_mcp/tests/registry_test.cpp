@@ -33,12 +33,14 @@ TEST("Registry/SyntheticPublicationBoundary") {
         {{"ok", true}, {"source_revision", "1"}, {"artifacts", music::make_array()}, {"export_warnings", music::make_array()}});
     const loia::String path = "/" + loia::String::repeated('"', 3000) + "/page.svg";
     const Json artifact = music::json_obj({{"mime", "image/svg+xml"}, {"path", path}, {"size", "1"}});
+    const loia::String id = loia::String::repeated('x', transport_request_limit - 256);
+    const music::PublicationFrame frame{music::dump_json(Json(id)).size(), true};
     auto report = [&](int count) {
         music::JsonArray artifacts;
         artifacts.reserve(static_cast<loia::usize>(count));
         for (int page = 0; page < count; ++page) artifacts.push_back(artifact);
         music::json_set(payload, "artifacts", Json(loia::move(artifacts)));
-        return music::export_report_bound(payload);
+        return music::export_report_bounds(payload, frame).wire_limit();
     };
     int low = 0, high = 4096;
     REQUIRE(report(high) > limit, "synthetic list did not cross limit");
@@ -53,7 +55,6 @@ TEST("Registry/SyntheticPublicationBoundary") {
     const auto over = report(high), under = report(low);
     CHECK(under <= limit);
     CHECK(over > limit);
-    const loia::String id = loia::String::repeated('x', transport_request_limit - 256);
     Json legacy_response = music::json_obj({{"jsonrpc", "2.0"}, {"id", id}, {"result", unwrap_tool_result(payload)}});
     CHECK(music::dump_json(legacy_response).size() + 1 <= limit);
     Json modern_response = legacy_response;
@@ -75,7 +76,46 @@ TEST("Registry/SyntheticPublicationBoundary") {
     Json small_result = unwrap_tool_result(small);
     music::add_modern_result_fields(small_result);
     Json small_response = music::json_obj({{"jsonrpc", "2.0"}, {"id", id}, {"result", loia::move(small_result)}});
-    CHECK(music::dump_json(small_response).size() + 1 <= music::export_report_bound(small));
+    CHECK(music::dump_json(small_response).size() + 1 <= music::export_report_bounds(small, frame).wire_limit());
+}
+
+TEST("Registry/PublicationFallbackFitsOneArtifactAndItsActualRpcId") {
+    const Json path("/page-\n\"\\\x01.svg");
+    const Json success =
+        music::json_obj({{"ok", true},
+                         {"source_revision", "1"},
+                         {"artifacts", music::json_array(music::json_obj({{"path", path}, {"mime", "image/svg+xml"}, {"size", 1}}))},
+                         {"export_warnings", music::make_array()}});
+    const Json failure = music::json_obj({{"ok", false},
+                                          {"error", music::json_obj({{"code", "UnsupportedFormat"},
+                                                                     {"message", loia::String::repeated('\1', diagnostic_max_bytes)},
+                                                                     {"published_artifacts", music::json_array(path)}})}});
+    const Json ids[] = {17, "request\n\"\\"};
+    for (const auto &id : ids) {
+        constexpr bool protocols[] = {false, true};
+        for (bool modern : protocols) {
+            const auto bounds = music::export_report_bounds(success, {music::dump_json(id).size(), modern});
+            const auto wire_size = [&](const Json &payload) {
+                auto result = unwrap_tool_result(payload);
+                if (modern) music::add_modern_result_fields(result);
+                return music::dump_json(music::json_obj({{"jsonrpc", "2.0"}, {"id", id}, {"result", loia::move(result)}})).size() + 1;
+            };
+            CHECK(bounds.success_wire == wire_size(success));
+            CHECK(bounds.failure_text == music::dump_json(failure).size());
+            CHECK(bounds.failure_wire == wire_size(failure));
+            CHECK(bounds.success_wire + bounds.failure_wire + bounds.failure_text < 384u * 1024u);
+        }
+    }
+}
+
+TEST("Registry/EditArgumentsBorrowMovedOperationStorage") {
+    Json ops = music::json_array(music::json_obj({{"op", "set_pitch"}, {"pitch", 64}}));
+    const auto *storage = ops.elements().data();
+    const Json args = music::json_obj({{"document", "doc"}, {"ops", loia::move(ops)}});
+    CHECK(args["ops"].elements().data() == storage);
+    const auto decoded = loia::from_json_dom<detail::args_wire::ScoreEditArgs>(args);
+    REQUIRE(decoded);
+    CHECK(decoded->ops.elements.data() == storage);
 }
 
 TEST("Registry/MusicSummaryAndTypedEvents") {
