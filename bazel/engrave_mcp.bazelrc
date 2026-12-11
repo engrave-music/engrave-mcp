@@ -12,6 +12,7 @@ build --linkopt=--unwindlib=none
 build --per_file_copt=fluidsynth[^/]*/src/.*\.cpp$@-fexceptions
 build --per_file_copt=libflac[^/]*/src/libFLAC[+][+]/.*\.cpp$@-frtti
 build:linux --per_file_copt=harfbuzz[^/]*/src/.*\.cc$@-DHAVE_PTHREAD
+build --per_file_copt=harfbuzz[^/]*/src/.*\.cc$@-DHB_CUSTOM_MALLOC
 build --cxxopt=-DPUGIXML_NO_EXCEPTIONS
 build --cxxopt=-DPUGIXML_NO_STL
 # depprune's per-action unused_inputs_list wrapper costs more than it saves on clean builds;
