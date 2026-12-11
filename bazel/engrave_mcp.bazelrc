@@ -12,6 +12,7 @@ build --linkopt=--unwindlib=none
 build --per_file_copt=fluidsynth[^/]*/src/.*\.cpp$@-fexceptions
 build --per_file_copt=libflac[^/]*/src/libFLAC[+][+]/.*\.cpp$@-frtti
 build:linux --per_file_copt=harfbuzz[^/]*/src/.*\.cc$@-DHAVE_PTHREAD
+# Route stock HarfBuzz allocations to the engine's loia.alloc bridge. Keep both host and engine bazelrcs in sync.
 build --per_file_copt=harfbuzz[^/]*/src/.*\.cc$@-DHB_CUSTOM_MALLOC
 build --cxxopt=-DPUGIXML_NO_EXCEPTIONS
 build --cxxopt=-DPUGIXML_NO_STL

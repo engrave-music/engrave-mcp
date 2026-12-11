@@ -84,6 +84,7 @@ def validate(project_root: Path, source_root: Path) -> list[str]:
         "--registry=https://raw.githubusercontent.com/engrave-music/bazel-registry/main",
         "--platforms=@xclang//platforms:x86_64-w64-mingw32",
         "--@harfbuzz//:freetype=@freetype",
+        r"--per_file_copt=harfbuzz[^/]*/src/.*\.cc$@-DHB_CUSTOM_MALLOC",
     )
     for label, rc_path in (
         ("host bazelrc", project_root / "bazel" / "engrave_mcp.bazelrc"),
