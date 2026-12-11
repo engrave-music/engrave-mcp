@@ -654,7 +654,7 @@ struct AsyncSession::Impl {
     }
 
     template <class Function>
-    void dispatch(EventLoop &loop, Function function, loia::Optional<loia::Arc<loia::Atomic<bool>>> running_cancel, bool preserve_completed,
+    void dispatch(EventLoop &loop, Function function, loia::Optional<loia::Arc<loia::Atomic<bool>>> running_cancel,
                   loia::Optional<loia::Arc<RequestExecution>> execution, loia::Optional<loia::Arc<CancelSignal>> cancel,
                   ToolCallCallback callback) {
         if (cancel && (*cancel)->cancelled) {
@@ -665,106 +665,60 @@ struct AsyncSession::Impl {
             callback(loia::move(*refused));
             return;
         }
+        // Reporting an allocation failure must itself fit in loia::String's inline storage.
+        static constexpr char dispatch_oom[] = "dispatch out of memory";
+        static_assert(sizeof(dispatch_oom) - 1 <= loia::String::sso_capacity);
         auto self = arc_from_this();
         // Each dispatch owns its cancellation, execution state and completion.
         // The session thread releases queued closures immediately; a stale
         // owner-queue entry can only observe Cancelled and return.
         loia::Optional<loia::Arc<RequestExecution>> state_opt = execution;
         if (!state_opt) state_opt = loia::try_make_arc<RequestExecution>();
-        auto task_opt = loia::try_make_arc<loia::Optional<Function>>(loia::move(function));
-        auto queued_id_opt = loia::try_make_arc<SerialQueue::TaskId>();
-
-        // Preallocated completion state so owner-thread completion posts an 8-byte SBO closure
-        // via try_post without heap allocation, avoiding oom_abort while another export publishes.
-        struct DispatchCompletionState {
-            loia::Weak<Impl> weak;
-            EventLoop::WorkGuard guard;
-            loia::Optional<loia::Arc<CancelSignal>> cancel;
-            loia::Optional<loia::Arc<loia::Atomic<bool>>> running_cancel;
-            ToolCallCallback callback;
-            ToolCallOutcome outcome = ToolCallOutcome::ok(Json{});
-            bool preserve_completed = false;
-        };
-
-        auto comp_opt = loia::try_make_arc<DispatchCompletionState>(DispatchCompletionState{
-            .weak = self,
-            .guard = loop.make_work_guard(),
-            .cancel = cancel,
-            .running_cancel = running_cancel,
-            .callback = loia::move(callback),
-            .preserve_completed = preserve_completed,
-        });
-        if (!state_opt || !task_opt || !queued_id_opt || !comp_opt) {
-            if (comp_opt && (*comp_opt)->callback) {
-                auto cb = loia::move((*comp_opt)->callback);
-                (*comp_opt)->callback = {};
-                cb(ToolCallOutcome::error("out of memory starting tool call"));
-            } else if (callback) {
-                callback(ToolCallOutcome::error("out of memory starting tool call"));
-            }
+        if (!state_opt) {
+            callback(ToolCallOutcome::error(dispatch_oom));
             return;
         }
-        auto state = loia::move(*state_opt);
-        auto task = loia::move(*task_opt);
-        auto queued_id = loia::move(*queued_id_opt);
+
+        struct DispatchCompletionState {
+            loia::Arc<Impl> session;
+            EventLoop::WorkGuard guard;
+            loia::Arc<RequestExecution> state;
+            loia::Optional<Function> task;
+            loia::Optional<loia::Arc<CancelSignal>> cancel;
+            loia::Optional<loia::Arc<loia::Atomic<bool>>> running_cancel;
+            SerialQueue::TaskId queued_id{};
+            ToolCallCallback callback{};
+            ToolCallOutcome outcome = ToolCallOutcome::ok(Json{});
+        };
+
+        auto comp_opt = consume_test_trigger("ENGRAVE_MCP_TEST_DISPATCH_OOM") ?
+                            loia::nullopt :
+                            loia::try_make_arc<DispatchCompletionState>(self, loop.make_work_guard(), loia::move(*state_opt),
+                                                                        loia::move(function), cancel, running_cancel);
+        if (!comp_opt) {
+            callback(ToolCallOutcome::error(dispatch_oom));
+            return;
+        }
         auto comp = loia::move(*comp_opt);
-        EventLoop *loop_ptr = &loop;
-        auto deliver_on_session = [](const loia::Arc<DispatchCompletionState> &c) noexcept {
-            if (const auto session = c->weak.upgrade()) {
-                if (!c->preserve_completed && c->outcome.kind == ToolCallOutcome::Kind::VALUE && c->running_cancel &&
-                    (*c->running_cancel)->load(loia::MemoryOrder::Acquire)) {
-                    c->outcome = ToolCallOutcome::aborted();
-                }
-                if (c->cancel) (*c->cancel)->clear();
-                --(*session)->owner_pending;
-            } else if (c->cancel) {
-                (*c->cancel)->clear();
-            }
+        static constexpr auto deliver_on_session = [](const loia::Arc<DispatchCompletionState> &c) noexcept {
+            if (c->cancel) (*c->cancel)->clear();
+            --c->session->owner_pending;
             if (c->callback) {
                 auto cb = loia::move(c->callback);
                 c->callback = {};
                 cb(loia::move(c->outcome));
             }
         };
-        auto complete = [comp, loop_ptr, state, deliver_on_session](ToolCallOutcome outcome, bool allow_drop = false) mutable noexcept {
-            comp->outcome = loia::move(outcome);
-            auto deliver = [comp, deliver_on_session]() mutable noexcept { deliver_on_session(comp); };
-            static_assert(sizeof(deliver) <= EventLoop::Task::k_inline_bytes,
-                          "dispatch completion post closure must stay inline in EventLoop::Task SBO");
-            if (!loop_ptr->try_post(loia::move(deliver)) && !allow_drop) {
-                fatal_post_failure(state.get(), "owner completion post failed");
-            }
-        };
-        if (cancel) {
-            (*cancel)->assign([self, state, task, queued_id, comp, deliver_on_session, running_cancel]() mutable {
-                if (running_cancel) (*running_cancel)->store(true, loia::MemoryOrder::Release);
-                auto queued = ExecutionState::QUEUED;
-                if (state->state.compare_exchange_strong(queued, ExecutionState::CANCELLED_QUEUED)) {
-                    // Evict the stale owner-queue entry and complete directly on the session
-                    // thread (avoiding a post through CancelSignal::emit() noexcept).
-                    loia::ignore = self->owner_queue.cancel(*queued_id);
-                    task->reset();
-                    comp->outcome = ToolCallOutcome::aborted();
-                    deliver_on_session(comp);
+        auto run = [comp, loop_ptr = &loop]() mutable {
+            auto &state = comp->state;
+            auto complete = [&](ToolCallOutcome outcome, bool allow_drop = false) {
+                comp->outcome = loia::move(outcome);
+                auto deliver = [comp]() { deliver_on_session(comp); };
+                static_assert(sizeof(deliver) <= EventLoop::Task::k_inline_bytes);
+                if (!loop_ptr->try_post(loia::move(deliver)) && !allow_drop) {
+                    fatal_post_failure(state.get(), "owner completion post failed");
                 }
-            });
-        }
-        ++self->owner_pending;
-
-        struct PostGuard {
-            loia::Arc<Impl> &self;
-            loia::Optional<loia::Arc<CancelSignal>> &cancel_sig;
-            bool committed = false;
-
-            ~PostGuard() noexcept {
-                if (!committed) {
-                    --self->owner_pending;
-                    if (cancel_sig) (*cancel_sig)->clear();
-                }
-            }
-        } post_guard{self, cancel};
-
-        const auto posted_id = self->owner_queue.try_post([self, task, complete, state, running_cancel, preserve_completed]() mutable {
+            };
             auto queued = ExecutionState::QUEUED;
             bool dropped_closing = false;
             bool need_complete = false;
@@ -782,7 +736,7 @@ struct AsyncSession::Impl {
             if (dropped_closing) {
                 test_marker("OWNER_DROPPED_CLOSING");
                 if (need_complete) {
-                    task->reset();
+                    comp->task.reset();
                     complete(ToolCallOutcome::aborted(), true);
                 }
                 return;
@@ -790,21 +744,17 @@ struct AsyncSession::Impl {
             if (!proceed) return;
             ToolCallOutcome outcome = ToolCallOutcome::ok(Json{});
             const char *fatal_report_failure = nullptr;
-            if (self->stopping.load(loia::MemoryOrder::Acquire)) {
+            if (comp->session->stopping.load(loia::MemoryOrder::Acquire)) {
                 outcome = ToolCallOutcome::aborted();
             } else {
-                auto result = (**task)();
+                auto result = (*comp->task)();
                 if (!result) {
                     fatal_report_failure = result.error().reason;
                 } else {
                     outcome = loia::move(*result);
-                    if (!preserve_completed && outcome.kind == ToolCallOutcome::Kind::VALUE && running_cancel &&
-                        (*running_cancel)->load(loia::MemoryOrder::Acquire)) {
-                        outcome = ToolCallOutcome::aborted();
-                    }
                 }
             }
-            task->reset();
+            comp->task.reset();
 
             {
                 auto gate = publication_gate.state.lock();
@@ -817,17 +767,32 @@ struct AsyncSession::Impl {
                 _Exit(74);
             }
             complete(loia::move(outcome));
-        });
-        if (!posted_id) {
-            if (comp->callback) {
-                auto cb = loia::move(comp->callback);
-                comp->callback = {};
-                cb(ToolCallOutcome::error("out of memory posting to engine owner queue"));
-            }
+        };
+        static_assert(sizeof(run) <= SerialQueue::Task::k_inline_bytes);
+        comp->queued_id = self->owner_queue.try_post(loia::move(run));
+        if (!comp->queued_id) {
+            callback(ToolCallOutcome::error(dispatch_oom));
             return;
         }
-        *queued_id = posted_id;
-        post_guard.committed = true;
+
+        // Only the session thread can run the posted completion or emit cancellation.
+        // Install both after the last fallible operation, before returning to its loop.
+        comp->callback = loia::move(callback);
+        ++self->owner_pending;
+        if (cancel) {
+            auto cancel_queued = [comp] {
+                if (comp->running_cancel) (*comp->running_cancel)->store(true, loia::MemoryOrder::Release);
+                auto queued = ExecutionState::QUEUED;
+                if (comp->state->state.compare_exchange_strong(queued, ExecutionState::CANCELLED_QUEUED)) {
+                    loia::ignore = comp->session->owner_queue.cancel(comp->queued_id);
+                    comp->task.reset();
+                    comp->outcome = ToolCallOutcome::aborted();
+                    deliver_on_session(comp);
+                }
+            };
+            static_assert(sizeof(cancel_queued) <= UniqueFn<void()>::k_inline_bytes);
+            (*cancel)->assign(loia::move(cancel_queued));
+        }
         test_marker("OWNER_ENQUEUED");
     }
 };
@@ -903,7 +868,7 @@ void AsyncSession::call(EventLoop &loop, loia::String name, Json arguments, loia
                     loia::this_thread::sleep_for(loia::Duration::ms(ms));
                     return ToolCallOutcome::ok(json_obj({{"ok", true}, {"slept_ms", ms}}));
                 },
-                loia::nullopt, false, execution, loia::move(cancel), loia::move(callback));
+                loia::nullopt, execution, loia::move(cancel), loia::move(callback));
             return;
         }
     }
@@ -949,20 +914,47 @@ void AsyncSession::call(EventLoop &loop, loia::String name, Json arguments, loia
                 [self, request = *request, req_cancel = loia::move(req_cancel), timing, submitted, execution] {
                     return self->run_live_export(request, req_cancel, timing, submitted, execution);
                 },
-                request_cancel, true, execution, loia::move(cancel), loia::move(wrapped));
+                request_cancel, execution, loia::move(cancel), loia::move(wrapped));
         }
         return;
     }
     self->dispatch(
         loop,
-        [self, handler, request_cancel, arguments = loia::move(arguments)]() -> DispatchResult {
+        [self, handler, execution, request_cancel, arguments = loia::move(arguments)]() -> DispatchResult {
             auto result = (*self->host)->call(handler, arguments, request_cancel ? request_cancel->get() : nullptr);
             if (request_cancel && result["error"]["code"].str_or() == json_enum_name(HostErrorCode::CANCELLED)) {
                 return ToolCallOutcome::aborted();
             }
-            return ToolCallOutcome::ok(loia::move(result));
+            auto outcome = ToolCallOutcome::ok(loia::move(result));
+            if ((handler == HandlerId::OPEN || handler == HandlerId::CREATE) && outcome.value["ok"].bool_or()) {
+                if (const auto barrier = test_env("ENGRAVE_MCP_TEST_DOCUMENT_BARRIER");
+                    barrier && consume_test_trigger("ENGRAVE_MCP_TEST_DOCUMENT_ARM")) {
+                    test_marker("DOCUMENT_PUBLISHED");
+                    while (!engrave::fs::exists(*barrier) && !self->stopping.load(loia::MemoryOrder::Acquire)) {
+                        loia::this_thread::sleep_for(loia::Duration::ms(1));
+                    }
+                }
+                if (const auto padding = test_env("ENGRAVE_MCP_TEST_LARGE_DOCUMENT")) {
+                    if (const auto bytes = engrave::fs::file_size(*padding)) {
+                        json_set(outcome.value, "outline",
+                                 loia::String::repeated('x', loia::min<u64>(*bytes, api::transport_response_limit)));
+                    }
+                }
+                auto token = loia::String(outcome.value["document"].str_or());
+                outcome.discard_document = [self, execution, token = loia::move(token)]() mutable {
+                    // shutdown closes the queue and releases the entire document table on its owner.
+                    if (self->closing) return;
+                    if (!self->owner_queue.try_post([self, token = loia::move(token)] {
+                            (*self->host)->close(json_obj({{"document", token}}));
+                            test_marker("DOCUMENT_DISCARDED");
+                        })) {
+                        fatal_post_failure(execution ? execution->get() : nullptr, "cannot release undelivered document");
+                    }
+                };
+            }
+            return outcome;
         },
-        request_cancel, true, execution, loia::move(cancel), loia::move(callback));
+        request_cancel, execution, loia::move(cancel), loia::move(callback));
 }
 
 } // namespace music

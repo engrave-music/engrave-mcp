@@ -149,6 +149,11 @@ TEST("Registry/InvalidUtf8Replacement") {
                                               music::json_obj({{inner_bad, music::json_array({invalid, 42, true, nullptr})}}),
                                           })},
                          {"valid_subtree", music::json_obj({{"clef", "G"}, {"glyph", "\xF0\x9F\x8E\xBC"}})}});
+    const auto full = music::dump_json(nested_invalid);
+    REQUIRE(music::dump_json_bounded(nested_invalid, full.size()).value() == full);
+    CHECK(!music::dump_json_bounded(nested_invalid, full.size() - 1));
+    const auto escaped = music::json_array(loia::String::repeated('\0', 4 * 1024 * 1024));
+    CHECK(!music::dump_json_bounded(escaped, transport_response_limit));
     const music::Json expected_repaired =
         music::json_obj({{fixed_key, replaced},
                          {"nested_array", music::json_array({

@@ -265,7 +265,6 @@ Result<engrave::AudioOptions> effective_mix(engrave::Document &document, const E
             auto sf = resolve_soundfont(found->soundfont, runtime);
             if (!sf) return loia::Unexpected(loia::move(sf.error()));
             effective.soundfont = loia::move(*sf);
-            effective.preset = found->preset;
         }
         result.tracks.push_back(loia::move(effective));
     }
@@ -355,7 +354,6 @@ Result<ExportRequest> decode_export(const Json &j) {
                     if (t.balance.has_value()) track.balance = t.balance.value();
                     if (t.mute.has_value()) track.mute = t.mute.value();
                     if (t.solo.has_value()) track.solo = t.solo.value();
-                    if (t.preset.has_value()) track.preset = t.preset.value();
                     if (t.soundfont.has_value()) {
                         if (const auto *idx = loia::get_if<i32>(&t.soundfont.value())) {
                             track.soundfont = engrave::SoundFontSelection{*idx};

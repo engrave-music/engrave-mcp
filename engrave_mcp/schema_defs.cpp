@@ -304,8 +304,8 @@ Json bit_depth_schema() {
 
 Json track_array_schema() {
     static constexpr FieldSpec fields[] = {
-        {"track", idx_schema},    {"volume_db", volume_schema},    {"balance", balance_schema}, {"mute", boolean_schema},
-        {"solo", boolean_schema}, {"soundfont", soundfont_schema}, {"preset", text_schema},
+        {"track", idx_schema},    {"volume_db", volume_schema}, {"balance", balance_schema},
+        {"mute", boolean_schema}, {"solo", boolean_schema},     {"soundfont", soundfont_schema},
     };
     return schema_array(object_from(fields, {"track"}));
 }

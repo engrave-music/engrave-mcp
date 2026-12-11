@@ -95,6 +95,9 @@ def check_typed_fields(by_name):
     int32_max = 2_147_483_647
     export = by_name["score_export"]
     wav = {"document": document, "format": "wav", "path": "out.wav"}
+    check_values(
+        export, lambda v: {**wav, "options": {"tracks": [v]}}, [{"track": 0}], [{"track": 0, "preset": "piano"}]
+    )
     check_values(export, lambda v: {**wav, "options": {"bit_depth": v}}, [0, 16, 24, 32], [8, "16", False, None])
     check_values(
         export,

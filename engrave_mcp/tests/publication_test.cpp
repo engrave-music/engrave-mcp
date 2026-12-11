@@ -54,6 +54,8 @@ TEST("Publication/FsyncOrderingAndErrorVisibility") {
     for (int failure = 0; failure < 3; ++failure) {
         REQUIRE(engrave::fs::write_file_string(staged, "new"));
         REQUIRE(engrave::fs::write_file_string(dest, "old"));
+        REQUIRE(::chmod(staged.c_str(), 0644) == 0);
+        REQUIRE(::chmod(dest.c_str(), 0600) == 0);
         g_calls = 0;
         g_fail_at = failure;
         g_order_error = false;
@@ -66,6 +68,9 @@ TEST("Publication/FsyncOrderingAndErrorVisibility") {
             CHECK(published.error().io.os_error == EIO);
             CHECK(published.error().visible == (failure == 2));
         }
+        struct stat info{};
+        REQUIRE(::stat(dest.c_str(), &info) == 0);
+        CHECK((info.st_mode & 0777) == 0600);
         CHECK(g_calls == (failure == 1 ? 1 : 2));
         CHECK(engrave::fs::exists(staged) == (failure == 1));
         const auto contents = engrave::fs::read_file_string(dest);

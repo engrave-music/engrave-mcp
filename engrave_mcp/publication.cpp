@@ -452,6 +452,15 @@ loia::Expected<void, PublicationError> publish_output(loia::StrView staged, loia
     if (directory.fd < 0) return pub_err(errno, "Cannot open publication directory", false);
     Descriptor file{::open(staged_path.c_str(), O_RDONLY | O_CLOEXEC)};
     if (file.fd < 0) return pub_err(errno, "Cannot open staged output", false);
+    const loia::String dest_name(engrave::fs::filename(destination));
+    struct stat existing{};
+    if (::fstatat(directory.fd, dest_name.c_str(), &existing, AT_SYMLINK_NOFOLLOW) == 0) {
+        if (S_ISREG(existing.st_mode) && ::fchmod(file.fd, existing.st_mode & 0777) < 0) {
+            return pub_err(errno, "Cannot preserve publication permissions", false);
+        }
+    } else if (errno != ENOENT) {
+        return pub_err(errno, "Cannot inspect publication destination", false);
+    }
     auto sync = [&](int fd, const char *message, bool visible) -> loia::Expected<void, PublicationError> {
         int result;
         do {

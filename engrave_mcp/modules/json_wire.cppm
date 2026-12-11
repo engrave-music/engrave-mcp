@@ -245,7 +245,6 @@ struct AudioTrackWire {
     loia::Optional<bool> mute{};
     loia::Optional<bool> solo{};
     loia::JsonNullable<SoundFontSelector> soundfont{};
-    loia::Optional<loia::String> preset{};
 };
 
 struct ExportOptionsWire {
@@ -794,8 +793,7 @@ struct JsonMeta<music::api::detail::AudioTrackWire> {
     static constexpr auto null_policy = JsonNullPolicy::Reject;
     static constexpr auto fields =
         json_fields(json_field(&T::track, json_range(0, music::max_i32)), json_field(&T::volume_db, json_range(-120.0, 24.0)),
-                    json_field(&T::balance, json_range(-1.0, 1.0)), json_field(&T::soundfont, music::api::detail::soundfont_check),
-                    json_field(&T::preset, json_max_chars(music::api::text_max_chars)));
+                    json_field(&T::balance, json_range(-1.0, 1.0)), json_field(&T::soundfont, music::api::detail::soundfont_check));
 };
 
 template <>

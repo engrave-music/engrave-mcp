@@ -79,6 +79,16 @@ TEST("HostApiTest/OnlyUncompressedScoreFilesMayExceedTheByteInputLimit") {
     error(api, "score_open", json_obj({{"path", path_text(large)}}), "ResourceLimit");
 }
 
+TEST("HostApi/UnsupportedAudioPreset") {
+    auto request = music::api::decode_export(
+        json_obj({{"document", "doc"},
+                  {"format", "wav"},
+                  {"path", "test.wav"},
+                  {"options", json_obj({{"tracks", music::json_array(json_obj({{"track", 0}, {"preset", "piano"}}))}})}}));
+    REQUIRE(!request);
+    CHECK(request.error().code == HostErrorCode::INVALID_ARGUMENT);
+}
+
 TEST("HostApi/SoundFontSelectorBounds") {
     const loia::String selectors[] = {loia::String::repeated('x', 4096), loia::String::repeated('x', 4097), loia::String("kit\0.sf3", 8)};
     for (const auto &selector : selectors) {
@@ -239,6 +249,20 @@ TEST("HostApi/ToolContractRuntimeAssetsAndSoundFonts") {
           "InvalidInput");
     REQUIRE(host->runtime_options()->soundfonts[0].copy == selected_path);
     REQUIRE(host->runtime_options()->fonts.size() == 2u);
+
+    // Force the real rollback to fail when it tries to reopen the previous private copy.
+    require_fs(engrave::fs::set_read_only(selected_path, false), "unprotect previous SoundFont");
+    require_fs(engrave::fs::remove(selected_path), "remove previous SoundFont");
+    auto failed = host->configure(
+        json_obj({{"add_font", path_text(add_font_input)}, {"soundfonts", music::json_array({path_text(paths.original_sf)})}}));
+    CHECK(failed["error"]["code"].str_or() == "EngineFailure");
+    CHECK(failed["error"]["message"].str_or().contains("SoundFont rollback failed"));
+    auto committed = host->runtime_options();
+    REQUIRE(committed);
+    REQUIRE(committed->soundfonts.size() == 1u);
+    CHECK(committed->soundfonts[0].source == paths.original_sf);
+    CHECK(read(committed->soundfonts[0].copy) == sf_bytes);
+    CHECK(committed->fonts.size() == 2u);
 
     ok(*host, "runtime_configure", json_obj({{"soundfonts", music::make_array()}}));
     REQUIRE((!engrave::fs::exists(initial_sf) && !engrave::fs::exists(selected_path)), "replaced assets survived selection removal");

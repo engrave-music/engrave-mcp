@@ -16,6 +16,8 @@ struct ToolCallOutcome {
     Kind kind = Kind::VALUE;
     Json value;
     loia::String error_message;
+    // Session-thread cleanup for a newly opened document until the writer accepts its token.
+    UniqueFn<void()> discard_document{};
 
     static inline ToolCallOutcome ok(Json v) noexcept { return {Kind::VALUE, loia::move(v), {}}; }
 

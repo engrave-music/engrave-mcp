@@ -773,8 +773,12 @@ Json HostApi::configure(const Json &j) {
                 if (replace_soundfonts) {
                     auto restored = unwrap_engine(impl_->engine->set_soundfonts(previous_paths));
                     if (!restored) {
+                        // The engine still uses the replacement selection. Keep its backing files alive.
+                        assets.soundfonts = loia::move(soundfonts);
                         return loia::Unexpected(
-                            host_error(HostErrorCode::ENGINE_FAILURE, "SoundFont rollback failed: " + restored.error().message));
+                            host_error(HostErrorCode::ENGINE_FAILURE,
+                                       loia::format("Cannot add font: {}; SoundFont rollback failed: {}; replacement SoundFonts retained",
+                                                    applied.error().message, restored.error().message)));
                     }
                 }
                 return loia::Unexpected(loia::move(applied.error()));

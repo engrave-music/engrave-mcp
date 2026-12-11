@@ -19,7 +19,7 @@ from engrave_mcp_testing.process_client import export_args
 
 
 class Host:
-    def __init__(self, a, out, env=None, drain=True, regular=False):
+    def __init__(self, a, out, env=None, drain=True, regular=False, bufsize=0):
         self.out = out
         out.mkdir(parents=True)
         self.regular = open(out / "regular-stderr.log", "wb") if regular else None
@@ -29,7 +29,7 @@ class Host:
             stdout=subprocess.PIPE,
             stderr=self.regular or subprocess.PIPE,
             env=dict(os.environ, **(env or {})),
-            bufsize=0,
+            bufsize=bufsize,
         )
         self.lines = queue.Queue()
         self.log = bytearray()
@@ -588,6 +588,131 @@ def writer_backpressure_owner_progress(a):
         h.close()
 
 
+def dispatch_oom(a):
+    out = a.output / "dispatch-oom"
+    trigger = out / "fail-allocation"
+    h = Host(a, out, dict(ENGRAVE_MCP_TEST_DISPATCH_OOM=str(trigger)))
+    try:
+        trigger.touch()
+        h.send("tools/call", dict(name="score_outline", arguments=dict(document=h.doc)), 8)
+        response = h.read()
+        assert response["id"] == 8
+        error = response["result"]["structuredContent"]["error"]
+        assert error["code"] == "EngineFailure" and error["message"] == "dispatch out of memory", error
+        h.send("ping", {}, 8)
+        assert h.read() == {"id": 8, "jsonrpc": "2.0", "result": {}}
+        h.close()  # Requires graceful EOF with no remaining in-flight slot.
+        assert b"DUPLICATE_TOOL_COMPLETION" not in h.log
+        return dict(dispatch_oom=True)
+    finally:
+        if not h.p.stdout.closed:
+            h.close()
+
+
+def discarded_documents(a):
+    out = a.output / "discarded-documents"
+    arm, release, oversized = (out / name for name in ("arm", "release", "oversized"))
+    h = Host(
+        a,
+        out,
+        dict(
+            ENGRAVE_MCP_TEST_DOCUMENT_ARM=str(arm),
+            ENGRAVE_MCP_TEST_DOCUMENT_BARRIER=str(release),
+            ENGRAVE_MCP_TEST_LARGE_DOCUMENT=str(oversized),
+        ),
+    )
+    meta = {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}}
+    try:
+        create = dict(name="score_create", arguments=dict(template_id="Treble_Clef"), _meta=meta)
+        opened = dict(
+            name="score_open",
+            arguments=dict(path=str(REPO_ROOT / "vendor/engrave/tests/data/inputs/golden/repeat70.mscx")),
+            _meta=meta,
+        )
+        # Host() already holds one document. Leave exactly one slot for every handoff below.
+        for ident in range(10, 24):
+            h.send("tools/call", create, ident)
+            assert h.read()["result"]["structuredContent"]["document"]
+        for i, params in enumerate((create, opened)):
+            arm.touch()
+            release.unlink(missing_ok=True)
+            h.send("tools/call", params, 30)
+            h.wait(lambda: h.log.count(b"DOCUMENT_PUBLISHED") > i, "document published")
+            h.send("notifications/cancelled", dict(requestId=30))
+            h.wait(lambda: h.log.count(b"CANCEL_HANDLED") > i, "document cancellation")
+            release.touch()
+            # FIFO owner work fences the cancelled outcome. Its token must never appear on stdout.
+            h.send("tools/call", dict(name="score_outline", arguments=dict(document=h.doc)), 31)
+            assert h.read()["id"] == 31
+            with oversized.open("wb") as padding:
+                padding.truncate(16 * 1024 * 1024)
+            h.send("tools/call", params, 32)
+            response = h.read()
+            assert response["id"] == 32
+            error = response["result"]["structuredContent"]["error"]
+            assert error["code"] == "ResourceLimit" and "16 MiB" in error["message"], error
+            oversized.unlink()
+        h.send("tools/call", create, 33)
+        assert h.read()["result"]["structuredContent"]["document"]
+        return dict(discarded_documents=True)
+    finally:
+        release.touch()
+        h.close()
+
+
+def cancel_with_full_output(a):
+    out = a.output / "cancel-with-full-output"
+    writer, owner = out / "writer", out / "owner"
+    padding = out / "document-padding"
+    h = Host(
+        a,
+        out,
+        dict(ENGRAVE_MCP_TEST_WRITE_BARRIER=str(writer), ENGRAVE_MCP_TEST_LARGE_DOCUMENT=str(padding)),
+        bufsize=64 * 1024,
+    )
+    try:
+        h.send("tools/call", dict(name="test_owner_sleep", arguments=dict(barrier=str(owner))), 5)
+        h.send("tools/call", dict(name="score_close", arguments=dict(document=h.doc)), 6)
+        with padding.open("wb") as data:
+            data.truncate(10 * 1024 * 1024)
+        for ident in (10, 11):
+            h.send("tools/call", dict(name="score_create", arguments=dict(template_id="Treble_Clef")), ident)
+        Path(str(writer) + ".arm").touch()
+        h.send("ping", {}, 7)
+        h.marker("WRITE_REGISTERED")
+        # Nine 3.75 MiB replies hit the byte watermark well below the 256-message limit.
+        ids = [str(i) + "x" * (3840 * 1024) for i in range(9)]
+        for ident in ids:
+            h.send("ping", {}, ident)
+        h.send("ping", {}, 8)
+        h.marker("INPUT_WAITING_FOR_OUTPUT")
+        h.send("notifications/cancelled", dict(requestId=6))
+        h.marker("CANCEL_HANDLED")
+        owner.touch()
+        # The first 10 MiB result fits. The next one would exceed 48 MiB.
+        # Its reserved error reply and owner cleanup must complete with stdout still blocked.
+        h.marker("DOCUMENT_DISCARDED")
+        writer.touch()
+        assert h.read()["id"] == 7
+        for ident in ids:
+            assert h.read()["id"] == ident
+        assert h.read()["id"] == 5
+        first = h.read()
+        assert first["id"] == 10 and first["result"]["structuredContent"]["document"]
+        second = h.read()
+        assert second["id"] == 11
+        error = second["result"]["structuredContent"]["error"]
+        assert error["code"] == "ResourceLimit" and "output budget" in error["message"], error
+        assert h.read()["id"] == 8
+        h.send("tools/call", dict(name="score_outline", arguments=dict(document=h.doc)), 9)
+        assert h.read()["result"]["structuredContent"]["ok"]
+        return dict(cancel_with_full_output=True)
+    finally:
+        writer.touch()
+        owner.touch()
+        h.close()
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     for k in ("binary", "resources", "output"):
@@ -604,6 +729,9 @@ def main():
         functools.partial(artifact_fault, a, after=1, boundary="ERROR_REPORT"),
         functools.partial(artifact_fault, a, boundary="DOCUMENT_CALLBACK"),
         functools.partial(after_report, a),
+        functools.partial(dispatch_oom, a),
+        functools.partial(discarded_documents, a),
+        functools.partial(cancel_with_full_output, a),
     ]
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
         results = list(pool.map(lambda case: case(), cases))

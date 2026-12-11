@@ -1567,10 +1567,6 @@
                   "mute": {
                     "type": "boolean"
                   },
-                  "preset": {
-                    "maxLength": 4096,
-                    "type": "string"
-                  },
                   "solo": {
                     "type": "boolean"
                   },
