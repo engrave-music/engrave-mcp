@@ -13,7 +13,7 @@
   - `fluidsynth/` for FluidSynth 2.3.3 (`2.3.3.engrave.2`, LGPL-2.1-or-later)
   - `harfbuzz/` for HarfBuzz 12.3.0 (`12.3.0.engrave.1` fork), including `hb-ucd.cc` (ISC, generated from Unicode 17.0.0 character data under `Unicode-3.0`) and its Microsoft Universal Shaping Engine tables
   - `libpng/` for libpng 1.6.59
-  - `loia/` for `engrave-music/loia` 0.20.0 (MIT; pure C++23 modules for core vocabulary, UTF-8 utilities, fat-pointer traits, formatting/JSON/XML, and OS/path/FS/env/IO utilities; `loia/THIRD_PARTY.md` records the MIT attributions for its incorporated `pugixml 1.15` core (`loia.xml`), `vitaut/zmij`, and `OffsetAllocator`)
+  - `loia/` for `engrave-music/loia` 0.21.0 (MIT; pure C++23 modules for core vocabulary, UTF-8 utilities, fat-pointer traits, formatting/JSON/XML, and OS/path/FS/env/IO utilities; `loia/THIRD_PARTY.md` records the MIT attributions for its incorporated `pugixml 1.15` core (`loia.xml`), `vitaut/zmij`, and `OffsetAllocator`)
   - `pixman/` for pixman 0.46.4 (`0.46.4.engrave.1`, MIT)
   - `stb_vorbis/` for `stb_vorbis` 1.22 (MIT / Unlicense)
   - `zlib/` for zlib 1.3.2
