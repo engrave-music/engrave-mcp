@@ -15,8 +15,13 @@ ROOT = Path(__file__).resolve().parents[1]
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--doc-paths", action="store_true", help="also require backticked source/build paths in docs to exist"
+        "--no-doc-paths",
+        dest="doc_paths",
+        action="store_false",
+        default=True,
+        help="skip checking that backticked source/build paths in docs exist",
     )
+    parser.add_argument("--doc-paths", action="store_true", dest="doc_paths", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     errors = audit_repo(ROOT, doc_paths=args.doc_paths)
     if errors:
