@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import re
+from collections.abc import Iterator
 from pathlib import Path
 
 CPP_SOURCE_EXTENSIONS = frozenset({".h", ".hh", ".hpp", ".hxx", ".c", ".cc", ".cpp", ".cxx", ".cppm", ".ixx", ".ccm"})
@@ -78,6 +79,13 @@ _DEFINE_RE = re.compile(r"^\s*#\s*define\s+([A-Za-z_]\w*)\b")
 _TEMPLATE_HEAD_RE = re.compile(r"\btemplate\s*<")
 _MD_LINK_RE = re.compile(r"(?<!!)\[[^\]]+\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
 _MD_INLINE_CODE_RE = re.compile(r"`[^`]*`")
+_MD_CODE_SPAN_RE = re.compile(r"`([^`]*)`")
+_ANON_NAMESPACE_RE = re.compile(r"\bnamespace\s*\{")
+_DOC_PATH_RE = re.compile(r"^[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+$")
+
+# Backticked doc text with a slash is checked as a path only with these suffixes; other such text
+# is usually a module name, a URL fragment, or a glob.
+DOC_SOURCE_PATH_SUFFIXES = (".h", ".hpp", ".cpp", ".cppm", ".py", ".json", ".bzl", ".toml")
 
 
 def strip_cpp_comments_and_strings(text: str, *, preserve_directive_quotes: bool = False) -> str:
@@ -271,6 +279,12 @@ def audit_cpp_tree(native_root: Path, extra_header_dirs: tuple[Path, ...] = ()) 
             for match in _PRAGMA_ONCE_RE.finditer(stripped):
                 lineno = _line_number(stripped, match.start())
                 errors.append(f"{source}:{lineno}: module interface must not use #pragma once")
+            for match in _ANON_NAMESPACE_RE.finditer(stripped):
+                lineno = _line_number(stripped, match.start())
+                errors.append(
+                    f"{source}:{lineno}: anonymous namespace in a module interface is a TU-local exposure hazard "
+                    "(move it to a .cpp or name the namespace)"
+                )
 
         for match in _VIRTUAL_RE.finditer(stripped):
             lineno = _line_number(stripped, match.start())
@@ -344,6 +358,23 @@ def audit_python_test_boundaries(integration_dir: Path) -> list[str]:
     return errors
 
 
+def _markdown_prose_lines(md_path: Path) -> Iterator[tuple[int, str]]:
+    """Yield (line number, line) for markdown lines outside fenced code blocks."""
+    in_fence = False
+    fence_char = ""
+    for lineno, raw_line in enumerate(md_path.read_text(encoding="utf-8").splitlines(), 1):
+        stripped = raw_line.lstrip()
+        if stripped.startswith(("```", "~~~")):
+            if not in_fence:
+                in_fence = True
+                fence_char = stripped[0]
+            elif stripped[0] == fence_char:
+                in_fence = False
+            continue
+        if not in_fence:
+            yield lineno, raw_line
+
+
 def audit_markdown_links(repo_root: Path, md_files: list[Path]) -> list[str]:
     """Verify relative links in tracked markdown documents resolve to existing files."""
     errors: list[str] = []
@@ -351,20 +382,7 @@ def audit_markdown_links(repo_root: Path, md_files: list[Path]) -> list[str]:
     for md_path in sorted(md_files):
         if not md_path.is_file():
             continue
-        in_fence = False
-        fence_char = ""
-        for lineno, raw_line in enumerate(md_path.read_text(encoding="utf-8").splitlines(), 1):
-            stripped = raw_line.lstrip()
-            if stripped.startswith(("```", "~~~")):
-                marker = stripped[:3]
-                if not in_fence:
-                    in_fence = True
-                    fence_char = marker[0]
-                elif marker[0] == fence_char:
-                    in_fence = False
-                continue
-            if in_fence:
-                continue
+        for lineno, raw_line in _markdown_prose_lines(md_path):
             line = _MD_INLINE_CODE_RE.sub("", raw_line)
             for match in _MD_LINK_RE.finditer(line):
                 target = match.group(1)
@@ -381,19 +399,47 @@ def audit_markdown_links(repo_root: Path, md_files: list[Path]) -> list[str]:
     return errors
 
 
-def audit_repo(repo_root: Path) -> list[str]:
-    """Run all static host repository rule checks."""
+def audit_doc_source_paths(repo_root: Path, md_files: list[Path]) -> list[str]:
+    """Verify backticked repo-relative source/build paths in markdown name existing files.
+
+    A path resolves against the repository root first and the document's directory second, so
+    both `scripts/bbuild.py` and a sibling `../scripts/lint.py` written from docs/ are accepted.
+    """
+    errors: list[str] = []
+    root_resolved = repo_root.resolve()
+    for md_path in sorted(md_files):
+        if not md_path.is_file():
+            continue
+        for lineno, line in _markdown_prose_lines(md_path):
+            for match in _MD_CODE_SPAN_RE.finditer(line):
+                token = match.group(1).strip()
+                if "/" not in token or not token.endswith(DOC_SOURCE_PATH_SUFFIXES):
+                    continue
+                candidate = token.removeprefix("./")
+                if not _DOC_PATH_RE.match(candidate) and not candidate.startswith("../"):
+                    continue
+                if (root_resolved / candidate).exists() or (md_path.parent / candidate).resolve().exists():
+                    continue
+                errors.append(f"{md_path}:{lineno}: documented path '{token}' does not exist")
+    return errors
+
+
+def tracked_markdown(repo_root: Path) -> list[Path]:
+    """Top-level and docs/ markdown, minus the gitignored local agent notes and do_not_commit/."""
+    md_files = [p for p in sorted(repo_root.glob("*.md")) if p.name != "AGENTS.local.md"]
+    docs_dir = repo_root / "docs"
+    if docs_dir.is_dir():
+        md_files.extend(p for p in sorted(docs_dir.rglob("*.md")) if "do_not_commit" not in p.parts)
+    return md_files
+
+
+def audit_repo(repo_root: Path, *, doc_paths: bool = False) -> list[str]:
+    """Run all static host repository rule checks; doc_paths adds the backticked source-path audit."""
     errors: list[str] = []
     errors.extend(audit_cpp_tree(repo_root / "engrave_mcp"))
     errors.extend(audit_python_test_boundaries(repo_root / "tests/integration"))
-    md_files: list[Path] = []
-    for p in sorted(repo_root.glob("*.md")):
-        if p.name != "AGENTS.local.md":
-            md_files.append(p)
-    docs_dir = repo_root / "docs"
-    if docs_dir.is_dir():
-        for p in sorted(docs_dir.rglob("*.md")):
-            if "do_not_commit" not in p.parts:
-                md_files.append(p)
+    md_files = tracked_markdown(repo_root)
     errors.extend(audit_markdown_links(repo_root, md_files))
+    if doc_paths:
+        errors.extend(audit_doc_source_paths(repo_root, md_files))
     return errors

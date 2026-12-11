@@ -46,6 +46,11 @@ jobs:
           pixi run --locked python scripts/check_build_inputs.py --check
           pixi run --locked python scripts/check_native_includes.py --engine-source vendor/engrave
           pixi run --locked python scripts/check_repo_rules.py
+          pixi run --locked python vendor/engrave/tools/check_repo_rules.py
+
+      # bazel query of the host and engine packages; generated module deps must match import lines.
+      - name: Module deps are generated from import declarations
+        run: pixi run --locked python scripts/bbuild.py module-deps --check
 
       - name: Formatting and Python lint
         run: |
@@ -63,6 +68,7 @@ jobs:
           for test in \
             tests/integration/test_native_includes.py \
             tests/test_repo_rules.py \
+            vendor/engrave/tools/test_check_repo_rules.py \
             tests/test_engine_gate.py \
             tests/test_bbuild.py \
             tests/test_lint.py \

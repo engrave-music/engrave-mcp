@@ -9,6 +9,7 @@ from pathlib import Path
 from engrave_mcp_testing.native_includes import audit as audit_native_includes
 from engrave_mcp_testing.repo_rules import (
     audit_cpp_tree,
+    audit_doc_source_paths,
     audit_markdown_links,
     audit_python_test_boundaries,
     audit_repo,
@@ -40,6 +41,7 @@ class RepoRulesTest(unittest.TestCase):
                 "inline void ignore_it(int x) { loia::ignore = x; }\n",
                 encoding="utf-8",
             )
+            (native / "impl.cpp").write_text("module demo;\nnamespace {\nint helper = 0;\n}\n", encoding="utf-8")
             self.assertEqual(audit_cpp_tree(native), [])
 
     def test_cpp_rules_reject_violations(self) -> None:
@@ -57,6 +59,8 @@ class RepoRulesTest(unittest.TestCase):
             "pragma_once.ixx": "#pragma once\nexport module demo.ixx;\n",
             "pragma_once.ccm": "#pragma once\nexport module demo.ccm;\n",
             "virtual_mod.cppm": "export module demo.v;\nexport struct Base { virtual ~Base() = default; };\n",
+            "anon_namespace.cppm": "export module demo.an;\nnamespace {\nint hidden = 0;\n}\n",
+            "anon_namespace.ixx": "export module demo.an.ixx;\nnamespace{ int hidden = 0; }\n",
             "banned_std.cppm": "export module demo.s;\nexport void f() { std::string s; }\n",
             "import_std.cpp": "import std;\nint f() { return 0; }\n",
             "import_std_compat.cppm": "export module demo.sc;\nimport std.compat;\n",
@@ -134,6 +138,29 @@ class RepoRulesTest(unittest.TestCase):
             doc.write_text("[broken](docs/missing.md)\n", encoding="utf-8")
             errors = audit_markdown_links(root, [doc])
             self.assertEqual(len(errors), 1)
+
+    def test_doc_source_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "scripts").mkdir()
+            (root / "scripts/bbuild.py").write_text("", encoding="utf-8")
+            (root / "docs").mkdir()
+            doc = root / "docs/guide.md"
+            doc.write_text(
+                "Run `scripts/bbuild.py` or `../scripts/bbuild.py`; import `engrave.fs`, see `docs/*.py`,\n"
+                "`tools.json`, `a/b c.py`, and `engrave_mcp/gone.cppm`.\n"
+                "```\n`engrave_mcp/fenced.cpp`\n```\n",
+                encoding="utf-8",
+            )
+            errors = audit_doc_source_paths(root, [doc])
+            self.assertEqual(errors, [f"{doc}:2: documented path 'engrave_mcp/gone.cppm' does not exist"])
+
+    def test_doc_source_paths_are_opt_in(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "README.md").write_text("See `scripts/missing.py`.\n", encoding="utf-8")
+            self.assertEqual(audit_repo(root), [])
+            self.assertEqual(len(audit_repo(root, doc_paths=True)), 1)
 
 
 if __name__ == "__main__":
