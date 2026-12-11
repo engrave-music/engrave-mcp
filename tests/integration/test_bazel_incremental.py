@@ -3,10 +3,12 @@
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
 
+from engrave_mcp_testing.lane_runner import BUILD_PROFILES, build_profile
 from engrave_mcp_testing.paths import REPO_ROOT
 
 
@@ -15,25 +17,32 @@ def main():
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--assets", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--profile", choices=BUILD_PROFILES)
     args = parser.parse_args()
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     binary = args.binary.resolve()
     build_dir = binary.parent
+    profile = build_profile(REPO_ROOT, build_dir, args.profile or "release")
+    if args.profile is not None and profile != args.profile:
+        parser.error(f"--profile {args.profile} conflicts with the {profile} build directory")
     dump = build_dir / ("registry_dump.exe" if os.name == "nt" else "registry_dump")
     source = REPO_ROOT / "engrave_mcp/schema_defs.cpp"
     original = source.read_bytes()
-    description = "Open a score; decoded cap 8 MiB, subject to lower transport line budget."
-    marker_unit = "bazel schema regeneration 乐谱 "
-    marker = marker_unit * 800
-    old = ('"' + description + '"').encode("utf-8")
-    replacement = (
-        '([] { std::string s = "' + description + '"; for (int i = 0; i < 800; ++i) '
-        's += "' + marker_unit + '"; return s; }()).c_str()'
-    ).encode("utf-8")
-    if original.count(old) != 1:
-        raise RuntimeError("registry description to mutate is missing or ambiguous")
-    changed_source = original.replace(old, replacement, 1)
+    schema = REPO_ROOT / "engrave_mcp/tools.json"
+
+    def description(tools):
+        return next(tool["description"] for tool in tools if tool["name"] == "score_open")
+
+    marker = "bazel schema regeneration 乐谱 " * 800
+    expected = marker + description(json.loads(schema.read_bytes()))
+    # Adjacent string literals keep the ToolDef initializer constexpr. Match the tool identity
+    # so editorial changes to its description or position in the registry are harmless.
+    changed_source, matches = re.subn(
+        rb'(\{\s*"score_open"\s*,\s*)(?=")', lambda m: m[0] + b'"' + marker.encode() + b'" ', original
+    )
+    if matches != 1:
+        raise RuntimeError("score_open ToolDef initializer is missing or ambiguous")
     environment = dict(os.environ)
 
     def run(name, command, expected=0, **kwargs):
@@ -60,6 +69,8 @@ def main():
             [
                 sys.executable,
                 str(REPO_ROOT / "scripts/bbuild.py"),
+                "--profile",
+                profile,
                 "--build-directory",
                 str(build_dir),
                 "-j",
@@ -70,7 +81,6 @@ def main():
             ],
         )
 
-    schema = REPO_ROOT / "engrave_mcp/tools.json"
     generator = [
         sys.executable,
         str(REPO_ROOT / "tests/engrave_mcp_testing/generate_tool_schema.py"),
@@ -93,7 +103,7 @@ def main():
             [*generator, "--schema", str(generated), "--check"],
         )
         registry = json.loads(generated.read_text(encoding="utf-8"))
-        assert registry[0]["description"] == description + marker
+        assert description(registry) == expected
         requests = [
             {
                 "jsonrpc": "2.0",
@@ -121,7 +131,7 @@ def main():
         (output / "live-list.log").write_text(live_res.stdout + live_res.stderr, encoding="utf-8")
         assert live_res.returncode == 0, live_res.stderr
         response = next(json.loads(line) for line in live_res.stdout.splitlines() if json.loads(line).get("id") == 2)
-        assert response["result"]["tools"][0]["description"] == description + marker
+        assert description(response["result"]["tools"]) == expected
     finally:
         if source.read_bytes() != changed_source:
             raise RuntimeError("registry source changed during the test; refusing to overwrite it")

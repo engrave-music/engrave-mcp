@@ -7,7 +7,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
+from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = REPO_ROOT / "scripts"
@@ -64,6 +66,14 @@ class ProfileParsingTests(unittest.TestCase):
 
 
 class TaskGenerationTests(unittest.TestCase):
+    def test_ci_build_only_uses_the_sanitizer_target_inventory(self):
+        with patch.object(vm.sys, "platform", "linux"), patch.object(vm.subprocess, "call", return_value=0) as run:
+            self.assertEqual(vm.main(["--build-only", "--profiles", "asan,tsan", "--build-jobs", "4"]), 0)
+            for call, profile in zip(run.call_args_list, ("asan", "tsan"), strict=True):
+                self.assertEqual(
+                    call.args[0], vm.build_command(REPO_ROOT, profile, vm.PROFILE_TARGETS[profile], build_jobs=4)
+                )
+
     def test_release_build_and_tasks(self) -> None:
         out = Path("/tmp/milestone")
         build_cmd = vm.build_command(
@@ -228,6 +238,28 @@ class LaneRunnerAndEngineGateDefaultsTests(unittest.TestCase):
             self.assertIn(lane, lane_runner.DEFAULT_LANES)
             self.assertIn(lane, lane_runner.EXCLUSIVE_LANES)
 
+    def test_ci_and_milestone_groups_cover_release_checks(self):
+        expected = {"async_session", "audio_budget", "live_export", "live_publication_cancel", "staging_test"}
+        for group in lane_runner.LANE_GROUPS.values():
+            self.assertTrue(expected <= set(group))
+            self.assertEqual("publication_test" in group, sys.platform.startswith("linux"))
+        ci = lane_runner.LANE_GROUPS["ci"]
+        self.assertNotIn("live_audio_parity", ci)
+        self.assertNotIn("live_audio", ci)
+        self.assertTrue({"engrave-mcp-test", "staging_test", "registry_dump"} <= lane_runner.required_binaries(ci))
+        task = vm.release_tasks(REPO_ROOT, REPO_ROOT / "out")[-1]
+        self.assertEqual(task.argv[task.argv.index("--group") + 1], "milestone")
+
+    def test_output_directories_preserve_named_outputs_and_isolate_tagged_and_default_runs(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(lane_runner, "DEFAULT_OUTPUT", Path(temp)):
+            root = Path(temp).resolve()
+            self.assertEqual(lane_runner.run_output_directory(root, None), root)
+            runs = [lane_runner.run_output_directory(None, None) for _ in range(2)]
+            runs.extend(lane_runner.run_output_directory(root, "rerun") for _ in range(2))
+            self.assertEqual(len(set(runs)), 4)
+            self.assertTrue(all(run.is_dir() and run.parent == root for run in runs))
+            self.assertTrue(all("rerun" in run.name for run in runs[2:]))
+
     def test_lane_commands_pass_expected_phases(self) -> None:
         ctx = lane_runner.LaneContext(
             repo_root=REPO_ROOT,
@@ -239,6 +271,8 @@ class LaneRunnerAndEngineGateDefaultsTests(unittest.TestCase):
             testcwd=lane_runner.DEFAULT_OUTPUT / "cwd",
             exe_suffix="",
         )
+        incremental = lane_runner.LANES_BY_NAME["bazel_incremental"].build(replace(ctx, profile="debug"))[0]
+        self.assertEqual(incremental.argv[incremental.argv.index("--profile") + 1], "debug")
         export_step = lane_runner.LANES_BY_NAME["live_export"].build(ctx)[0]
         assert isinstance(export_step, lane_runner.Command)
         self.assertEqual(export_step.argv[-4:-2], ["--phase", "main"])

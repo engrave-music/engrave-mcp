@@ -5,6 +5,10 @@ jobs="${1:-8}"
 engine_source="${3:-$PWD/vendor/engrave}"
 profile="${4:-release}"
 build_directory="${2:-build/$profile}"
+if [[ "$(realpath -m -- "$engine_source")" != "$(realpath -m -- vendor/engrave)" ]]; then
+    echo "Unsupported engine source: MODULE.bazel pins vendor/engrave" >&2
+    exit 2
+fi
 # The pixi environment installs vendor/engrave as an editable package, so the
 # submodule must exist before the first pixi command.
 git submodule update --init --depth 1 -- vendor/engrave

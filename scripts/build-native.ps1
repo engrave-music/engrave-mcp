@@ -13,6 +13,12 @@ $projectRoot = Split-Path -Parent $PSScriptRoot
 Push-Location $projectRoot
 try {
     if (-not $EngineSource) { $EngineSource = Join-Path $projectRoot 'vendor/engrave' }
+    $pinned = [IO.Path]::GetFullPath((Join-Path $projectRoot 'vendor/engrave'))
+    $requested = [IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($EngineSource)).TrimEnd([IO.Path]::DirectorySeparatorChar)
+    $comparison = if ([IO.Path]::DirectorySeparatorChar -eq [char]92) { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
+    if (-not $pinned.Equals($requested, $comparison)) {
+        throw "Unsupported engine source: MODULE.bazel pins vendor/engrave"
+    }
     # The pixi environment installs vendor/engrave as an editable package, so the
     # submodule must exist before the first pixi command.
     & git submodule update --init --depth 1 -- vendor/engrave

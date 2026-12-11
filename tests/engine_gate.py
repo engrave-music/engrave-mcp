@@ -76,22 +76,31 @@ def resolve_dispatch_prefix(args: list[str], project: Path, *, now: str | None =
     return root, prefix, needs_host_build
 
 
-if __name__ == "__main__":
-    args = sys.argv[1:]
-    project = Path(__file__).resolve().parents[1]
+def main(args: list[str], project: Path) -> int:
     root, prefix, needs_host_build = resolve_dispatch_prefix(args, project)
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--profile", default="release")
     parser.add_argument("--goldens-only", action="store_true")
     parsed, _ = parser.parse_known_args(args)
-    if not any(arg in ("-h", "--help") for arg in args):
-        # Generated module deps of the host and engine packages must match their import declarations.
+    # The normal engine gate checks its own checkout. Goldens-only skips that
+    # preflight, so cover the pinned engine here when it is the one under test.
+    deps_flags = ["--check"]
+    if not parsed.goldens_only or root != (project / "vendor/engrave").resolve():
+        deps_flags.append("--host-only")
+    if not needs_host_build and not any(arg in ("-h", "--help") for arg in args):
         checked = subprocess.call(
-            [sys.executable, str(project / "scripts/bbuild.py"), "--profile", parsed.profile, "module-deps", "--check"],
+            [
+                sys.executable,
+                str(project / "scripts/bbuild.py"),
+                "--profile",
+                parsed.profile,
+                "module-deps",
+                *deps_flags,
+            ],
             cwd=project,
         )
         if checked:
-            sys.exit(checked)
+            return checked
     if needs_host_build:
         built = subprocess.call(
             [
@@ -99,16 +108,20 @@ if __name__ == "__main__":
                 str(project / "scripts/bbuild.py"),
                 "--profile",
                 parsed.profile,
+                *deps_flags,
                 "build",
                 *(["engrave_output_probe", "semantic_dump"] if parsed.goldens_only else ["engine_tests"]),
             ],
             cwd=project,
         )
         if built:
-            sys.exit(built)
+            return built
         prefix += ["--skip-build", "--build-dir", str(project / "build" / parsed.profile)]
     args = [*prefix, *args]
-    os.environ["PYTHONPATH"] = os.pathsep.join(
-        (str(root / "tests"), str(root / "tools"), os.environ.get("PYTHONPATH", ""))
-    )
-    sys.exit(subprocess.call([sys.executable, str(root / "tests/gate.py"), *args]))
+    env = os.environ.copy()
+    env["PYTHONPATH"] = os.pathsep.join((str(root / "tests"), str(root / "tools"), os.environ.get("PYTHONPATH", "")))
+    return subprocess.call([sys.executable, str(root / "tests/gate.py"), *args], env=env)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:], Path(__file__).resolve().parents[1]))

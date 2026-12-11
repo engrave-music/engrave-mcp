@@ -84,7 +84,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Format tracked project files, selecting a formatter by extension.")
     parser.add_argument(
         "paths",
-        nargs="+",
+        nargs="*",
         type=Path,
         help="files or directories to format",
     )
@@ -117,7 +117,11 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--engine-root", type=Path, default=ENGINE_ROOT, help="engine checkout (with --engine)")
     parser.add_argument("--engine", action="store_true", help="format tracked owned engine C++ files")
-    return parser.parse_args()
+    parser.add_argument("--staged", action="store_true", help="check the Git index blobs before committing")
+    args = parser.parse_args()
+    if not args.paths and not args.staged:
+        parser.error("provide paths or --staged")
+    return args
 
 
 def should_ignore(path: Path) -> bool:
@@ -348,8 +352,46 @@ def format_files(args: argparse.Namespace, selected: dict[str, list[Path]]) -> i
     return 0
 
 
+def check_staged() -> int:
+    # --no-renames represents a rename as a deletion plus an addition, so each
+    # raw record below has one destination path. Ignore symlinks and submodules.
+    diff = subprocess.check_output(["git", "diff", "--cached", "--raw", "-z", "--no-renames", "--diff-filter=ACMT"])
+    fields = diff.split(b"\0")[:-1]
+    failed = False
+    for meta, name in zip(fields[::2], fields[1::2], strict=True):
+        path = Path(os.fsdecode(name))
+        if meta.split()[1] not in {b"100644", b"100755"} or should_ignore(path):
+            continue
+        formatter = next((key for key, suffixes in FORMATTERS.items() if path.suffix.lower() in suffixes), None)
+        if formatter is None and path.suffix:
+            continue
+        blob = subprocess.check_output(["git", "show", ":" + path.as_posix()])
+        if formatter is None:
+            if not blob.startswith(b"#!") or b"python" not in blob.partition(b"\n")[0].lower():
+                continue
+            formatter = "ruff"
+        options = {
+            "clang-format": ["--assume-filename", str(path)],
+            "prettier": ["--stdin-filepath", str(path)],
+            "ruff": ["--stdin-filename", str(path), "-"],
+            "taplo": ["--stdin-filepath", str(path), "-"],
+        }
+        command = COMMANDS[formatter]
+        executable = shutil.which(command[0])
+        if executable is None:
+            print(f"pre-commit: could not find {command[0]}", file=sys.stderr)
+            return 1
+        result = run_tool([executable, *command[1:], *options[formatter]], input=blob, stdout=subprocess.PIPE)
+        if result.returncode or result.stdout != blob:
+            print(f"pre-commit: staged file requires formatting: {path}", file=sys.stderr)
+            failed = True
+    return int(failed)
+
+
 def main() -> int:
     args = parse_args()
+    if args.staged:
+        return check_staged()
     if args.engine:
         script = args.engine_root / "tools/format.py"
         if not script.is_file():

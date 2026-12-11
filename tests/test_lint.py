@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import importlib.util
 import io
 import json
@@ -40,6 +41,38 @@ engine_lint_mod = _load_module("engine_lint_under_test", ENGINE_TOOLS_DIR / "lin
 
 
 class LintScopedCliceTests(unittest.TestCase):
+    def test_changed_files_from_merge_base_include_index_and_worktree(self):
+        with tempfile.TemporaryDirectory() as directory, contextlib.chdir(directory):
+
+            def git(*args):
+                return subprocess.check_output(["git", *args])
+
+            root = Path.cwd()
+            git("init", "-q")
+            for name in ("unchanged.cpp", "deleted.cpp", "edited.cpp", "renamed.cpp"):
+                Path(name).write_text(name)
+            git("add", ".")
+            git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "base")
+            git("branch", "lint-base")
+            git("mv", "renamed.cpp", "with space.cpp")
+            git("rm", "-q", "deleted.cpp")
+            git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "rename")
+            Path("edited.cpp").write_text("modified")
+            Path("added.cppm").touch()
+            git("add", "added.cppm")
+            self.assertEqual(
+                set(lint_mod.changed_files(root, "lint-base", [Path(".")])),
+                {root / "with space.cpp", root / "edited.cpp", root / "added.cppm"},
+            )
+            self.assertEqual(lint_mod.changed_files(root, "lint-base", [Path("unchanged.cpp")]), [])
+            (root / "sub").mkdir()
+            with contextlib.chdir(root / "sub"):
+                self.assertEqual(
+                    lint_mod.changed_files(root, "lint-base", [Path("../added.cppm")]), [root / "added.cppm"]
+                )
+            with self.assertRaises(subprocess.CalledProcessError):
+                lint_mod.changed_files(root, "missing-ref", [Path(".")])
+
     def test_directive_detection_handles_strings_comments_and_raw_strings(self) -> None:
         cases = [
             ('const char *s = "/*";\nimport loia.core;\nint f() { return 0; }\n', True),

@@ -163,6 +163,21 @@ class ReleaseTest(unittest.TestCase):
         )
         self.assertFalse(output.exists())
 
+    def test_release_gates_are_bound_to_tag_and_dist_build(self):
+        workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        validate, package = workflow.split("\n  package:", 1)
+        self.assertIn("git merge-base --is-ancestor HEAD origin/main", validate)
+        self.assertIn(
+            'gh run list --workflow ci.yml --event push --branch main --commit "$(git rev-parse HEAD)"', validate
+        )
+        self.assertIn('[[ "$conclusion" != success ]]', validate)
+        self.assertIn("build engrave_mcp registry_dump", package)
+        self.assertIn(
+            'generate_tool_schema.py --dump "$env:BUILD_DIR/$dump" --schema engrave_mcp/tools.json --check', package
+        )
+        self.assertIn("--profile dist --max-disk-cache-mb 2048 --shutdown prune-cache", package)
+        self.assertIn("needs: [validate, package]", package)
+
     def test_release_workflow_yaml(self):
         workflow = ROOT / ".github/workflows/release.yml"
         try:
@@ -179,6 +194,8 @@ class ReleaseTest(unittest.TestCase):
                 if name == "publish":
                     self.assertEqual(job.get("permissions"), {"contents": "write"})
                     self.assertIn("is_release == 'true'", str(job.get("if", "")))
+                elif name == "validate":
+                    self.assertEqual(job["permissions"], {"contents": "read", "actions": "read"})
                 else:
                     self.assertNotIn("permissions", job)
 

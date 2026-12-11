@@ -1,0 +1,37 @@
+name: Full C++ lint
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 3 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - uses: prefix-dev/setup-pixi@v0
+        with:
+          pixi-version: v0.84.1
+          locked: true
+          cache: true
+      - name: Install clice
+        run: bash scripts/ci-install-clice.sh
+      - name: Restore release build cache
+        uses: actions/cache/restore@v6
+        with:
+          path: build/.bazel_disk_cache
+          key: bazel-disk-linux-xclang-${{ hashFiles('bazel/engrave_mcp.bazelrc') }}-${{ github.sha }}
+          restore-keys: bazel-disk-linux-xclang-${{ hashFiles('bazel/engrave_mcp.bazelrc') }}-
+      - name: Lint the host and engine compilation database
+        run: |
+          # Materialize the Bazel execution root, then query the database for all binaries.
+          pixi run --locked python scripts/bbuild.py -j 4 build registry_dump
+          pixi run --locked compdb
+          pixi run --locked lint --backend clice -j 4 .

@@ -4,12 +4,12 @@ It also selects this project's Pixi environment and Bazel caches unless the
 caller chose them.
 """
 
-import json
-import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
+
+import engine_gate
 
 WRAPPER = Path(__file__).with_name("engine_gate.py")
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -20,9 +20,28 @@ HOST_DISK_CACHE = str(PROJECT_ROOT / "build/.bazel_disk_cache")
 
 class EngineGateDispatch(unittest.TestCase):
     def dispatch(self, args):
-        result = subprocess.run([sys.executable, str(WRAPPER), *args], capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        return json.loads(result.stdout)
+        with patch.object(engine_gate.subprocess, "call", return_value=0) as call:
+            self.assertEqual(engine_gate.main(args, PROJECT_ROOT), 0)
+        commands = [entry.args[0] for entry in call.call_args_list]
+        self.assertEqual(len(commands), 2)
+        self.assertIn("--host-only", commands[0])
+        self.assertIn("--check", commands[0])
+        return commands[1][2:]
+
+    def test_pinned_engine_checked_once_per_gate(self):
+        for args, action, host_only in [
+            ([], "build", True),
+            (["--skip-build"], "module-deps", True),
+            (["--goldens-only"], "build", False),
+            (["--goldens-only", "--skip-build"], "module-deps", False),
+        ]:
+            with self.subTest(args=args), patch.object(engine_gate.subprocess, "call", return_value=0) as call:
+                self.assertEqual(engine_gate.main(args, PROJECT_ROOT), 0)
+                preflight, gate = [entry.args[0] for entry in call.call_args_list]
+                self.assertIn(action, preflight)
+                self.assertIn("--check", preflight)
+                self.assertEqual("--host-only" in preflight, host_only)
+                self.assertIn("--skip-build", gate)
 
     def test_engine_source_forms(self):
         with tempfile.TemporaryDirectory(prefix="fork with spaces ") as directory:

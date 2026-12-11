@@ -40,6 +40,17 @@ class BBuildTests(unittest.TestCase):
             ],
         )
 
+    def test_expected_host_outputs_for_aliases_and_groups(self):
+        suffix = ".exe" if os.name == "nt" else ""
+        self.assertEqual(
+            bbuild.expected_host_outputs(bbuild.resolve_targets(["registry_check", ":engrave-mcp"])),
+            [name + suffix for name in ("engrave-mcp", "registry_dump", "registry_test")],
+        )
+        for group in ("host_binaries", "all_binaries"):
+            names = bbuild.expected_host_outputs(bbuild.resolve_targets([group]))
+            self.assertIn("staging_test" + suffix, names)
+            self.assertEqual("publication_test" + suffix in names, sys.platform.startswith("linux"))
+
     def test_stage_bep_outputs_copies_default_group_executables_only(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -79,6 +90,54 @@ class BBuildTests(unittest.TestCase):
             self.assertTrue((out_dir / f"engrave-mcp{ext}").is_file())
             self.assertFalse((out_dir / "main.o").exists())
             self.assertEqual((out_dir / f"engrave-mcp{ext}").read_bytes(), b"binary-payload")
+
+    def test_stage_bep_outputs_checks_content_and_missing_outputs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            exe = root / ("test.exe" if os.name == "nt" else "test")
+            exe.write_bytes(b"real")
+            exe.chmod(0o755)
+            bep = root / "bep"
+            out = root / "out"
+            events = [
+                {"id": {"namedSet": {"id": "0"}}, "namedSetOfFiles": {"files": [{"uri": exe.as_uri()}]}},
+                {"completed": {"outputGroup": [{"name": "default", "fileSets": [{"id": "0"}]}]}},
+            ]
+            bep.write_text("\n".join(map(json.dumps, events)))
+            bbuild.stage_bep_outputs(bep, out)
+            dst = out / exe.name
+            dst.write_bytes(b"fake")
+            os.utime(dst, ns=(exe.stat().st_atime_ns, exe.stat().st_mtime_ns))
+            dst.chmod(0o555)
+            bbuild.stage_bep_outputs(bep, out)
+            self.assertEqual(dst.read_bytes(), b"real")
+            os.utime(dst, (1, 1))
+            mtime = dst.stat().st_mtime_ns
+            bbuild.stage_bep_outputs(bep, out)
+            self.assertEqual(dst.stat().st_mtime_ns, mtime)
+
+            with self.assertRaisesRegex(RuntimeError, "omitted requested binaries"):
+                bbuild.stage_bep_outputs(bep, out, expected_binaries=["absent"])
+            exe.unlink()
+            with self.assertRaisesRegex(RuntimeError, "missing on disk"):
+                bbuild.stage_bep_outputs(bep, out)
+            bep.write_text(json.dumps(events[1]))
+            with self.assertRaisesRegex(RuntimeError, "undefined file set"):
+                bbuild.stage_bep_outputs(bep, out)
+            bep.write_text("")
+            with self.assertRaisesRegex(RuntimeError, "No binaries"):
+                bbuild.stage_bep_outputs(bep, out)
+
+    def test_check_host_only_does_not_query_the_engine(self):
+        with (
+            patch.object(bbuild, "find_bazel", return_value="bazel"),
+            patch.object(bbuild.subprocess, "call", return_value=0) as run,
+        ):
+            self.assertEqual(bbuild.main(["module-deps", "--check", "--host-only"]), 0)
+            cmd = run.call_args.args[0]
+            self.assertEqual(run.call_count, 1)
+            self.assertEqual(cmd[cmd.index("--package") + 1], "//")
+            self.assertIn("--check", cmd)
 
     def test_stage_bep_outputs_includes_runtime_libraries_and_preserves_default_outputs(self):
         with tempfile.TemporaryDirectory() as directory:

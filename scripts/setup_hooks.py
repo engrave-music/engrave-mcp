@@ -59,6 +59,9 @@ def main():
             shutil.copy2(src, dst)
             print(f"  {name} -> {dst} (copied)")
 
+        if os.name == "posix":
+            os.chmod(dst, 0o755)
+
     engine_hooks = subprocess.check_output(
         ["git", "-C", engine, "rev-parse", "--path-format=absolute", "--git-path", "hooks"], text=True
     ).strip()

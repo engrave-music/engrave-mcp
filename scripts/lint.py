@@ -27,6 +27,7 @@ from _clice_common import (
     find_clice,
     project_files,
     scoped_clice_lint_config,
+    should_ignore,
     text_uses_cpp_modules,
     worker_count,
 )
@@ -103,7 +104,38 @@ def parse_args() -> argparse.Namespace:
         help="lint processes to run at once (default: CPU count)",
     )
     parser.add_argument("-q", "--quiet", action="store_true", help="suppress progress messages when checks pass")
-    return parser.parse_args()
+    parser.add_argument(
+        "--changed",
+        nargs="?",
+        const="origin/main",
+        metavar="BASE",
+        help="lint host files changed since the merge base with BASE (default: origin/main)",
+    )
+    args = parser.parse_args()
+    if args.changed and args.engine:
+        parser.error("--changed selects files in the host checkout")
+    return args
+
+
+def changed_files(repo_root: Path, base: str, paths: list[Path]) -> list[Path]:
+    # Include staged and working-tree edits as well as committed branch changes.
+    output = subprocess.check_output(
+        [
+            "git",
+            "diff",
+            "--no-relative",
+            "--name-only",
+            "-z",
+            "--diff-filter=ACMRT",
+            "--merge-base",
+            "--end-of-options",
+            base,
+            "--",
+            *map(str, paths),
+        ]
+    )
+    files = [Path(os.fsdecode(name)) for name in output.split(b"\0") if name]
+    return [repo_root / path for path in files if not should_ignore(path) and (repo_root / path).is_file()]
 
 
 def covers_project(paths: list[Path], repo_root: Path) -> bool:
@@ -546,7 +578,12 @@ def main() -> int:
     repo_root = Path(subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).strip())
 
     try:
-        files = project_files(args.paths)
+        if args.changed:
+            files = changed_files(repo_root, args.changed, args.paths)
+            # Backends use args.paths to distinguish an explicit selection from a full database lint.
+            args.paths = files
+        else:
+            files = project_files(args.paths)
     except (ValueError, FileNotFoundError, subprocess.CalledProcessError) as error:
         print(f"lint: {error}", file=sys.stderr)
         return 1

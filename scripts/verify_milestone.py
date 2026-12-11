@@ -51,6 +51,8 @@ TSAN_BUILD_TARGETS = (
     "engrave_output_probe",
 )
 
+PROFILE_TARGETS = {"release": RELEASE_BUILD_TARGETS, "asan": ASAN_BUILD_TARGETS, "tsan": TSAN_BUILD_TARGETS}
+
 CORE_SHARDS = 4
 OUTPUT_SHARDS = 8
 HOST_API_SHARDS = 4
@@ -176,6 +178,8 @@ def release_tasks(
     lanes_cmd = [
         py,
         str(repo_root / "tests/run_lanes.py"),
+        "--group",
+        "milestone",
         "--no-build",
         "--profile",
         "release",
@@ -574,11 +578,10 @@ def run_sanitizer_profile(
     profile_out.mkdir(parents=True, exist_ok=True)
     results: list[TaskResult] = []
 
-    targets = ASAN_BUILD_TARGETS if profile == "asan" else TSAN_BUILD_TARGETS
     if not skip_build:
         build_res = _run_streaming(
             f"{profile}-build",
-            build_command(repo_root, profile, targets, build_dir=build_dir, build_jobs=build_jobs),
+            build_command(repo_root, profile, PROFILE_TARGETS[profile], build_dir=build_dir, build_jobs=build_jobs),
             repo_root,
         )
         results.append(build_res)
@@ -731,7 +734,11 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional -j value passed through to scripts/bbuild.py",
     )
-    parser.add_argument(
+    build_mode = parser.add_mutually_exclusive_group()
+    build_mode.add_argument(
+        "--build-only", action="store_true", help="Build all targets for the selected profiles and exit"
+    )
+    build_mode.add_argument(
         "--skip-build",
         action="store_true",
         help="Skip scripts/bbuild.py and use existing binaries in build/<profile> or --build-dir",
@@ -773,6 +780,15 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--build-dir may only be used when a single profile is selected")
     if sys.platform == "win32" and any(p in ("asan", "tsan") for p in profiles):
         parser.error("asan and tsan profiles are supported on Linux only")
+
+    if args.build_only:
+        for profile in profiles:
+            command = build_command(
+                REPO_ROOT, profile, PROFILE_TARGETS[profile], build_dir=args.build_dir, build_jobs=args.build_jobs
+            )
+            if code := subprocess.call(command, cwd=REPO_ROOT):
+                return code
+        return 0
 
     output_root = args.output_root.resolve()
     output_root.mkdir(parents=True, exist_ok=True)

@@ -62,6 +62,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          export PATH="$PWD/.pixi/envs/default/bin:$PATH"
           py=.pixi/envs/default/bin/python
           "$py" scripts/package_windows.py --check-notices
           "$py" scripts/package_linux.py --check-notices
@@ -71,6 +72,7 @@ jobs:
             vendor/engrave/tools/test_check_repo_rules.py \
             tests/test_engine_gate.py \
             tests/test_bbuild.py \
+            tests/test_host_infrastructure.py \
             tests/test_lint.py \
             tests/test_verify_milestone.py \
             tests/test_packaging.py \
@@ -103,6 +105,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           submodules: recursive
+          fetch-depth: ${{ github.event_name == 'pull_request' && runner.os == 'Linux' && '0' || '1' }}
 
       - name: Free runner disk space
         if: runner.os == 'Linux'
@@ -146,12 +149,31 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          $targets = @(
-            'engrave_mcp', 'engrave_mcp_test', 'registry_dump', 'registry_check',
-            'host_api_test', 'staging_test'
-          )
-          if ($IsLinux) { $targets += 'publication_test' }
+          $targets = @(pixi run --locked python tests/run_lanes.py --group ci --list-binaries)
           pixi run --locked python scripts/bbuild.py --profile release --build-directory $env:BUILD_DIR -j 4 build @targets
+
+      - name: Select changed host C++ files
+        id: changed-cpp
+        if: github.event_name == 'pull_request' && runner.os == 'Linux'
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if ! git diff --quiet --diff-filter=ACMRT "$BASE_SHA"...HEAD -- engrave_mcp; then
+            echo "selected=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install clice for changed files
+        if: steps.changed-cpp.outputs.selected == 'true'
+        shell: bash
+        run: bash scripts/ci-install-clice.sh
+
+      - name: Lint changed host files
+        if: steps.changed-cpp.outputs.selected == 'true'
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: pixi run --locked lint --changed "$BASE_SHA" -- engrave_mcp
 
       - name: Save Bazel repository cache
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.repo-cache.outputs.cache-hit != 'true' }}
@@ -172,78 +194,17 @@ jobs:
           path: ${{ env.DISK_CACHE }}
           key: bazel-disk-${{ matrix.name }}-${{ hashFiles('bazel/engrave_mcp.bazelrc') }}-${{ github.sha }}
 
-      - name: Run host C++ tests
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $ext = $IsWindows ? '.exe' : ''
-          $root = $PWD.Path
-          $build = Join-Path $root $env:BUILD_DIR
-          $py = Join-Path $root ($IsWindows ? '.pixi/envs/default/python.exe' : '.pixi/envs/default/bin/python')
-          $out = Join-Path $env:RUNNER_TEMP 'host-tests'
-          $sine = Join-Path $root 'vendor/engrave/tests/data/engine_audio/sine.sf2'
-          $steps = [ordered]@{
-            staging_test = @("$build/staging_test$ext")
-            host_api_test = @(
-              $py, 'tests/integration/test_host_api.py',
-              '--binary', "$build/host_api_test$ext",
-              '--resources', "$root/.runtime/assets",
-              '--soundfont', $sine, '--replacement-soundfont', $sine,
-              '--output', "$out/host-api"
-            )
-          }
-          if ($IsLinux) {
-            $steps['publication_test'] = @("$build/publication_test", "$out/publication")
-          }
-          $failed = @()
-          foreach ($name in $steps.Keys) {
-            Write-Host "::group::$name"
-            $command = $steps[$name]
-            & $command[0] @($command | Select-Object -Skip 1)
-            $code = $LASTEXITCODE
-            Write-Host '::endgroup::'
-            if ($code -ne 0) {
-              Write-Host "::error title=$name::exited with code $code"
-              $failed += $name
-            }
-          }
-          if ($failed) { throw "failed: $($failed -join ', ')" }
+      - name: Run host CI lanes
+        run: pixi run --locked python tests/run_lanes.py --group ci --no-build --build-dir $env:BUILD_DIR --output notes/runs/ci -j 2
 
-      - name: Run host integration checks
+      - name: Show failed lane logs
+        if: failure()
         run: |
-          $ErrorActionPreference = 'Stop'
-          $ext = $IsWindows ? '.exe' : ''
-          $root = $PWD.Path
-          $build = Join-Path $root $env:BUILD_DIR
-          $py = Join-Path $root ($IsWindows ? '.pixi/envs/default/python.exe' : '.pixi/envs/default/bin/python')
-          $out = Join-Path $env:RUNNER_TEMP 'host-tests'
-          $binary = "$build/engrave-mcp$ext"
-          $assets = "$root/.runtime/assets"
-          $env:ENGRAVE_MCP_BINARY = $binary
-          $env:ENGRAVE_MCP_RESOURCES = $assets
-          $common = @('--binary', $binary, '--resources', $assets)
-          $sine = Join-Path $root 'vendor/engrave/tests/data/engine_audio/sine.sf2'
-          $checks = [ordered]@{
-            cli = @('tests/integration/test_cli.py') + $common + @('--output', "$out/cli")
-            version_info = @('tests/integration/test_version_info.py') + $common + @('--output', "$out/version_info")
-            transport = @('tests/integration/test_transport.py', $binary, "$out/transport.json")
-            audio_lane = @('tests/integration/test_audio_lane.py', '--binary', "$build/engrave-mcp-test$ext", '--resources', $assets, '--soundfont', $sine, '--output', "$out/audio_lane")
-            package_strip = @('tests/integration/test_package_strip.py', '--binary', $binary, '--output', "$out/package_strip")
-          }
-          if ($IsWindows) {
-            $checks['windows_manifest'] = @('tests/integration/test_windows_manifest.py', $binary, "$build/engrave-mcp-test$ext")
-          }
-          $failed = @()
-          foreach ($name in $checks.Keys) {
-            Write-Host "::group::$name"
-            & $py @($checks[$name])
-            $code = $LASTEXITCODE
+          Get-ChildItem notes/runs/ci/*.log -ErrorAction SilentlyContinue | ForEach-Object {
+            Write-Host "::group::$($_.Name)"
+            Get-Content $_ -Tail 60
             Write-Host '::endgroup::'
-            if ($code -ne 0) {
-              Write-Host "::error title=$name::exited with code $code"
-              $failed += $name
-            }
           }
-          if ($failed) { throw "failed: $($failed -join ', ')" }
 
   asan:
     runs-on: ubuntu-latest
@@ -298,11 +259,7 @@ jobs:
 
       - name: Build ASan/UBSan host and engine tests
         id: build
-        run: |
-          pixi run --locked python scripts/bbuild.py --profile asan -j 4 build \
-            engrave_mcp engrave_mcp_test host_api_test staging_test publication_test \
-            registry_test engrave_core_tests engrave_output_test engrave_output_probe \
-            engraving_playback_tests mpe_tests
+        run: pixi run --locked python scripts/verify_milestone.py --profiles asan --build-only --build-jobs 4
 
       - name: Save Bazel repository cache
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.repo-cache.outputs.cache-hit != 'true' }}
@@ -392,9 +349,7 @@ jobs:
 
       - name: Build TSan host and engine concurrency tests
         id: build
-        run: |
-          pixi run --locked python scripts/bbuild.py --profile tsan -j 4 build \
-            engrave_mcp engrave_mcp_test host_api_test engrave_output_test engrave_output_probe
+        run: pixi run --locked python scripts/verify_milestone.py --profiles tsan --build-only --build-jobs 4
 
       - name: Save Bazel repository cache
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.repo-cache.outputs.cache-hit != 'true' }}

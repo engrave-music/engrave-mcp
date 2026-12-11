@@ -6,6 +6,7 @@ import errno
 import json
 import os
 import subprocess
+import tempfile
 from pathlib import Path
 
 from engrave_mcp_testing.paths import REPO_ROOT
@@ -23,7 +24,9 @@ def main():
         default=REPO_ROOT / ".runtime/soundfonts/FluidR3Mono_GM.sf3",
     )
     a = parser.parse_args()
-    a.output = a.output.resolve()
+    output = a.output.resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    a.output = Path(tempfile.mkdtemp(prefix="fixtures-", dir=output))
     c = Client(a.binary, a.resources, a.output, soundfont=a.soundfont)
     results = {}
     try:
@@ -285,7 +288,7 @@ def main():
         assert "tools" in c.rpc("tools/list", {})["result"]
     finally:
         c.close()
-    (a.output / "results.json").write_text(json.dumps(results, indent=2), encoding="utf-8")
+    (output / "results.json").write_text(json.dumps(results, indent=2), encoding="utf-8")
     print(json.dumps(results, ensure_ascii=True))
 
 

@@ -5,8 +5,10 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Callable
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
@@ -42,6 +44,14 @@ def execute_schedule(
                 for future in done:
                     results[running.pop(future)] = future.result()
     return results
+
+
+def run_output_directory(output: Path | None, tag: str | None) -> Path:
+    root = (output or DEFAULT_OUTPUT).resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    if output is not None and tag is None:
+        return root
+    return Path(tempfile.mkdtemp(prefix=f"run-{tag}-" if tag else "run-", dir=root))
 
 
 def discover_build_dir(repo_root: Path, profile: str = "release") -> Path:
@@ -164,6 +174,7 @@ class LaneContext:
     output: Path
     testcwd: Path
     exe_suffix: str
+    profile: str = "release"
 
 
 @dataclass(frozen=True)
@@ -262,6 +273,7 @@ def _parallel(*builders: Builder) -> Builder:
 
 
 LANES = (
+    Lane("staging_test", _command(_binary("staging_test")), binaries=("staging_test",)),
     Lane("native_includes", _script("native_includes"), binaries=()),
     Lane(
         "windows_manifest",
@@ -367,6 +379,8 @@ LANES = (
         "bazel_incremental",
         _script(
             "bazel_incremental",
+            "--profile",
+            lambda context: context.profile,
             "--binary",
             _binary("engrave-mcp"),
             "--output",
@@ -381,10 +395,24 @@ LANES = (
     ),
 )
 
+if sys.platform.startswith("linux"):
+    LANES += (
+        Lane(
+            "publication_test",
+            _command(_binary("publication_test"), _path("output", "publication")),
+            binaries=("publication_test",),
+        ),
+    )
+
 LANES_BY_NAME = {lane.name: lane for lane in LANES}
 LANE_NAMES = list(LANES_BY_NAME)
 DEFAULT_LANES = [lane.name for lane in LANES if lane.default]
-OPT_IN_LANES = [lane.name for lane in LANES if not lane.default]
+# Audio parity and latency use the longer corpus/timing runs locally. The CI group
+# keeps sine-fixture audio, budget, async and publication coverage on both OSes.
+LANE_GROUPS = {
+    "milestone": DEFAULT_LANES,
+    "ci": [lane for lane in DEFAULT_LANES if lane not in {"live_audio", "live_audio_parity"}],
+}
 EXCLUSIVE_LANES = {lane.name for lane in LANES if lane.exclusive}
 
 
@@ -426,12 +454,13 @@ def run_lane(
     base_env: dict[str, str],
     exe_suffix: str,
     log_file,
+    profile: str = "release",
 ) -> int:
     spec = LANES_BY_NAME.get(lane)
     if spec is None:
         sys.stderr.write(f"Unknown lane: {lane}\n")
         return 1
-    context = LaneContext(repo_root, build_dir, engine_source, assets, soundfont, output, testcwd, exe_suffix)
+    context = LaneContext(repo_root, build_dir, engine_source, assets, soundfont, output, testcwd, exe_suffix, profile)
     code = 0
     for step in spec.build(context):
         if isinstance(step, ParallelCommands):
@@ -484,12 +513,14 @@ def main() -> None:
     parser.add_argument(
         "--output",
         type=Path,
-        default=DEFAULT_OUTPUT,
-        help="Output directory for logs and test artifacts (default: notes/runs/host-lanes)",
+        help="Evidence directory (default: a new run under notes/runs/host-lanes; --tag creates a child directory)",
     )
     parser.add_argument("-j", "--jobs", type=int, default=min(12, max(2, os.cpu_count() or 4)))
     parser.add_argument("--list-lanes", action="store_true", help="Print the selected schedule without running lanes")
-    parser.add_argument("--only", type=str, default=None, help="Comma-separated list of lanes to run")
+    parser.add_argument("--list-binaries", action="store_true", help="Print required build targets for the selection")
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--group", choices=LANE_GROUPS, default="milestone")
+    selection.add_argument("--only", type=str, default=None, help="Comma-separated list of lanes to run")
     parser.add_argument("--tag", type=str, default=None, help="Optional run tag")
     args = parser.parse_args()
 
@@ -499,7 +530,7 @@ def main() -> None:
 
     exe_suffix = ".exe" if sys.platform == "win32" else ""
 
-    selected_lanes = DEFAULT_LANES
+    selected_lanes = LANE_GROUPS[args.group]
     if args.only is not None:
         requested = [item.strip() for item in args.only.split(",") if item.strip()]
         if not requested:
@@ -510,6 +541,10 @@ def main() -> None:
                 sys.stderr.write(f"Error: Unknown lane: {name}\n")
                 sys.exit(1)
         selected_lanes = [lane for lane in LANE_NAMES if lane in requested]
+
+    if args.list_binaries:
+        print("\n".join(sorted(required_binaries(selected_lanes))))
+        return
 
     if args.list_lanes:
         for exclusive in (False, True):
@@ -524,7 +559,8 @@ def main() -> None:
     engine_source = args.engine_source.resolve()
     assets = args.assets.resolve()
     soundfont = args.soundfont.resolve()
-    output = args.output.resolve()
+    if args.tag is not None and not re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,63}", args.tag):
+        parser.error("--tag must be a simple run label (letters, digits, '_', '-' or '.')")
 
     manifest = repo_root / "sha256.json"
     if manifest.is_file():
@@ -560,7 +596,7 @@ def main() -> None:
         build_required_binaries(repo_root, build_dir, args.profile, binaries)
     check_preflight_binaries(build_dir, exe_suffix, binaries)
 
-    output.mkdir(parents=True, exist_ok=True)
+    output = run_output_directory(args.output, args.tag)
     base_env = os.environ.copy()
     base_env["ENGRAVE_MCP_BINARY"] = str(build_dir / f"engrave-mcp{exe_suffix}")
     base_env["ENGRAVE_MCP_SOUNDFONT"] = str(soundfont)
@@ -571,7 +607,9 @@ def main() -> None:
 
     summary_lines = []
     if args.only is None:
-        notice = f"opt-in lanes NOT SELECTED: {', '.join(OPT_IN_LANES)}"
+        notice = (
+            f"lanes outside {args.group} group: {', '.join(lane for lane in LANE_NAMES if lane not in selected_lanes)}"
+        )
         print(notice, flush=True)
         summary_lines.append(notice)
 
@@ -600,6 +638,7 @@ def main() -> None:
                     base_env=lane_env,
                     exe_suffix=exe_suffix,
                     log_file=log_file,
+                    profile=build_profile(repo_root, build_dir, args.profile),
                 )
             except Exception as e:
                 log_file.write(f"Lane execution failed with exception: {e}\n".encode())

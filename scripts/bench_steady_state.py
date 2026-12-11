@@ -27,12 +27,14 @@ import argparse
 import ctypes
 import datetime
 import hashlib
+import importlib
 import json
 import math
 import os
 import platform
 import queue
 import random
+import re
 import shutil
 import statistics
 import subprocess
@@ -42,6 +44,9 @@ import threading
 import time
 from pathlib import Path
 from typing import Any
+
+import soundfile
+from engrave_testing.golden import describe_mscz, describe_mxl, describe_pdf, normalize_musicxml
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PROTOCOL_VERSION = "2025-11-25"
@@ -333,6 +338,24 @@ def _binary_version(binary: Path) -> str:
         return out.strip()
     except (OSError, subprocess.SubprocessError) as exc:
         return f"<error: {exc}>"
+
+
+def _binary_metadata(binary: Path, label: str, commit: str | None) -> dict[str, Any]:
+    version = _binary_version(binary)
+    # Only a stamp on the host version line identifies this executable. An
+    # engine revision, or the HEAD of a surrounding checkout, has another meaning.
+    if commit is None:
+        stamp = re.match(r"engrave-mcp [^\s+]+(?:\+g(?:it\.)?|[ (]+commit[=:\s]+)([0-9a-fA-F]{7,40})\b", version)
+        if stamp:
+            commit = stamp[1]
+    return {
+        "label": label,
+        "path": str(binary),
+        "commit": commit,
+        "size_bytes": binary.stat().st_size,
+        "sha256": _file_sha256(binary),
+        "version": version,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -693,13 +716,34 @@ def _reset_dir(path: Path) -> Path:
     return path
 
 
+def _artifact_signature(path: Path) -> Any:
+    # The engine golden readers remove volatile archive IDs and PDF timestamps.
+    suffix = path.suffix.lower()
+    if suffix == ".pdf":
+        return describe_pdf(path)
+    if suffix == ".mscz":
+        return describe_mscz(path)
+    if suffix == ".mxl":
+        return describe_mxl(path)
+    if suffix == ".musicxml":
+        return hashlib.sha256(normalize_musicxml(path.read_text(encoding="utf-8")).encode()).hexdigest()
+    if suffix in {".wav", ".flac", ".opus"}:
+        # Container serial numbers and encoder bytes can differ across processes.
+        pcm = hashlib.sha256()
+        with soundfile.SoundFile(path) as stream:
+            for block in stream.blocks(blocksize=65536, dtype="float32"):
+                pcm.update(block.tobytes())
+            return [stream.format, stream.subtype, stream.samplerate, stream.channels, stream.frames, pcm.hexdigest()]
+    return _file_sha256(path)
+
+
 def _verify_export_artifacts(
     payload: dict[str, Any],
     label: str,
     *,
     expected_path: Path,
     is_dir: bool,
-) -> dict[str, int]:
+) -> dict[str, Any]:
     artifacts = payload.get("artifacts")
     if not isinstance(artifacts, list) or not artifacts:
         raise RuntimeError(f"{label}: score_export returned no artifacts: {payload}")
@@ -711,6 +755,7 @@ def _verify_export_artifacts(
         )
     total_size = 0
     seen_paths: set[Path] = set()
+    signatures = {}
     for art in artifacts:
         art_path = Path(art["path"]).resolve()
         reported_size = int(art["size"])
@@ -732,13 +777,15 @@ def _verify_export_artifacts(
         if disk_size <= 0 or disk_size != reported_size:
             raise RuntimeError(f"{label}: artifact size mismatch for {art_path}: disk={disk_size} api={reported_size}")
         total_size += disk_size
-    return {"count": len(artifacts), "total_size_bytes": total_size}
+        name = art_path.relative_to(expected_resolved).as_posix() if is_dir else "file"
+        signatures[name] = _artifact_signature(art_path)
+    return {"count": len(artifacts), "total_size_bytes": total_size, "signatures": signatures}
 
 
 def _record_export_artifact(
-    store: dict[str, dict[str, int]],
+    store: dict[str, dict[str, Any]],
     key: str,
-    info: dict[str, int],
+    info: dict[str, Any],
 ) -> None:
     prev = store.get(key)
     if prev is not None and prev["count"] != info["count"]:
@@ -754,18 +801,20 @@ def _assert_round_artifact_parity(
     arm_b: dict[str, Any],
     round_label: str,
 ) -> None:
-    arts_a: dict[str, dict[str, int]] = arm_a.get("export_artifacts", {})
-    arts_b: dict[str, dict[str, int]] = arm_b.get("export_artifacts", {})
-    if set(arts_a.keys()) != set(arts_b.keys()):
-        raise RuntimeError(
-            f"{round_label}: export artifact key mismatch between arms: "
-            f"A={sorted(arts_a.keys())} vs B={sorted(arts_b.keys())}"
-        )
-    for key in sorted(arts_a):
-        count_a = arts_a[key]["count"]
-        count_b = arts_b[key]["count"]
-        if count_a != count_b:
-            raise RuntimeError(f"{round_label}: export artifact count mismatch for {key}: A={count_a} vs B={count_b}")
+    arts_a = arm_a["export_artifacts"]
+    arts_b = arm_b["export_artifacts"]
+    if arts_a.keys() != arts_b.keys():
+        raise RuntimeError(f"{round_label}: export artifact key mismatch: A={sorted(arts_a)} vs B={sorted(arts_b)}")
+    for key, a in arts_a.items():
+        b = arts_b[key]
+        # These formats contain volatile compressed metadata. Compare normalized
+        # content for them, and require exact on-disk size for the other formats.
+        fields = ["count", "signatures"]
+        if key.rsplit(".", 1)[-1] not in {"pdf", "mscz", "mxl", "musicxml"}:
+            fields.insert(1, "total_size_bytes")
+        for field in fields:
+            if field not in a or field not in b or a[field] != b[field]:
+                raise RuntimeError(f"{round_label}: {key} artifact {field} mismatch")
 
 
 # ---------------------------------------------------------------------------
@@ -819,7 +868,7 @@ def run_arm_session(
         )
         metrics: dict[str, float] = {}
         memory_trajectory: dict[str, dict[str, int | None]] = {}
-        export_artifacts: dict[str, dict[str, int]] = {}
+        export_artifacts: dict[str, dict[str, Any]] = {}
 
         try:
             # ------------------------------------------------------------------
@@ -1541,30 +1590,16 @@ def main(argv: list[str] | None = None) -> int:
         if not ok:
             raise FileNotFoundError(f"{label} does not exist: {path}")
 
+    # The golden readers import their codecs lazily. Load them before measuring either arm.
+    for module in ("pymupdf", "PIL.Image", "numpy"):
+        importlib.import_module(module)
     pin_cpus = parse_cpu_list(args.pin_cpus) if args.pin_cpus is not None else None
     fixtures = resolve_fixtures(inputs_dir)
     counts = loop_counts_for_mode(args.quick)
 
     order_schedule = [("a", "b") if (r % 2 == 0) else ("b", "a") for r in range(args.rounds)]
-    commit_a = args.commit_a if args.commit_a is not None else _git_info(binary_a.parent)["commit"]
-    commit_b = args.commit_b if args.commit_b is not None else _git_info(binary_b.parent)["commit"]
-
-    binary_a_meta: dict[str, Any] = {
-        "label": args.label_a,
-        "path": str(binary_a),
-        "commit": commit_a,
-        "size_bytes": binary_a.stat().st_size,
-        "sha256": _file_sha256(binary_a),
-        "version": _binary_version(binary_a),
-    }
-    binary_b_meta: dict[str, Any] = {
-        "label": args.label_b,
-        "path": str(binary_b),
-        "commit": commit_b,
-        "size_bytes": binary_b.stat().st_size,
-        "sha256": _file_sha256(binary_b),
-        "version": _binary_version(binary_b),
-    }
+    binary_a_meta = _binary_metadata(binary_a, args.label_a, args.commit_a)
+    binary_b_meta = _binary_metadata(binary_b, args.label_b, args.commit_b)
 
     metadata: dict[str, Any] = {
         "schema_version": 1,

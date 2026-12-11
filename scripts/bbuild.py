@@ -55,20 +55,34 @@ _COMPDB_VALUE_FLAGS = frozenset(
     }
 )
 
+HOST_BINARIES = {
+    "engrave-mcp",
+    "engrave-mcp-test",
+    "host_api_test",
+    "staging_test",
+    "publication_test",
+    "registry_dump",
+    "registry_test",
+}
 HOST_TARGETS: dict[str, list[str]] = {
+    **{name: [f"//:{name}"] for name in HOST_BINARIES},
     "engrave_mcp": ["//:engrave-mcp"],
-    "engrave-mcp": ["//:engrave-mcp"],
     "engrave_mcp_test": ["//:engrave-mcp-test"],
-    "engrave-mcp-test": ["//:engrave-mcp-test"],
-    "host_api_test": ["//:host_api_test"],
-    "staging_test": ["//:staging_test"],
-    "publication_test": ["//:publication_test"],
-    "registry_dump": ["//:registry_dump"],
-    "registry_test": ["//:registry_test"],
     "registry_check": ["//:registry_dump", "//:registry_test"],
     "host_binaries": ["//:host_binaries"],
     "all_binaries": ["//:all_binaries"],
 }
+
+
+def expected_host_outputs(labels: Sequence[str]) -> list[str]:
+    names = {label.split(":", 1)[1] for label in labels if label.startswith(("//:", ":"))}
+    expected = HOST_BINARIES.intersection(names)
+    if names.intersection({"host_binaries", "all_binaries"}):
+        expected.update(HOST_BINARIES)
+        if not sys.platform.startswith("linux"):
+            expected.discard("publication_test")
+    suffix = ".exe" if os.name == "nt" else ""
+    return sorted(name + suffix for name in expected)
 
 
 def resolve_targets(names: list[str]) -> list[str]:
@@ -113,7 +127,9 @@ def _uri_to_path(uri: str) -> Path | None:
     return Path(raw)
 
 
-def stage_bep_outputs(bep_path: Path, out_dir: Path, *, stage_sibling_pdbs: bool = False) -> int:
+def stage_bep_outputs(
+    bep_path: Path, out_dir: Path, *, expected_binaries: Sequence[str] = (), stage_sibling_pdbs: bool = False
+) -> int:
     named_sets: dict[str, dict] = {}
     root_ids: dict[str, list[str]] = {
         "default": [],
@@ -131,6 +147,8 @@ def stage_bep_outputs(bep_path: Path, out_dir: Path, *, stage_sibling_pdbs: bool
         elif "completed" in event:
             for group in event["completed"].get("outputGroup", []):
                 if (name := group.get("name")) in root_ids:
+                    if group.get("incomplete"):
+                        raise RuntimeError(f"BEP output group {name} is incomplete")
                     for fs in group.get("fileSets", []):
                         if "id" in fs:
                             root_ids[name].append(fs["id"])
@@ -141,54 +159,60 @@ def stage_bep_outputs(bep_path: Path, out_dir: Path, *, stage_sibling_pdbs: bool
     files: list[Path] = []
     while stack:
         sid = stack.pop()
-        if sid in visited or sid not in named_sets:
+        if sid in visited:
             continue
+        if sid not in named_sets:
+            raise RuntimeError(f"BEP references undefined file set {sid}")
         visited.add(sid)
         node = named_sets[sid]
         for f in node.get("files", []):
             uri = f.get("uri")
-            if uri:
-                p = _uri_to_path(uri)
-                if p is not None:
-                    files.append(p)
+            p = _uri_to_path(uri) if uri else None
+            if p is None:
+                raise RuntimeError(f"BEP output has no local file URI: {f}")
+            files.append(p)
         for child in node.get("fileSets", []):
             if "id" in child:
                 stack.append(child["id"])
 
-    out_dir.mkdir(parents=True, exist_ok=True)
-    staged_names: set[str] = set()
-
-    def _stage_file(src: Path) -> None:
-        name = src.name.casefold() if os.name == "nt" else src.name
-        if name in staged_names:
-            return
-        staged_names.add(name)
-        dst = out_dir / src.name
-        if dst.exists():
-            try:
-                if dst.stat().st_mtime_ns == src.stat().st_mtime_ns and dst.stat().st_size == src.stat().st_size:
-                    return
-            except OSError:
-                pass
-            os.chmod(dst, 0o755)
-            dst.unlink()
-        shutil.copy2(src, dst)
-        os.chmod(dst, 0o755)
-
+    outputs: dict[str, Path] = {}
     for src in files:
         if not src.is_file():
-            continue
+            raise RuntimeError(f"BEP output missing on disk: {src}")
         if os.name == "nt" and src.suffix.lower() not in {".exe", ".dll", ".pdb"}:
             continue
         if os.name != "nt":
             shared_library = src.suffix == ".so" or ".so." in src.name
             if not shared_library and (src.suffix in {".a", ".o", ".h", ".pch", ".pcm"} or not os.access(src, os.X_OK)):
                 continue
-        _stage_file(src)
+        outputs.setdefault(os.path.normcase(src.name), src)
         if os.name == "nt" and stage_sibling_pdbs and src.suffix.lower() == ".exe":
-            sibling_pdb = src.with_suffix(".pdb")
-            if sibling_pdb.is_file():
-                _stage_file(sibling_pdb)
+            sibling = src.with_suffix(".pdb")
+            if sibling.is_file():
+                outputs.setdefault(os.path.normcase(sibling.name), sibling)
+    if not outputs:
+        raise RuntimeError(f"No binaries or runtime libraries staged from {bep_path}")
+    missing = sorted(set(expected_binaries) - outputs.keys())
+    if missing:
+        raise RuntimeError(f"BEP omitted requested binaries: {', '.join(missing)}")
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for src in outputs.values():
+        dst = out_dir / src.name
+        if dst.is_file() and dst.stat().st_size == src.stat().st_size:
+            with dst.open("rb") as existing, src.open("rb") as incoming:
+                if hashlib.file_digest(existing, "sha256").digest() == hashlib.file_digest(incoming, "sha256").digest():
+                    continue
+        with tempfile.NamedTemporaryFile(dir=out_dir, delete=False) as tmp:
+            staged = Path(tmp.name)
+        try:
+            shutil.copy2(src, staged)
+            staged.chmod(0o755)
+            if os.name == "nt" and dst.exists() and not os.access(dst, os.W_OK):
+                dst.chmod(0o755)
+            os.replace(staged, dst)
+        finally:
+            staged.unlink(missing_ok=True)
     return 0
 
 
@@ -638,11 +662,14 @@ def run_module_deps(
     *,
     check: bool,
     cache_dir: Path | None = None,
+    host_only: bool = False,
 ) -> int:
     """Regenerate (or --check) bazel/module_deps.bzl of the host and engine packages through one Bazel server.
     With `cache_dir`, the generator skips the query while BUILD/.bzl inputs and file names are unchanged."""
     generator = root / "vendor/engrave/tools/gen_module_deps.py"
     for package_root, package, hint in MODULE_DEPS_PACKAGES:
+        if host_only and package_root != ".":
+            continue
         cmd = [
             py_exe,
             str(generator),
@@ -703,9 +730,17 @@ def main(argv: list[str] | None = None) -> int:
         choices=("build", "preload", "compdb", "fetch", "clean", "prune-cache", "module-deps"),
         help="module-deps regenerates bazel/module_deps.bzl of the host and engine (build does this first)",
     )
-    parser.add_argument("--check", action="store_true", help="module-deps: fail when a generated file is stale")
+    parser.add_argument(
+        "--check", action="store_true", help="build/module-deps: check generated module deps instead of updating them"
+    )
+    parser.add_argument(
+        "--host-only", action="store_true", help="Check only host module deps when the engine gate checks its own"
+    )
     parser.add_argument("targets", nargs="*")
     args = parser.parse_intermixed_args(argv)
+
+    if args.host_only and (not args.check or args.action not in {"build", "module-deps"}):
+        parser.error("--host-only requires build or module-deps with --check")
 
     if args.action == "prune-cache":
         if args.max_disk_cache_mb is None or args.max_disk_cache_mb <= 0:
@@ -814,7 +849,9 @@ def main(argv: list[str] | None = None) -> int:
         if flag.startswith(("--repository_cache=", "--repo_contents_cache=", "--repo_env="))
     ]
     if args.action == "module-deps":
-        return run_module_deps(py_exe, root, bazel, startup_flags, query_flags, env, check=args.check)
+        return run_module_deps(
+            py_exe, root, bazel, startup_flags, query_flags, env, check=args.check, host_only=args.host_only
+        )
 
     rc = subprocess.call(
         [py_exe, str(root / "scripts/check_native_includes.py"), "--engine-source", str(root / "vendor/engrave")],
@@ -824,7 +861,15 @@ def main(argv: list[str] | None = None) -> int:
     if rc != 0:
         return rc
     rc = run_module_deps(
-        py_exe, root, bazel, startup_flags, query_flags, env, check=False, cache_dir=root / "build/.module_deps_cache"
+        py_exe,
+        root,
+        bazel,
+        startup_flags,
+        query_flags,
+        env,
+        check=args.check,
+        host_only=args.host_only,
+        cache_dir=None if args.check else root / "build/.module_deps_cache",
     )
     if rc != 0:
         return rc
@@ -852,6 +897,7 @@ def main(argv: list[str] | None = None) -> int:
         rc = stage_bep_outputs(
             bep_path,
             out_dir,
+            expected_binaries=expected_host_outputs(labels),
             stage_sibling_pdbs=(os.name == "nt" and args.profile in ("releasedbg", "debug")),
         )
         if rc != 0:
