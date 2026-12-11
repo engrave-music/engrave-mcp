@@ -5,7 +5,6 @@ module;
 module engrave_mcp.host;
 
 import engrave;
-import engrave.fs;
 import engrave_mcp.json;
 import engrave_mcp.registry;
 import engrave_mcp.types;
@@ -33,8 +32,8 @@ using DispatchResult = loia::Expected<ToolCallOutcome, FatalReportFailure>;
 bool consume_test_trigger(loia::StrView env_name) {
     const auto value = test_env(env_name);
     if (!value || value->empty()) return false;
-    if (!engrave::fs::exists(*value)) return false;
-    loia::ignore = engrave::fs::remove(*value);
+    if (!loia::fs::exists(*value)) return false;
+    loia::ignore = loia::fs::remove(*value);
     return true;
 }
 
@@ -854,7 +853,7 @@ void AsyncSession::call(EventLoop &loop, loia::String name, Json arguments, loia
                     const ClearBusy clear_busy{self->test_owner_busy};
                     if (!barrier.empty()) {
                         const auto deadline = loia::SteadyClock::now() + loia::Duration::s(30);
-                        while (!engrave::fs::exists(barrier)) {
+                        while (!loia::fs::exists(barrier)) {
                             if (self->stopping.load(loia::MemoryOrder::Acquire)) {
                                 return ToolCallOutcome::aborted();
                             }
@@ -931,12 +930,12 @@ void AsyncSession::call(EventLoop &loop, loia::String name, Json arguments, loia
                 if (const auto barrier = test_env("ENGRAVE_MCP_TEST_DOCUMENT_BARRIER");
                     barrier && consume_test_trigger("ENGRAVE_MCP_TEST_DOCUMENT_ARM")) {
                     test_marker("DOCUMENT_PUBLISHED");
-                    while (!engrave::fs::exists(*barrier) && !self->stopping.load(loia::MemoryOrder::Acquire)) {
+                    while (!loia::fs::exists(*barrier) && !self->stopping.load(loia::MemoryOrder::Acquire)) {
                         loia::this_thread::sleep_for(loia::Duration::ms(1));
                     }
                 }
                 if (const auto padding = test_env("ENGRAVE_MCP_TEST_LARGE_DOCUMENT")) {
-                    if (const auto bytes = engrave::fs::file_size(*padding)) {
+                    if (const auto bytes = loia::fs::file_size(*padding)) {
                         json_set(outcome.value, "outline",
                                  loia::String::repeated('x', loia::min<u64>(*bytes, api::transport_response_limit)));
                     }

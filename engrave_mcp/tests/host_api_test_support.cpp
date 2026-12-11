@@ -5,7 +5,6 @@ module;
 module engrave_mcp.host_api_test_support;
 
 import engrave;
-import engrave.fs;
 import engrave_mcp.host;
 import engrave_mcp.json;
 import engrave_mcp.publication;
@@ -39,17 +38,17 @@ loia::u64 next_scratch_id() {
 loia::Vec<loia::String> g_args;
 
 ScratchDir::ScratchDir(loia::StrView prefix) {
-    const auto temp = require_fs(engrave::fs::temp_directory_path(), "temp_directory_path");
+    const auto temp = require_fs(loia::fs::temp_directory_path(), "temp_directory_path");
     const auto scoped = loia::format("{}-{}-{}-", prefix, loia::env::current_pid(), next_scratch_id());
     for (int attempt = 0; attempt < music::unique_name_attempts; ++attempt) {
         auto candidate = music::unique_child_name(temp, scoped);
         if (!candidate) music::test_fatal(loia::format("cannot generate unique test directory name: {}", candidate.error().message));
-        const auto created = engrave::fs::create_directory(*candidate);
+        const auto created = loia::fs::create_directory(*candidate);
         if (created.is_ok() && *created) {
             root = loia::move(*candidate);
             return;
         }
-        if (created.is_err() && created.error().code != engrave::fs::ErrorCode::AlreadyExists) {
+        if (created.is_err() && created.error().code != loia::IoErrorCode::AlreadyExists) {
             music::test_fatal(loia::format("cannot create test directory: {}", created.error().message));
         }
     }
@@ -57,18 +56,18 @@ ScratchDir::ScratchDir(loia::StrView prefix) {
 }
 
 ScratchDir::~ScratchDir() {
-    if (!root.empty()) loia::ignore = engrave::fs::remove_all(root);
+    if (!root.empty()) loia::ignore = loia::fs::remove_all(root);
 }
 
-loia::String ScratchDir::child(loia::StrView name) const { return engrave::fs::join(root, name); }
+loia::String ScratchDir::child(loia::StrView name) const { return loia::path::join(root, name); }
 
 ContractPaths contract_paths() {
-    const auto assets = require_fs(engrave::fs::absolute(g_args[0]), "assets");
-    const auto original_sf = require_fs(engrave::fs::absolute(g_args[1]), "original_sf");
-    const auto replacement_sf = require_fs(engrave::fs::absolute(g_args[2]), "replacement_sf");
-    const auto golden_root = engrave::fs::join(require_fs(engrave::fs::absolute(g_args[3]), "data_root"), "inputs/golden");
-    const auto linked_input = engrave::fs::join(golden_root, "linked_parts.mscx");
-    const auto chordline_input = engrave::fs::join(golden_root, "chordline_path.mscx");
+    const auto assets = require_fs(loia::fs::absolute(g_args[0]), "assets");
+    const auto original_sf = require_fs(loia::fs::absolute(g_args[1]), "original_sf");
+    const auto replacement_sf = require_fs(loia::fs::absolute(g_args[2]), "replacement_sf");
+    const auto golden_root = loia::path::join(require_fs(loia::fs::absolute(g_args[3]), "data_root"), "inputs/golden");
+    const auto linked_input = loia::path::join(golden_root, "linked_parts.mscx");
+    const auto chordline_input = loia::path::join(golden_root, "chordline_path.mscx");
     return {assets, original_sf, replacement_sf, golden_root, linked_input, chordline_input};
 }
 
@@ -102,7 +101,7 @@ Json address(loia::StrView measure, const char *num, const char *den) {
                      {"segment_kind", "ChordRest"}});
 }
 
-Json path_text(loia::StrView p) { return Json(engrave::fs::to_generic(p)); }
+Json path_text(loia::StrView p) { return Json(loia::path::to_generic(p)); }
 
 Json call(HostApi &host, loia::StrView tool, const Json &arg) {
     const auto *spec = music::api::find_tool(tool);

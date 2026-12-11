@@ -1,7 +1,6 @@
 export module engrave_mcp.host:api;
 
 import engrave;
-import engrave.fs;
 import engrave_mcp.json;
 import engrave_mcp.registry;
 import engrave_mcp.types;
@@ -377,7 +376,7 @@ struct ExportTiming {
         add("response", last);
         if (loia::env::has("ENGRAVE_MCP_PROFILE_EXPORT")) {
             auto line = music::dump_json(
-                json_obj({{"mode", mode}, {"destination", engrave::fs::to_generic(destination)}, {"phases_ms", Json(phases)}}));
+                json_obj({{"mode", mode}, {"destination", loia::path::to_generic(destination)}, {"phases_ms", Json(phases)}}));
             loia::eprintln("EXPORT_TIMING {}", line);
         }
     }

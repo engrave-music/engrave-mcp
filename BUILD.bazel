@@ -323,7 +323,10 @@ cc_module_binary(
     linkopts = HOST_LINKOPTS,
     local_defines = HOST_DEFINES,
     src_imports = SRC_IMPORTS.get("staging_test", {}),
-    deps = ["@loia//:test_main"],
+    deps = [
+        "@engrave//:cxxabi_shim",
+        "@loia//:test_main",
+    ],
 )
 
 cc_module_binary(
@@ -335,6 +338,7 @@ cc_module_binary(
     linkopts = HOST_LINKOPTS + ["-Wl,--wrap=fsync"],
     src_imports = SRC_IMPORTS.get("publication_test", {}),
     target_compatible_with = ["@platforms//os:linux"],
+    deps = ["@engrave//:cxxabi_shim"],
 )
 
 staged_binary_group(

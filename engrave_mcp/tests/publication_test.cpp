@@ -8,10 +8,10 @@
 
 #include <loia/macros/test.h>
 
-import engrave.fs;
 import engrave_mcp.publication;
 import loia.containers.seq;
 import loia.core;
+import loia.sys;
 import loia.test;
 import loia.text;
 
@@ -49,11 +49,11 @@ extern "C" int __wrap_fsync(int fd) { // NOLINT(readability-identifier-naming)
 
 TEST("Publication/FsyncOrderingAndErrorVisibility") {
     REQUIRE(!g_root.empty(), "pass scratch directory as positional argument");
-    REQUIRE(engrave::fs::create_directories(g_root).is_ok());
-    const auto staged = engrave::fs::join(g_root, "staged"), dest = engrave::fs::join(g_root, "destination");
+    REQUIRE(loia::fs::create_directories(g_root).is_ok());
+    const auto staged = loia::path::join(g_root, "staged"), dest = loia::path::join(g_root, "destination");
     for (int failure = 0; failure < 3; ++failure) {
-        REQUIRE(engrave::fs::write_file_string(staged, "new"));
-        REQUIRE(engrave::fs::write_file_string(dest, "old"));
+        REQUIRE(loia::fs::write_file_string(staged, "new"));
+        REQUIRE(loia::fs::write_file_string(dest, "old"));
         REQUIRE(::chmod(staged.c_str(), 0644) == 0);
         REQUIRE(::chmod(dest.c_str(), 0600) == 0);
         g_calls = 0;
@@ -72,8 +72,8 @@ TEST("Publication/FsyncOrderingAndErrorVisibility") {
         REQUIRE(::stat(dest.c_str(), &info) == 0);
         CHECK((info.st_mode & 0777) == 0600);
         CHECK(g_calls == (failure == 1 ? 1 : 2));
-        CHECK(engrave::fs::exists(staged) == (failure == 1));
-        const auto contents = engrave::fs::read_file_string(dest);
+        CHECK(loia::fs::exists(staged) == (failure == 1));
+        const auto contents = loia::fs::read_file_string(dest);
         REQUIRE(contents);
         CHECK(*contents == (failure == 1 ? "old" : "new"));
     }

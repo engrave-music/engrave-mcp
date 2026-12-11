@@ -1,6 +1,5 @@
 export module engrave_mcp.publication;
 
-import engrave.fs;
 import engrave_mcp.types;
 import loia.core;
 import loia.sys;
@@ -24,7 +23,7 @@ PathResult<void> validate_output_path_syntax(loia::StrView path);
 
 // Missing paths return NotFound; non-directory components are invalid inputs.
 // Other filesystem errors are tagged io=true (API code Io).
-OutputPathResult<engrave::fs::FileStatus> output_path_status(loia::StrView path);
+OutputPathResult<loia::fs::FileStatus> output_path_status(loia::StrView path);
 
 // Create missing directories recursively, after the caller validates syntax and encoding.
 // Creation errors are io=true; any parents already created may remain.

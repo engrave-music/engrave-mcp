@@ -1,7 +1,6 @@
 #include <loia/macros/test.h>
 
 import engrave;
-import engrave.fs;
 import engrave_mcp.host;
 import engrave_mcp.host_api_test_support;
 import engrave_mcp.json;
@@ -10,6 +9,7 @@ import engrave_mcp.types;
 import loia.containers.seq;
 import loia.core;
 import loia.json;
+import loia.sys;
 import loia.test;
 import loia.text;
 
@@ -137,7 +137,7 @@ TEST("Phrase/AllGraceDefaultsAndDurationSuffixes") {
 TEST("Phrase/AtomicWritesPreserveNotation") {
     REQUIRE(!g_args.empty());
     engrave::EngineOptions options;
-    options.resources = require_fs(engrave::fs::absolute(g_args.front()), "absolute resources");
+    options.resources = require_fs(loia::fs::absolute(g_args.front()), "absolute resources");
     auto engine_res = engrave::Engine::create(options);
     REQUIRE(engine_res, "{}", engine_res.error().message.c_str());
     auto &engine = *engine_res;

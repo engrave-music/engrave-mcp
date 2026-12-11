@@ -13,7 +13,6 @@ module;
 
 module engrave_mcp.publication;
 
-import engrave.fs;
 import engrave_mcp.types;
 import loia.containers.seq;
 import loia.core;
@@ -120,7 +119,7 @@ loia::IoResult<loia::String> unique_child_name(loia::StrView parent, loia::StrVi
         name.push_back(hex[b >> 4]);
         name.push_back(hex[b & 15]);
     }
-    return engrave::fs::join(parent, name);
+    return loia::path::join(parent, name);
 }
 
 loia::IoResult<loia::String> create_private_directory(loia::StrView parent) {
@@ -130,7 +129,7 @@ loia::IoResult<loia::String> create_private_directory(loia::StrView parent) {
     for (int i = 0; i != unique_name_attempts; ++i) {
         auto path = unique_child_name(parent, ".engrave-stage-");
         if (!path) return loia::Unexpected(loia::move(path.error()));
-        auto wpath = engrave::fs::to_native_wide(*path);
+        auto wpath = loia::fs::to_native_wide(*path);
         if (!wpath) return loia::Unexpected(loia::move(wpath.error()));
         if (CreateDirectoryW(wpath->c_str(), &security.attributes)) return loia::move(*path);
         const auto error = GetLastError();
@@ -162,7 +161,7 @@ loia::IoResult<loia::String> create_private_directory(loia::StrView parent) {
 PathResult<void> validate_output_path_syntax([[maybe_unused]] loia::StrView path) {
 #ifdef _WIN32
     constexpr auto invalid_syntax = loia::Unexpected(loia::StrView("invalid Windows destination filename syntax"));
-    auto wide = engrave::fs::to_wide(path);
+    auto wide = loia::fs::to_wide(path);
     if (!wide) return invalid_syntax;
     const loia::Span<const wchar_t> text = wide->view();
     auto separator = [](wchar_t c) { return c == L'/' || c == L'\\'; };
@@ -244,10 +243,10 @@ PathResult<void> validate_output_path_syntax([[maybe_unused]] loia::StrView path
     return {};
 }
 
-OutputPathResult<engrave::fs::FileStatus> output_path_status(loia::StrView path) {
-    const auto st = engrave::fs::status(path);
+OutputPathResult<loia::fs::FileStatus> output_path_status(loia::StrView path) {
+    const auto st = loia::fs::status(path);
     if (!st) {
-        if (st.error().code == engrave::fs::ErrorCode::NotADirectory) {
+        if (st.error().code == loia::IoErrorCode::NotADirectory) {
             return loia::Unexpected(OutputPathError{.io = false, .message = "destination contains a non-directory component"});
         }
         return loia::Unexpected(OutputPathError{.io = true, .message = "Cannot inspect export destination: " + st.error().message});
@@ -265,7 +264,7 @@ OutputPathResult<void> require_output_directory(loia::StrView path) {
     // Windows may report PATH_NOT_FOUND for a child of a regular file.
     // Inspect the missing chain before creation so wrong types stay inputs,
     // while access and other metadata errors still propagate as Io.
-    for (auto parent = engrave::fs::parent_path(path); !parent.empty();) {
+    for (auto parent = loia::path::parent(path); !parent.empty();) {
         auto ancestor = output_path_status(parent);
         if (!ancestor) return loia::Unexpected(loia::move(ancestor.error()));
         if (ancestor->exists()) {
@@ -274,11 +273,11 @@ OutputPathResult<void> require_output_directory(loia::StrView path) {
             }
             break;
         }
-        const auto next = engrave::fs::parent_path(parent);
+        const auto next = loia::path::parent(parent);
         if (next == parent) break;
         parent = next;
     }
-    const auto created = engrave::fs::create_directories(path);
+    const auto created = loia::fs::create_directories(path);
     if (!created.is_ok()) {
         return loia::Unexpected(OutputPathError{
             .io = true, .message = "Cannot create export directory; created parents may remain: " + created.error().message});
@@ -288,20 +287,20 @@ OutputPathResult<void> require_output_directory(loia::StrView path) {
 
 OutputPathResult<loia::String> normalize_output_path(loia::StrView path) {
     if (path.empty()) return loia::Unexpected(OutputPathError{.io = false, .message = "Export path is required"});
-    const auto filename = engrave::fs::filename(path);
+    const auto filename = loia::path::filename(path);
     if (filename.empty() || filename == "." || filename == "..") {
         return loia::Unexpected(OutputPathError{.io = false, .message = "Export path must name a file"});
     }
     auto st = output_path_status(path);
     if (!st) return loia::Unexpected(loia::move(st.error()));
-    auto resolved = [&]() -> engrave::fs::Result<loia::String> {
-        if (st->exists()) return engrave::fs::canonical(path);
-        auto abs = engrave::fs::absolute(path);
+    auto resolved = [&]() -> loia::IoResult<loia::String> {
+        if (st->exists()) return loia::fs::canonical(path);
+        auto abs = loia::fs::absolute(path);
         if (!abs) return loia::Unexpected(loia::move(abs.error()));
-        return engrave::fs::weakly_canonical(*abs);
+        return loia::fs::weakly_canonical(*abs);
     }();
     if (!resolved) {
-        if (resolved.error().code == engrave::fs::ErrorCode::InvalidUtf8) {
+        if (resolved.error().code == loia::IoErrorCode::InvalidUtf8) {
             return loia::Unexpected(OutputPathError{
                 .io = false,
                 .message = "resolves to a path that is not valid UTF-8; use a destination with a UTF-8 resolved path",
@@ -315,11 +314,11 @@ OutputPathResult<loia::String> normalize_output_path(loia::StrView path) {
 loia::Expected<void, PublicationError> publish_output(loia::StrView staged, loia::StrView destination,
                                                       loia::Optional<FnRef<loia::IoResult<void>()>> on_visible) {
     if (test_hooks_enabled()) {
-        if (engrave::fs::filename(staged) == "page-0002.svg") {
+        if (loia::path::filename(staged) == "page-0002.svg") {
             const auto barrier = loia::env::get("ENGRAVE_MCP_TEST_SECOND_FLUSH_BARRIER");
             if (barrier && !barrier->empty()) {
                 loia::eprintln("PUBLICATION_SECOND_FLUSH");
-                while (!engrave::fs::exists(*barrier)) {
+                while (!loia::fs::exists(*barrier)) {
                     loia::this_thread::sleep_for(loia::Duration::ms(1));
                 }
             } else if (loia::env::has("ENGRAVE_MCP_TEST_SLOW_SECOND_FLUSH")) {
@@ -333,13 +332,13 @@ loia::Expected<void, PublicationError> publish_output(loia::StrView staged, loia
                 loia::this_thread::sleep_for(delay);
             }
         }
-        if (engrave::fs::extension(destination) == ".wav") {
+        if (loia::path::extension(destination) == ".wav") {
             if (const auto barrier = loia::env::get("ENGRAVE_MCP_TEST_AUDIO_PUBLISH_BARRIER"); barrier && !barrier->empty()) {
                 const auto arm = *barrier + ".arm";
-                if (engrave::fs::exists(arm)) {
-                    loia::ignore = engrave::fs::remove(arm);
+                if (loia::fs::exists(arm)) {
+                    loia::ignore = loia::fs::remove(arm);
                     loia::eprintln("AUDIO_PUBLISH_BLOCKED");
-                    while (!engrave::fs::exists(*barrier)) {
+                    while (!loia::fs::exists(*barrier)) {
                         loia::this_thread::sleep_for(loia::Duration::ms(1));
                     }
                 }
@@ -356,10 +355,10 @@ loia::Expected<void, PublicationError> publish_output(loia::StrView staged, loia
     auto pub_err = [](DWORD err, loia::StrView what, bool visible) {
         return loia::Unexpected(PublicationError{.io = make_win32_error(err, what), .visible = visible});
     };
-    auto staged_wide = engrave::fs::to_native_wide(staged);
+    auto staged_wide = loia::fs::to_native_wide(staged);
     if (!staged_wide) return loia::Unexpected(PublicationError{.io = loia::move(staged_wide.error()), .visible = false});
     // on_visible moves the Artifact that owns [destination]; keep a stable copy.
-    auto destination_wide = engrave::fs::to_native_wide(destination);
+    auto destination_wide = loia::fs::to_native_wide(destination);
     if (!destination_wide) return loia::Unexpected(PublicationError{.io = loia::move(destination_wide.error()), .visible = false});
     // FlushFileBuffers makes staged contents durable before the name is visible
     // (subject to the filesystem/device honoring flushes). WRITE_THROUGH is kept,
@@ -383,13 +382,13 @@ loia::Expected<void, PublicationError> publish_output(loia::StrView staged, loia
         if (missing != ERROR_FILE_NOT_FOUND && missing != ERROR_PATH_NOT_FOUND) {
             return pub_err(missing, "Cannot inspect publication destination", false);
         }
-        auto parent = loia::String(engrave::fs::parent_path(destination));
+        auto parent = loia::String(loia::path::parent(destination));
         if (parent.empty()) parent = ".";
         bool created = false;
         for (int attempt = 0; attempt != unique_name_attempts && !created; ++attempt) {
             auto probe_name = unique_child_name(parent, ".engrave-acl-");
             if (!probe_name) return loia::Unexpected(PublicationError{.io = loia::move(probe_name.error()), .visible = false});
-            auto probe = engrave::fs::to_native_wide(*probe_name);
+            auto probe = loia::fs::to_native_wide(*probe_name);
             if (!probe) return loia::Unexpected(PublicationError{.io = loia::move(probe.error()), .visible = false});
             Handle handle(CreateFileW(probe->c_str(), READ_CONTROL | DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                                       nullptr, CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr));
@@ -445,14 +444,14 @@ loia::Expected<void, PublicationError> publish_output(loia::StrView staged, loia
     auto pub_err = [](int err, loia::StrView message, bool visible) {
         return loia::Unexpected(PublicationError{.io = make_errno_error(err, message), .visible = visible});
     };
-    loia::String parent(engrave::fs::parent_path(destination));
+    loia::String parent(loia::path::parent(destination));
     if (parent.empty()) parent = ".";
     const loia::String staged_path(staged);
     Descriptor directory{::open(parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC)};
     if (directory.fd < 0) return pub_err(errno, "Cannot open publication directory", false);
     Descriptor file{::open(staged_path.c_str(), O_RDONLY | O_CLOEXEC)};
     if (file.fd < 0) return pub_err(errno, "Cannot open staged output", false);
-    const loia::String dest_name(engrave::fs::filename(destination));
+    const loia::String dest_name(loia::path::filename(destination));
     struct stat existing{};
     if (::fstatat(directory.fd, dest_name.c_str(), &existing, AT_SYMLINK_NOFOLLOW) == 0) {
         if (S_ISREG(existing.st_mode) && ::fchmod(file.fd, existing.st_mode & 0777) < 0) {
@@ -470,7 +469,7 @@ loia::Expected<void, PublicationError> publish_output(loia::StrView staged, loia
         return {};
     };
     if (auto ok = sync(file.fd, "Cannot sync staged output", false); !ok) return loia::Unexpected(loia::move(ok.error()));
-    if (auto moved = engrave::fs::rename(staged, destination); !moved) {
+    if (auto moved = loia::fs::rename(staged, destination); !moved) {
         return loia::Unexpected(PublicationError{.io = loia::IoError{moved.error().code, moved.error().os_error,
                                                                      loia::format("Cannot publish output: {}", moved.error().message)},
                                                  .visible = false});

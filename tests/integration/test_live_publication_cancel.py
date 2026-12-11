@@ -1,4 +1,4 @@
-"""Cancellation during a slow second SVG flush must preserve publication reporting.
+"""Exercise cancellation during 4.70 capture and during a slow second SVG flush.
 
 Run with the test-hook host on Windows and POSIX; no timing-only phase inference.
 """
@@ -29,6 +29,37 @@ def assert_no_response(c, ident, seconds):
         assert msg.get("id") != ident and msg.get("error") != "server exited", msg
         if "id" in msg:
             c.pending[msg["id"]] = msg
+
+
+def check_write470_cancel(binary, resources, output, stage):
+    c = Client(binary, resources, output)
+    try:
+        fixture = REPO_ROOT / "vendor/engrave/engrave/tests/data/write470/minimal.mscx"
+        doc = c.tool("score_open", {"path": str(fixture)})["document"]
+        target = output / f".test-470-{stage}.mscx"
+        target.write_bytes(b"existing destination")
+        args = {"document": doc, "format": "mscx", "path": str(target), "options": {"native_version": "4.70"}}
+        ident = c.send("tools/call", {"name": "score_export", "arguments": args})
+        try:
+            marker = f"WRITE470_{stage.upper()} units="
+            until = time.monotonic() + 15
+            while marker not in c.log_path.read_text(encoding="utf-8"):
+                assert c.p.poll() is None and time.monotonic() < until, f"4.70 export did not reach {stage}"
+                time.sleep(0.005)
+        finally:
+            c.send("notifications/cancelled", {"requestId": ident}, True)
+        c.cancelled(ident, doc)
+        log = c.log_path.read_text(encoding="utf-8")
+        units = int(log.split(marker, 1)[1].split()[0])
+        assert units >= 2 and f"WRITE470_RETURN units={units} error=Cancelled" in log, log
+        assert target.read_bytes() == b"existing destination"
+        assert not list(output.glob(".engrave-stage-*"))
+        retry = output / "retry.mscx"
+        c.tool("score_export", {**args, "path": str(retry)})
+        assert b'<museScore version="4.70">' in retry.read_bytes()
+        return {"stage": stage, "units": units}
+    finally:
+        c.close()
 
 
 def main():
@@ -126,8 +157,10 @@ def main():
         finally:
             release.touch()
             c.close()
+    for stage in ("converting", "serializing"):
+        results.append(check_write470_cancel(a.binary, a.resources, a.output / stage, stage))
     (a.output / "results.json").write_text(json.dumps(results, indent=2))
-    print("PASS: slow publication survives watchdog; complete/partial results and cleanup verified")
+    print("PASS: publication reporting, 4.70 conversion and serialization cancellation, cleanup and retry")
 
 
 if __name__ == "__main__":

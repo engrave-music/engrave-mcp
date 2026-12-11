@@ -2,8 +2,6 @@
   "$comment": "Inputs of vendor/engrave/tools/gen_module_deps.py for the host package: providers of modules from other repositories.",
   "externals": {
     "engrave": "@engrave//:engrave_api",
-    "engrave.fs": "@engrave//:engrave_fs",
-    "engrave.testing": "@engrave//:engrave_testing",
     "loia": "@loia",
     "loia.alloc": "@loia//:alloc",
     "loia.compare": "@loia//:compare",

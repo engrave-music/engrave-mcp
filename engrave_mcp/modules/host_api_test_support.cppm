@@ -1,13 +1,13 @@
 export module engrave_mcp.host_api_test_support;
 
 import engrave;
-import engrave.fs;
 import engrave_mcp.host;
 import engrave_mcp.json;
 import engrave_mcp.test_json;
 import loia.containers.seq;
 import loia.core;
 import loia.mem;
+import loia.sys;
 import loia.text;
 
 export namespace host_api_test {
@@ -15,14 +15,14 @@ export namespace host_api_test {
 extern loia::Vec<loia::String> g_args;
 
 template <class T>
-T require_fs(engrave::fs::Result<T> r, loia::StrView context) {
+T require_fs(loia::IoResult<T> r, loia::StrView context) {
     if (!r.is_ok()) {
         music::test_fatal(loia::format("{}: {}", context, r.error().message));
     }
     return loia::move(*r);
 }
 
-inline void require_fs(engrave::fs::Result<void> r, loia::StrView context) {
+inline void require_fs(loia::IoResult<void> r, loia::StrView context) {
     if (!r) {
         music::test_fatal(loia::format("{}: {}", context, r.error().message));
     }

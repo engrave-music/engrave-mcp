@@ -22,7 +22,6 @@ module;
 
 module engrave_mcp.host;
 
-import engrave.fs;
 import engrave_mcp.json;
 import engrave_mcp.registry;
 import engrave_mcp.types;
@@ -795,10 +794,10 @@ private:
         if (test_hooks_enabled()) {
             if (const auto barrier = loia::env::get("ENGRAVE_MCP_TEST_WRITE_BARRIER")) {
                 const loia::String arm = *barrier + ".arm";
-                if (engrave::fs::exists(arm)) {
-                    loia::ignore = engrave::fs::remove(arm);
+                if (loia::fs::exists(arm)) {
+                    loia::ignore = loia::fs::remove(arm);
                     loia::eprintln("WRITE_REGISTERED");
-                    while (!engrave::fs::exists(*barrier)) loia::this_thread::sleep_for(loia::Duration::ms(1));
+                    while (!loia::fs::exists(*barrier)) loia::this_thread::sleep_for(loia::Duration::ms(1));
                 }
             }
         }
@@ -1044,7 +1043,7 @@ private:
         if (test_hooks_enabled()) {
             if (const auto barrier = loia::env::get("ENGRAVE_MCP_TEST_CLOSING_BARRIER")) {
                 loia::eprintln("CLOSING_REGISTERED");
-                while (!engrave::fs::exists(*barrier)) {
+                while (!loia::fs::exists(*barrier)) {
                     loia::this_thread::sleep_for(loia::Duration::ms(1));
                 }
             }
@@ -1525,7 +1524,7 @@ private:
                 return;
             }
             if (!target->watchdog_barrier_done && !target->watchdog_barrier_path.empty() &&
-                !engrave::fs::exists(target->watchdog_barrier_path)) {
+                !loia::fs::exists(target->watchdog_barrier_path)) {
                 self->schedule_watchdog_fallback(loia::move(target), loia::Duration::ms(1));
                 return;
             }
@@ -1619,7 +1618,7 @@ private:
                         if (barrier_path.empty()) {
                             loia::this_thread::sleep_for(settle);
                         } else {
-                            while (!engrave::fs::exists(barrier_path)) {
+                            while (!loia::fs::exists(barrier_path)) {
                                 loia::this_thread::sleep_for(loia::Duration::ms(1));
                             }
                         }

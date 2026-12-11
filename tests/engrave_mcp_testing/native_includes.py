@@ -13,7 +13,7 @@ IMPORT_DIRECTIVE = re.compile(r'^\s*(?:export\s+)?import\s+("[^"]+"|<[^>]+>|[^;\
 EXPORT_MODULE_DECL = re.compile(r"^\s*export\s+module\s+([A-Za-z_][A-Za-z0-9_.]*)\s*;", re.MULTILINE)
 
 
-# STL headers banned in host code in favor of @loia and engrave.fs.
+# STL headers banned in host code in favor of Loia modules.
 FORBIDDEN_STL_HEADERS = frozenset(
     {
         "algorithm",

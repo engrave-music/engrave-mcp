@@ -1,7 +1,6 @@
 #include <loia/macros/test.h>
 
 import engrave;
-import engrave.fs;
 import engrave_mcp.host;
 import engrave_mcp.host_api_test_support;
 import engrave_mcp.json;
@@ -26,7 +25,7 @@ using music::json_obj;
 
 namespace {
 
-loia::String read(loia::StrView p) { return require_fs(engrave::fs::read_file_string(p), loia::format("cannot read {}", p)); }
+loia::String read(loia::StrView p) { return require_fs(loia::fs::read_file_string(p), loia::format("cannot read {}", p)); }
 
 } // namespace
 
@@ -55,7 +54,7 @@ TEST("HostApiTest/OnlyUncompressedScoreFilesMayExceedTheByteInputLimit") {
 
     ScratchDir scratch("host-api-input-limit");
     const auto write = [](loia::StrView p, loia::StrView bytes) {
-        require_fs(engrave::fs::write_file_string(p, bytes), loia::format("cannot write {}", p));
+        require_fs(loia::fs::write_file_string(p, bytes), loia::format("cannot write {}", p));
     };
 
     // Trailing whitespace after the root element keeps the score readable while passing the byte limit.
@@ -72,10 +71,10 @@ TEST("HostApiTest/OnlyUncompressedScoreFilesMayExceedTheByteInputLimit") {
 
     const auto compressed = scratch.child("large.mscz");
     write(compressed, archive);
-    require_fs(engrave::fs::resize_file(compressed, (8u * 1024 * 1024) + 1), "resize compressed");
+    require_fs(loia::fs::resize_file(compressed, (8u * 1024 * 1024) + 1), "resize compressed");
     error(api, "score_open", json_obj({{"path", path_text(compressed)}}), "ResourceLimit");
 
-    require_fs(engrave::fs::resize_file(large, (64u * 1024 * 1024) + 1), "resize large");
+    require_fs(loia::fs::resize_file(large, (64u * 1024 * 1024) + 1), "resize large");
     error(api, "score_open", json_obj({{"path", path_text(large)}}), "ResourceLimit");
 }
 
@@ -136,7 +135,7 @@ TEST("HostApi/ToolContractOpenDataAndRecovery") {
     const auto old = bytes.substr(0, *version_pos) + "version=\"4.50\"" + bytes.substr(*version_pos + 14);
     error(host, "score_open", json_obj({{"data", b64(old)}, {"format", "mscx"}}), "Unsupported");
     const auto old_path = scratch.child("old.mscx");
-    require_fs(engrave::fs::write_file_string(old_path, old), "write old_path");
+    require_fs(loia::fs::write_file_string(old_path, old), "write old_path");
     error(host, "score_open", json_obj({{"path", path_text(old_path)}}), "Unsupported");
     ok(host, "score_close", json_obj({{"document", linked_doc}}));
     error(host, "score_outline", json_obj({{"document", linked_doc}}), "NotFound");
@@ -146,7 +145,7 @@ TEST("HostApi/ToolContractOpenDataAndRecovery") {
 
     // Reject a genuinely corrupt score without damaging another open document.
     const auto corrupt_path = scratch.child("corrupt.mscx");
-    require_fs(engrave::fs::write_file_string(corrupt_path, "not a MuseScore score"), "write corrupt_path");
+    require_fs(loia::fs::write_file_string(corrupt_path, "not a MuseScore score"), "write corrupt_path");
     error(host, "score_open", json_obj({{"path", path_text(corrupt_path)}}), "InvalidInput");
     ok(host, "score_outline", json_obj({{"document", doc}}));
 
@@ -186,7 +185,7 @@ TEST("HostApi/ToolContractOpenDataAndRecovery") {
     const Json style = json_obj({{"op", "set_style"}, {"style", "staffDistance"}, {"value", 9.0}});
     ok(host, "score_edit", json_obj({{"document", recovery_doc}, {"ops", music::json_array({style})}}));
     ok(host, "score_close", json_obj({{"document", recovery_doc}}));
-    require_fs(engrave::fs::remove(corrupt_path), "remove corrupt_path");
+    require_fs(loia::fs::remove(corrupt_path), "remove corrupt_path");
 }
 
 TEST("HostApi/ToolContractRuntimeAssetsAndSoundFonts") {
@@ -195,10 +194,10 @@ TEST("HostApi/ToolContractRuntimeAssetsAndSoundFonts") {
     ScratchDir scratch("host-api-assets");
     const auto font_input = scratch.child("font.otf"), add_font_input = scratch.child("another.ttf"),
                sf_input = scratch.child("initial.sf3"), invalid_sf = scratch.child("invalid.sf2");
-    require_fs(engrave::fs::copy_file(engrave::fs::join(paths.assets, "fonts/petaluma/PetalumaScript.otf"), font_input), "copy font");
-    require_fs(engrave::fs::copy_file(engrave::fs::join(paths.assets, "fonts/FreeSerif.ttf"), add_font_input), "copy add_font");
-    require_fs(engrave::fs::copy_file(paths.original_sf, sf_input), "copy sf");
-    require_fs(engrave::fs::write_file_string(invalid_sf, "not a soundfont"), "write invalid_sf");
+    require_fs(loia::fs::copy_file(loia::path::join(paths.assets, "fonts/petaluma/PetalumaScript.otf"), font_input), "copy font");
+    require_fs(loia::fs::copy_file(loia::path::join(paths.assets, "fonts/FreeSerif.ttf"), add_font_input), "copy add_font");
+    require_fs(loia::fs::copy_file(paths.original_sf, sf_input), "copy sf");
+    require_fs(loia::fs::write_file_string(invalid_sf, "not a soundfont"), "write invalid_sf");
     engrave::EngineOptions options;
     options.resources = paths.assets;
     options.fonts = loia::Vec<loia::String>::of(font_input);
@@ -214,8 +213,8 @@ TEST("HostApi/ToolContractRuntimeAssetsAndSoundFonts") {
     CHECK(initial->soundfonts[0].source == sf_input);
     REQUIRE((initial_font != font_input && initial_sf != sf_input), "startup assets were not copied");
     const auto font_bytes = read(initial_font), sf_bytes = read(initial_sf);
-    require_fs(engrave::fs::write_file_string(font_input, "changed"), "overwrite font_input");
-    require_fs(engrave::fs::write_file_string(sf_input, "changed"), "overwrite sf_input");
+    require_fs(loia::fs::write_file_string(font_input, "changed"), "overwrite font_input");
+    require_fs(loia::fs::write_file_string(sf_input, "changed"), "overwrite sf_input");
     REQUIRE((read(initial_font) == font_bytes && read(initial_sf) == sf_bytes), "startup asset changed with caller input");
 
     const auto doc = json_at(ok(*host, "score_open", json_obj({{"path", path_text(paths.chordline_input)}})), "document");
@@ -233,14 +232,20 @@ TEST("HostApi/ToolContractRuntimeAssetsAndSoundFonts") {
     REQUIRE(bool(font_capture), "font capture failed");
     const auto new_font = font_capture->fonts[1];
     const auto new_font_bytes = read(new_font);
-    require_fs(engrave::fs::write_file_string(add_font_input, "changed"), "overwrite add_font_input");
+    require_fs(loia::fs::write_file_string(add_font_input, "changed"), "overwrite add_font_input");
     REQUIRE((read(new_font) == new_font_bytes && initial->fonts.size() == 1), "font snapshot changed");
     error(*host, "runtime_configure", json_obj({{"add_font", path_text(add_font_input)}}), "InvalidInput");
     REQUIRE((host->runtime_options()->fonts.size() == 2), "failed font change altered the selection");
-    ok(*host, "runtime_configure", json_obj({{"soundfonts", music::json_array({path_text(paths.replacement_sf)})}}));
+    const auto replacement_input = scratch.child("replacement.sf2");
+    require_fs(loia::fs::copy_file(paths.replacement_sf, replacement_input), "copy replacement");
+    const auto configured = ok(*host, "runtime_configure", json_obj({{"soundfonts", music::json_array({path_text(replacement_input)})}}));
+    require_fs(loia::fs::remove(replacement_input), "remove configured source");
     auto replacement = host->runtime_options();
     REQUIRE(bool(replacement), "soundfont capture failed");
     const auto selected_path = replacement->soundfonts[0].copy;
+    CHECK(configured["capabilities"]["soundfonts"][0].str_or() == path_text(selected_path));
+    CHECK(loia::path::filename(selected_path) == "replacement.sf2");
+    CHECK(!require_fs(loia::fs::status(selected_path), "stat selected SoundFont").is_writable_perm());
     REQUIRE((read(selected_path) == read(paths.replacement_sf)), "selected SoundFont bytes differ");
     error(*host, "runtime_configure", json_obj({{"soundfonts", music::json_array({path_text(invalid_sf)})}}), "InvalidInput");
     auto retained = host->runtime_options();
@@ -251,8 +256,8 @@ TEST("HostApi/ToolContractRuntimeAssetsAndSoundFonts") {
     REQUIRE(host->runtime_options()->fonts.size() == 2u);
 
     // Force the real rollback to fail when it tries to reopen the previous private copy.
-    require_fs(engrave::fs::set_read_only(selected_path, false), "unprotect previous SoundFont");
-    require_fs(engrave::fs::remove(selected_path), "remove previous SoundFont");
+    require_fs(loia::fs::set_read_only(selected_path, false), "unprotect previous SoundFont");
+    require_fs(loia::fs::remove(selected_path), "remove previous SoundFont");
     auto failed = host->configure(
         json_obj({{"add_font", path_text(add_font_input)}, {"soundfonts", music::json_array({path_text(paths.original_sf)})}}));
     CHECK(failed["error"]["code"].str_or() == "EngineFailure");
@@ -265,14 +270,14 @@ TEST("HostApi/ToolContractRuntimeAssetsAndSoundFonts") {
     CHECK(committed->fonts.size() == 2u);
 
     ok(*host, "runtime_configure", json_obj({{"soundfonts", music::make_array()}}));
-    REQUIRE((!engrave::fs::exists(initial_sf) && !engrave::fs::exists(selected_path)), "replaced assets survived selection removal");
+    REQUIRE((!loia::fs::exists(initial_sf) && !loia::fs::exists(selected_path)), "replaced assets survived selection removal");
     auto still_open = ok(*host, "score_outline", json_obj({{"document", doc}}));
     REQUIRE((json_at(still_open, "revision") == revision_before_assets), "runtime assets changed document revision");
     // Keep a document open: HostApi's destructor must close it before Engine.
     host = nullptr;
     host_slot.reset();
-    REQUIRE((!engrave::fs::exists(initial_font) && !engrave::fs::exists(initial_sf) && !engrave::fs::exists(new_font) &&
-             !engrave::fs::exists(selected_path)),
+    REQUIRE((!loia::fs::exists(initial_font) && !loia::fs::exists(initial_sf) && !loia::fs::exists(new_font) &&
+             !loia::fs::exists(selected_path)),
             "host did not release assets");
 }
 
@@ -284,23 +289,29 @@ TEST("HostApi/ToolContractLiveExportAndCancellation") {
     REQUIRE(made, "{}", made.error().message);
     auto &host = **made;
 
-    ok(host, "runtime_configure", json_obj({{"soundfonts", music::json_array({path_text(paths.replacement_sf)})}}));
+    const auto source = scratch.child("live.sf2");
+    require_fs(loia::fs::copy_file(paths.replacement_sf, source), "copy live SoundFont");
+    ok(host, "runtime_configure", json_obj({{"soundfonts", music::json_array({path_text(source)})}}));
+    require_fs(loia::fs::remove(source), "remove live SoundFont source");
+    const auto invalid_font = scratch.child("invalid.ttf");
+    require_fs(loia::fs::write_file_string(invalid_font, "invalid"), "write invalid text font");
+    error(host, "runtime_configure", json_obj({{"add_font", path_text(invalid_font)}, {"soundfonts", music::make_array()}}),
+          "InvalidInput");
     const auto retained = host.runtime_options();
     REQUIRE((retained && !retained->soundfonts.empty()), "soundfont capture failed");
     const auto selected_path = retained->soundfonts[0].copy;
     const Json phrase_lane = json_obj({{"measure", 1}, {"content", "Eb4"}});
 
-    const auto short_template = engrave::fs::join(paths.golden_root, "ghost_note.mscx");
+    const auto short_template = loia::path::join(paths.golden_root, "ghost_note.mscx");
     const auto export_doc = json_at(ok(host, "score_create", json_obj({{"template_path", path_text(short_template)}})), "document");
     REQUIRE(
         json_as<bool>(json_at(host.write_phrase(json_obj({{"document", export_doc}, {"lanes", music::json_array({phrase_lane})}})), "ok")));
-    loia::Vec<loia::String> selectors = loia::Vec<loia::String>::of(
-        paths.replacement_sf,
-        engrave::fs::join(engrave::fs::parent_path(paths.replacement_sf), ".", engrave::fs::filename(paths.replacement_sf)), selected_path,
-        loia::String(engrave::fs::filename(paths.replacement_sf)), loia::String(engrave::fs::stem(paths.replacement_sf)));
-    if (const auto cwd = engrave::fs::current_path()) {
-        if (const auto rel = engrave::fs::relative(paths.replacement_sf, *cwd); rel && !rel->empty()) {
-            selectors.push_back(*rel);
+    loia::Vec<loia::String> selectors =
+        loia::Vec<loia::String>::of(source, loia::path::join(loia::path::parent(source), ".", loia::path::filename(source)), selected_path,
+                                    loia::String(loia::path::filename(source)), loia::String(loia::path::stem(source)));
+    if (const auto cwd = loia::fs::current_path()) {
+        if (const auto rel = loia::path::lexically_relative(source, *cwd); !rel.empty()) {
+            selectors.push_back(rel);
         }
     }
     for (const auto &selector : selectors) {
@@ -319,9 +330,9 @@ TEST("HostApi/ToolContractLiveExportAndCancellation") {
                 if (!result) return loia::Unexpected(result.error());
                 return {};
             });
-        REQUIRE(rendered, "{}: {}", engrave::fs::to_generic(selector).c_str(), rendered.error().message.c_str());
+        REQUIRE(rendered, "{}: {}", loia::path::to_generic(selector).c_str(), rendered.error().message.c_str());
         CHECK(read(target).starts_with("RIFF"));
-        require_fs(engrave::fs::remove(target), "remove target");
+        require_fs(loia::fs::remove(target), "remove target");
     }
 
     const auto reject_tracks = [&](Json tracks, HostErrorCode code, loia::StrView message) {
@@ -342,7 +353,7 @@ TEST("HostApi/ToolContractLiveExportAndCancellation") {
         REQUIRE(!result);
         CHECK(result.error().code == code);
         CHECK(result.error().message == message);
-        CHECK(!engrave::fs::exists(target));
+        CHECK(!loia::fs::exists(target));
     };
     const Json unknown_font = json_obj({{"track", 0}, {"soundfont", "missing-font"}});
     reject_tracks(music::json_array(unknown_font), HostErrorCode::NOT_FOUND, "no SoundFont named 'missing-font'");
@@ -373,7 +384,7 @@ TEST("HostApi/ToolContractLiveExportAndCancellation") {
             return {};
         });
         REQUIRE(res, "{}: {}", music::json_enum_name(res.error().code), res.error().message.c_str());
-        CHECK(!engrave::fs::exists(cancel_target));
+        CHECK(!loia::fs::exists(cancel_target));
 
         const auto deadline_target = scratch.child("gate-deadline.pdf");
         auto deadline_req =
@@ -395,7 +406,7 @@ TEST("HostApi/ToolContractLiveExportAndCancellation") {
                 return {};
             });
         REQUIRE(dl_res, "{}: {}", music::json_enum_name(dl_res.error().code), dl_res.error().message.c_str());
-        CHECK(!engrave::fs::exists(deadline_target));
+        CHECK(!loia::fs::exists(deadline_target));
     }
     {
         const auto midi_target = scratch.child("bounded-export.mid");
@@ -412,7 +423,7 @@ TEST("HostApi/ToolContractLiveExportAndCancellation") {
             });
         REQUIRE(midi_res, "{}: {}", music::json_enum_name(midi_res.error().code), midi_res.error().message.c_str());
         CHECK(read(midi_target).starts_with("MThd"));
-        require_fs(engrave::fs::remove(midi_target), "remove midi_target");
+        require_fs(loia::fs::remove(midi_target), "remove midi_target");
 
         const auto midi_cancel_target = scratch.child("cancelled-export.mid");
         auto midi_cancel_req =
@@ -430,7 +441,7 @@ TEST("HostApi/ToolContractLiveExportAndCancellation") {
                 return {};
             });
         REQUIRE(cancel_res, "{}: {}", music::json_enum_name(cancel_res.error().code), cancel_res.error().message.c_str());
-        CHECK(!engrave::fs::exists(midi_cancel_target));
+        CHECK(!loia::fs::exists(midi_cancel_target));
 
         const auto midi_limit_target = scratch.child("over-limit-export.mid");
         auto midi_limit_req =
@@ -451,7 +462,7 @@ TEST("HostApi/ToolContractLiveExportAndCancellation") {
                 return {};
             });
         REQUIRE(limit_res, "{}: {}", music::json_enum_name(limit_res.error().code), limit_res.error().message.c_str());
-        CHECK(!engrave::fs::exists(midi_limit_target));
+        CHECK(!loia::fs::exists(midi_limit_target));
     }
     ok(host, "score_close", json_obj({{"document", export_doc}}));
 }

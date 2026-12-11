@@ -1,7 +1,6 @@
 module engrave_mcp.host;
 
 import engrave;
-import engrave.fs;
 import engrave_mcp.json;
 import engrave_mcp.publication;
 import engrave_mcp.registry;
@@ -83,17 +82,17 @@ int run_server(int argc, char **argv) {
             loia::eprintln("{}", exe_path.error().message);
             return 1;
         }
-        exe_dir = loia::String(engrave::fs::parent_path(*exe_path));
+        exe_dir = loia::String(loia::path::parent(*exe_path));
     } else if (cli->soundfont.empty()) {
         if (const auto exe_path = current_executable_path()) {
-            exe_dir = loia::String(engrave::fs::parent_path(*exe_path));
+            exe_dir = loia::String(loia::path::parent(*exe_path));
         }
     }
     engrave::EngineOptions options;
     if (cli->resources.empty()) {
-        options.resources = engrave::fs::join(exe_dir, "assets");
+        options.resources = loia::path::join(exe_dir, "assets");
     } else {
-        auto abs = engrave::fs::absolute(cli->resources);
+        auto abs = loia::fs::absolute(cli->resources);
         if (!abs) {
             loia::eprintln("{}", abs.error().message);
             return 1;
@@ -101,15 +100,15 @@ int run_server(int argc, char **argv) {
         options.resources = loia::move(*abs);
     }
     if (!cli->soundfont.empty()) {
-        auto abs = engrave::fs::absolute(cli->soundfont);
+        auto abs = loia::fs::absolute(cli->soundfont);
         if (!abs) {
             loia::eprintln("{}", abs.error().message);
             return 1;
         }
         options.soundfonts.push_back(loia::move(*abs));
     } else if (!exe_dir.empty()) {
-        const auto default_soundfont = engrave::fs::join(exe_dir, "soundfonts", "FluidR3Mono_GM.sf3");
-        if (engrave::fs::is_regular_file(default_soundfont)) {
+        const auto default_soundfont = loia::path::join(exe_dir, "soundfonts", "FluidR3Mono_GM.sf3");
+        if (loia::fs::is_regular_file(default_soundfont)) {
             options.soundfonts.push_back(default_soundfont);
         }
     }

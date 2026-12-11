@@ -24,10 +24,10 @@ MODULE_DEPS = {
         ":engrave_mcp_json",
         ":engrave_mcp_test_json",
         "@engrave//:engrave_api",
-        "@engrave//:engrave_fs",
         "@loia//:containers_seq",
         "@loia//:core",
         "@loia//:mem",
+        "@loia//:sys",
         "@loia//:text",
     ],
     "engrave_mcp_host_iface": [
@@ -35,7 +35,6 @@ MODULE_DEPS = {
         ":engrave_mcp_registry",
         ":engrave_mcp_types",
         "@engrave//:engrave_api",
-        "@engrave//:engrave_fs",
         "@loia//:containers_seq",
         "@loia//:core",
         "@loia//:json",
@@ -56,7 +55,6 @@ MODULE_DEPS = {
     ],
     "engrave_mcp_publication": [
         ":engrave_mcp_types",
-        "@engrave//:engrave_fs",
         "@loia//:core",
         "@loia//:sys",
         "@loia//:text",
@@ -104,8 +102,6 @@ MODULE_IMPL_DEPS = {
         ":engrave_mcp_registry",
         ":engrave_mcp_types",
         "@engrave//:engrave_api",
-        "@engrave//:engrave_fs",
-        "@engrave//:engrave_testing",
         "@loia//:alloc",
         "@loia//:containers_hash",
         "@loia//:containers_seq",
@@ -121,7 +117,6 @@ MODULE_IMPL_DEPS = {
         ":engrave_mcp_registry",
         ":engrave_mcp_types",
         "@loia//:json",
-        "@loia//:sys",
         "@loia//:test",
     ],
     "engrave_mcp_host_iface": [],
@@ -149,7 +144,6 @@ MODULE_IMPL_DEPS = {
         ":engrave_mcp_test_json",
         ":engrave_mcp_types",
         "@engrave//:engrave_api",
-        "@engrave//:engrave_fs",
         "@loia//:containers_seq",
         "@loia//:core",
         "@loia//:json",
@@ -161,9 +155,9 @@ MODULE_IMPL_DEPS = {
     ],
     "publication_test": [
         ":engrave_mcp_publication",
-        "@engrave//:engrave_fs",
         "@loia//:containers_seq",
         "@loia//:core",
+        "@loia//:sys",
         "@loia//:test",
         "@loia//:text",
     ],
@@ -189,7 +183,6 @@ MODULE_IMPL_DEPS = {
     "staging_test": [
         ":engrave_mcp_publication",
         ":engrave_mcp_types",
-        "@engrave//:engrave_fs",
         "@loia//:containers_hash",
         "@loia//:containers_seq",
         "@loia//:core",
@@ -247,7 +240,6 @@ SRC_IMPORTS = {
         ],
         "engrave_mcp/api_json.cpp": [
             "engrave",
-            "engrave.fs",
             "engrave_mcp.decode_internal",
             "engrave_mcp.host",
             "engrave_mcp.json",
@@ -256,12 +248,11 @@ SRC_IMPORTS = {
             "loia.core",
             "loia.json",
             "loia.reflect",
+            "loia.sys",
             "loia.text",
         ],
         "engrave_mcp/api_output.cpp": [
             "engrave",
-            "engrave.fs",
-            "engrave.testing",
             "engrave_mcp.decode_internal",
             "engrave_mcp.host",
             "engrave_mcp.json",
@@ -284,7 +275,6 @@ SRC_IMPORTS = {
         ],
         "engrave_mcp/async_session.cpp": [
             "engrave",
-            "engrave.fs",
             "engrave_mcp.host",
             "engrave_mcp.json",
             "engrave_mcp.registry",
@@ -307,7 +297,6 @@ SRC_IMPORTS = {
         ],
         "engrave_mcp/host_api.cpp": [
             "engrave",
-            "engrave.fs",
             "engrave_mcp.host",
             "engrave_mcp.json",
             "engrave_mcp.publication",
@@ -322,7 +311,6 @@ SRC_IMPORTS = {
             "loia.text",
         ],
         "engrave_mcp/mcp_transport.cpp": [
-            "engrave.fs",
             "engrave_mcp.host",
             "engrave_mcp.json",
             "engrave_mcp.registry",
@@ -357,7 +345,6 @@ SRC_IMPORTS = {
         ],
         "engrave_mcp/server_main.cpp": [
             "engrave",
-            "engrave.fs",
             "engrave_mcp.host",
             "engrave_mcp.json",
             "engrave_mcp.publication",
@@ -372,7 +359,6 @@ SRC_IMPORTS = {
     "engrave_mcp_host_api_test_support": {
         "engrave_mcp/tests/host_api_test_support.cpp": [
             "engrave",
-            "engrave.fs",
             "engrave_mcp.host",
             "engrave_mcp.host_api_test_support",
             "engrave_mcp.json",
@@ -399,7 +385,6 @@ SRC_IMPORTS = {
     },
     "engrave_mcp_publication": {
         "engrave_mcp/publication.cpp": [
-            "engrave.fs",
             "engrave_mcp.publication",
             "engrave_mcp.types",
             "loia.containers.seq",
@@ -457,7 +442,6 @@ SRC_IMPORTS = {
         ],
         "engrave_mcp/tests/host_api_contract_test.cpp": [
             "engrave",
-            "engrave.fs",
             "engrave_mcp.host",
             "engrave_mcp.host_api_test_support",
             "engrave_mcp.json",
@@ -486,7 +470,6 @@ SRC_IMPORTS = {
         ],
         "engrave_mcp/tests/host_api_export_test.cpp": [
             "engrave",
-            "engrave.fs",
             "engrave_mcp.host",
             "engrave_mcp.host_api_test_support",
             "engrave_mcp.json",
@@ -503,7 +486,6 @@ SRC_IMPORTS = {
         ],
         "engrave_mcp/tests/host_api_phrase_test.cpp": [
             "engrave",
-            "engrave.fs",
             "engrave_mcp.host",
             "engrave_mcp.host_api_test_support",
             "engrave_mcp.json",
@@ -512,6 +494,7 @@ SRC_IMPORTS = {
             "loia.containers.seq",
             "loia.core",
             "loia.json",
+            "loia.sys",
             "loia.test",
             "loia.text",
         ],
@@ -531,10 +514,10 @@ SRC_IMPORTS = {
     },
     "publication_test": {
         "engrave_mcp/tests/publication_test.cpp": [
-            "engrave.fs",
             "engrave_mcp.publication",
             "loia.containers.seq",
             "loia.core",
+            "loia.sys",
             "loia.test",
             "loia.text",
         ],
@@ -564,7 +547,6 @@ SRC_IMPORTS = {
     },
     "staging_test": {
         "engrave_mcp/tests/staging_test.cpp": [
-            "engrave.fs",
             "engrave_mcp.publication",
             "engrave_mcp.types",
             "loia.containers.hash",

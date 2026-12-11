@@ -5,8 +5,6 @@ module;
 module engrave_mcp.host;
 
 import engrave;
-import engrave.fs;
-import engrave.testing;
 import engrave_mcp.decode_internal;
 import engrave_mcp.json;
 import engrave_mcp.publication;
@@ -201,15 +199,24 @@ Result<void> check_export_options_for_format(const ExportOptionsWire &opts, Expo
     return {};
 }
 
-// Match the engine's lexical path comparison (ASCII case-insensitive on Windows).
+// MCP selectors accept lexical source paths, including Windows case variants.
 loia::String soundfont_path_key(loia::StrView path) {
-    auto key = engrave::fs::lexically_normal(path);
+    auto key = loia::path::lexically_normal(path);
 #if defined(_WIN32)
     for (char &c : key) c = loia::to_ascii_lower(c);
 #endif
     return key;
 }
 
+loia::String soundfont_source_key(loia::StrView path) {
+    if (!loia::path::is_absolute(path)) {
+        if (const auto absolute = loia::fs::absolute(path)) return soundfont_path_key(*absolute);
+    }
+    return soundfont_path_key(path);
+}
+
+// The engine sees the host's private files. Bind client paths and wire-level errors
+// here, including after a rollback that reopens a copy of a deleted source.
 struct SoundFontAliases {
     HashMap<loia::String, i32> sources, copies, names;
 
@@ -217,24 +224,19 @@ struct SoundFontAliases {
         for (usize i = 0; i < runtime.soundfonts.size(); ++i) {
             const auto &font = runtime.soundfonts[i];
             const auto index = static_cast<i32>(i);
-            sources.emplace(soundfont_path_key(font.source), index);
-            if (const auto abs = engrave::fs::absolute(font.source)) sources.emplace(soundfont_path_key(*abs), index);
+            sources.emplace(soundfont_source_key(font.source), index);
             copies.emplace(soundfont_path_key(font.copy), index);
-            names.emplace(loia::String(engrave::fs::filename(font.copy)), index);
-            names.emplace(loia::String(engrave::fs::stem(font.copy)), index);
+            names.emplace(loia::String(loia::path::filename(font.source)), index);
+            names.emplace(loia::String(loia::path::stem(font.source)), index);
         }
     }
 
     Result<i32> resolve(const loia::String &name, const RuntimeOptions &runtime) const {
         // The earliest configured path match wins, then the earliest filename or stem.
-        const auto key = soundfont_path_key(name);
         i32 first = max_i32;
-        if (const auto it = sources.find(key); it != sources.end()) first = it->second;
-        if (const auto abs = engrave::fs::absolute(name)) {
-            const auto it = sources.find(soundfont_path_key(*abs));
-            if (it != sources.end()) first = loia::min(first, it->second);
-        }
-        if (const auto it = copies.find(key); it != copies.end() && engrave::fs::path_equal(name, runtime.soundfonts[it->second].copy)) {
+        if (const auto it = sources.find(soundfont_source_key(name)); it != sources.end()) first = it->second;
+        if (const auto it = copies.find(soundfont_path_key(name));
+            it != copies.end() && loia::path::equal(name, runtime.soundfonts[it->second].copy)) {
             first = loia::min(first, it->second);
         }
         if (first != max_i32) return first;
@@ -294,7 +296,7 @@ Result<ExportRequest> decode_export(const Json &j) {
 
     const auto fmt = wire.format;
     result.destination.directory = fmt == ExportFormatWire::PNG || fmt == ExportFormatWire::SVG;
-    if (!engrave::fs::is_valid_utf8(wire.path)) return destination_error(invalid_error("path is not valid UTF-8"));
+    if (!loia::path::is_valid_utf8(wire.path)) return destination_error(invalid_error("path is not valid UTF-8"));
     result.destination.path = wire.path;
     result.destination.requested_path = loia::move(wire.path);
     if (result.destination.path.empty()) return destination_error(invalid_error("destination path is empty"));
@@ -409,13 +411,13 @@ struct StagingCleanup {
         if (hooks && !stage.empty()) {
             if (const auto barrier = loia::env::get("ENGRAVE_MCP_TEST_CLEANUP_BARRIER")) {
                 loia::eprintln("CLEANUP_BLOCKED");
-                while (!engrave::fs::exists(*barrier)) loia::this_thread::sleep_for(loia::Duration::ms(1));
+                while (!loia::fs::exists(*barrier)) loia::this_thread::sleep_for(loia::Duration::ms(1));
             }
         }
         if (hooks && !stage.empty() && loia::env::has("ENGRAVE_MCP_TEST_FAIL_CLEANUP")) {
             err = loia::IoError{.code = loia::IoErrorCode::PermissionDenied, .message = "Permission denied"};
         } else if (!stage.empty()) {
-            if (auto removed = engrave::fs::remove_all(stage); !removed) {
+            if (auto removed = loia::fs::remove_all(stage); !removed) {
                 err = loia::move(removed.error());
             }
         }
@@ -519,14 +521,14 @@ struct ExportContext {
             const auto status = output_path_status(request.destination.path);
             if (!status) return path_error(status.error(), cancelled);
             if (status->exists() && !status->is_directory()) return invalid_destination("destination must be a directory", cancelled);
-            auto abs = engrave::fs::absolute(request.destination.path);
+            auto abs = loia::fs::absolute(request.destination.path);
             if (!abs) {
-                if (abs.error().code == engrave::fs::ErrorCode::InvalidUtf8) return fail(invalid_resolved_error(), cancelled);
+                if (abs.error().code == loia::IoErrorCode::InvalidUtf8) return fail(invalid_resolved_error(), cancelled);
                 return fail(host_error(HostErrorCode::IO, abs.error().message), cancelled);
             }
-            auto resolved = engrave::fs::weakly_canonical(*abs);
+            auto resolved = loia::fs::weakly_canonical(*abs);
             if (!resolved) {
-                if (resolved.error().code == engrave::fs::ErrorCode::InvalidUtf8) return fail(invalid_resolved_error(), cancelled);
+                if (resolved.error().code == loia::IoErrorCode::InvalidUtf8) return fail(invalid_resolved_error(), cancelled);
                 return fail(host_error(HostErrorCode::IO, resolved.error().message), cancelled);
             }
             destination = loia::move(*resolved);
@@ -542,7 +544,7 @@ struct ExportContext {
             if (!status) return path_error(status.error(), cancelled);
             if (status->is_directory()) return invalid_destination("file destination is a directory", cancelled);
         }
-        const auto directory = request.destination.directory ? destination : loia::String(engrave::fs::parent_path(destination));
+        const auto directory = request.destination.directory ? destination : loia::String(loia::path::parent(destination));
         if (auto ok = require_output_directory(directory); !ok) return path_error(ok.error(), cancelled);
         if (hooks && loia::env::has("ENGRAVE_MCP_TEST_FAIL_STAGING")) {
             return fail(host_error(HostErrorCode::IO, "Injected staging directory failure"), cancelled);
@@ -560,12 +562,12 @@ struct ExportContext {
         if (bytes.size() > limits.output_bytes - total) {
             return loia::Unexpected(host_error(HostErrorCode::RESOURCE_LIMIT, "export exceeds output byte limit"));
         }
-        const auto target = request.destination.directory ? engrave::fs::join(destination, name) : destination;
+        const auto target = request.destination.directory ? loia::path::join(destination, name) : destination;
         if (auto ok = check_artifact_path(target); !ok) return loia::Unexpected(loia::move(ok.error()));
-        auto path = engrave::fs::join(cleanup.stage, name);
-        const auto written = engrave::fs::write_file_bytes(path, bytes);
+        auto path = loia::path::join(cleanup.stage, name);
+        const auto written = loia::fs::write_file_bytes(path, bytes);
         if (!written) return loia::Unexpected(host_error(HostErrorCode::IO, "cannot write staged output"));
-        const auto sz = engrave::fs::file_size(path);
+        const auto sz = loia::fs::file_size(path);
         if (!sz || *sz != bytes.size()) return loia::Unexpected(host_error(HostErrorCode::IO, "cannot write staged output"));
         total += bytes.size();
         staged.push_back({loia::move(path), {loia::String(mime), target, bytes.size()}});
@@ -579,9 +581,9 @@ struct ExportContext {
             const auto &test_path = request.destination.path;
             if (test_path.contains(".test-470-") && !conversion_entered) {
                 const bool converting = test_path.contains("converting");
-                const auto progress = engrave::testing::write470_progress();
-                if (progress.stage == (converting ? engrave::testing::Write470Progress::Stage::CONVERTING :
-                                                    engrave::testing::Write470Progress::Stage::SERIALIZING) &&
+                const auto progress = engrave::export_progress();
+                if (progress.stage ==
+                        (converting ? engrave::ExportProgress::Stage::CONVERTING : engrave::ExportProgress::Stage::SERIALIZING) &&
                     progress.units >= 2) {
                     conversion_entered = true;
                     loia::eprintln("WRITE470_{} units={}", converting ? "CONVERTING" : "SERIALIZING", progress.units);
@@ -597,7 +599,7 @@ struct ExportContext {
                     publication_gate.state_cv.wait(gate, [] { return publication_gate.closing.load(loia::MemoryOrder::Acquire); });
                     loia::eprintln("OWNER_OBSERVED_WRITE_FAILURE");
                 } else if (const auto barrier = loia::env::get("ENGRAVE_MCP_TEST_NONCOOPERATIVE_BARRIER"); barrier && !barrier->empty()) {
-                    while (!engrave::fs::exists(*barrier)) loia::this_thread::sleep_for(loia::Duration::ms(1));
+                    while (!loia::fs::exists(*barrier)) loia::this_thread::sleep_for(loia::Duration::ms(1));
                 } else if (const auto delay = loia::env::get("ENGRAVE_MCP_TEST_NONCOOPERATIVE_MS")) {
                     if (const auto parsed = loia::from_chars<i64>(*delay)) {
                         loia::this_thread::sleep_for(loia::Duration::ms(*parsed));
@@ -614,9 +616,9 @@ struct ExportContext {
             // "<destination>.release" exists or the export is cancelled.
             if (audio_running && !audio_held && test_path.contains(".test-audio-hold")) {
                 audio_held = true;
-                loia::eprintln("AUDIO_LANE_HOLD {}", detail::path_text(engrave::fs::filename(destination)));
+                loia::eprintln("AUDIO_LANE_HOLD {}", detail::path_text(loia::path::filename(destination)));
                 const auto release = destination + ".release";
-                while (!engrave::fs::exists(release) && !cancelled()) loia::this_thread::sleep_for(loia::Duration::ms(1));
+                while (!loia::fs::exists(release) && !cancelled()) loia::this_thread::sleep_for(loia::Duration::ms(1));
             }
         }
         return test_deadline || cancelled() || ExportTiming::Clock::now() - submitted >= limits.deadline;
@@ -668,7 +670,7 @@ struct ExportContext {
         if (hooks) {
             if (const auto barrier = loia::env::get("ENGRAVE_MCP_TEST_ADMISSION_BARRIER")) {
                 loia::eprintln("PUBLICATION_READY");
-                while (!engrave::fs::exists(*barrier)) loia::this_thread::sleep_for(loia::Duration::ms(1));
+                while (!loia::fs::exists(*barrier)) loia::this_thread::sleep_for(loia::Duration::ms(1));
             }
         }
         if (begin_publication) {
@@ -783,7 +785,7 @@ Result<Json> finish_audio_export(PreparedAudioExport prepared, FnRef<bool()> can
     auto &context = state->context;
     if (auto ok = context.check(cancelled); !ok) return context.fail(loia::move(ok.error()), cancelled);
     const auto start = ExportTiming::Clock::now();
-    const auto path = engrave::fs::join(context.cleanup.stage, "output");
+    const auto path = loia::path::join(context.cleanup.stage, "output");
     context.audio_running = true;
     const auto poll = [&] { return context.poll(cancelled); };
     auto audio = state->audio->run(path, engrave::FnRef<bool()>(poll));
@@ -791,7 +793,7 @@ Result<Json> finish_audio_export(PreparedAudioExport prepared, FnRef<bool()> can
     // Frees the Engine's audio render before any publication or report.
     state->audio.reset();
     if (!audio) return context.fail(api_error(audio.error()), cancelled);
-    const auto size = engrave::fs::file_size(path);
+    const auto size = loia::fs::file_size(path);
     if (!size || !audio->bytes || audio->bytes > state->limit || *size != audio->bytes) {
         return context.fail(host_error(HostErrorCode::ENGINE_FAILURE, "invalid audio byte count"), cancelled);
     }

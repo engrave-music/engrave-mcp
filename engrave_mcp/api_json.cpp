@@ -1,7 +1,6 @@
 module engrave_mcp.host;
 
 import engrave;
-import engrave.fs;
 import engrave_mcp.decode_internal;
 import engrave_mcp.json;
 import engrave_mcp.types;
@@ -9,6 +8,7 @@ import loia.containers.seq;
 import loia.core;
 import loia.json;
 import loia.reflect;
+import loia.sys;
 import loia.text;
 
 namespace music::api::json_wire {
@@ -343,7 +343,7 @@ Result<engrave::Value> value(loia::JsonRef j, engrave::ValueKind type, loia::Str
     return loia::Unexpected(invalid_error(loia::format("{}: incompatible value; expected {}", path, json_enum_name(type))));
 }
 
-loia::String path_text(loia::StrView p) { return engrave::fs::to_generic(p); }
+loia::String path_text(loia::StrView p) { return loia::path::to_generic(p); }
 
 } // namespace detail
 

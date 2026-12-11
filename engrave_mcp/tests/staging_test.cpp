@@ -9,7 +9,6 @@
 
 #include <loia/macros/test.h>
 
-import engrave.fs;
 import engrave_mcp.publication;
 import engrave_mcp.types;
 import loia.containers.hash;
@@ -22,8 +21,8 @@ import loia.text;
 namespace {
 
 #ifdef _WIN32
-engrave::fs::WideString to_wide_or_fail(loia::StrView path) {
-    auto wide = engrave::fs::to_wide(path);
+loia::fs::WideString to_wide_or_fail(loia::StrView path) {
+    auto wide = loia::fs::to_wide(path);
     if (!wide) {
         CHECK(false, "{}", wide.error().message.c_str());
         loia::panic(wide.error().message);
@@ -70,7 +69,7 @@ music::HashSet<loia::String> dacl_sids(loia::StrView path, bool *protected_dacl 
         LPWSTR raw = nullptr;
         CHECK(ConvertSidToStringSidW(reinterpret_cast<PSID>(&allowed->SidStart), &raw) != FALSE);
         if (raw) {
-            auto sid = engrave::fs::from_wide_z(raw);
+            auto sid = loia::fs::from_wide_z(raw);
             LocalFree(raw);
             CHECK(sid.has_value());
             if (sid) sids.insert(loia::move(*sid));
@@ -108,7 +107,7 @@ loia::String dacl_sddl(loia::StrView path) {
     CHECK(ConvertSecurityDescriptorToStringSecurityDescriptorW(descriptor, SDDL_REVISION_1, DACL_SECURITY_INFORMATION, &text, nullptr) !=
           FALSE);
     if (!text) return {};
-    auto sddl = engrave::fs::from_wide_z(text);
+    auto sddl = loia::fs::from_wide_z(text);
     LocalFree(text);
     if (!sddl) {
         CHECK(false, "{}", sddl.error().message.c_str());
@@ -156,12 +155,12 @@ void grant_users_full(loia::StrView path, bool protect = false) {
 }
 
 void check_publication_acl(loia::StrView parent) {
-    const auto directory = engrave::fs::join(parent, "publication");
-    REQUIRE(engrave::fs::create_directories(directory).is_ok());
-    const auto reference = engrave::fs::join(directory, "reference.pdf");
-    REQUIRE(engrave::fs::write_file_string(reference, "reference"));
-    const auto existing = engrave::fs::join(directory, "existing.pdf");
-    REQUIRE(engrave::fs::write_file_string(existing, "old"));
+    const auto directory = loia::path::join(parent, "publication");
+    REQUIRE(loia::fs::create_directories(directory).is_ok());
+    const auto reference = loia::path::join(directory, "reference.pdf");
+    REQUIRE(loia::fs::write_file_string(reference, "reference"));
+    const auto existing = loia::path::join(directory, "existing.pdf");
+    REQUIRE(loia::fs::write_file_string(existing, "old"));
     grant_users_full(existing);
     REQUIRE(dacl_sids(existing).contains("S-1-5-32-545"));
     const auto ordinary_before = dacl_sddl(existing);
@@ -169,32 +168,32 @@ void check_publication_acl(loia::StrView parent) {
     const auto stage_res = music::create_private_directory(directory);
     REQUIRE(stage_res, "{}", stage_res.error().message.c_str());
     const auto &stage = *stage_res;
-    const auto staged_new = engrave::fs::join(stage, "new");
-    REQUIRE(engrave::fs::write_file_string(staged_new, "new"));
-    const auto new_pdf = engrave::fs::join(directory, "new.pdf");
+    const auto staged_new = loia::path::join(stage, "new");
+    REQUIRE(loia::fs::write_file_string(staged_new, "new"));
+    const auto new_pdf = loia::path::join(directory, "new.pdf");
     const auto pub_new = music::publish_output(staged_new, new_pdf);
     REQUIRE(pub_new, "{}", pub_new.error().io.message.c_str());
     CHECK(dacl_sddl(new_pdf) == dacl_sddl(reference));
 
-    const auto staged_replacement = engrave::fs::join(stage, "replacement");
-    REQUIRE(engrave::fs::write_file_string(staged_replacement, "replacement"));
+    const auto staged_replacement = loia::path::join(stage, "replacement");
+    REQUIRE(loia::fs::write_file_string(staged_replacement, "replacement"));
     const auto pub_replacement = music::publish_output(staged_replacement, existing);
     REQUIRE(pub_replacement, "{}", pub_replacement.error().io.message.c_str());
     CHECK(dacl_sddl(existing) == ordinary_before);
 
-    const auto protected_existing = engrave::fs::join(directory, "protected.pdf");
-    REQUIRE(engrave::fs::write_file_string(protected_existing, "old protected"));
+    const auto protected_existing = loia::path::join(directory, "protected.pdf");
+    REQUIRE(loia::fs::write_file_string(protected_existing, "old protected"));
     grant_users_full(protected_existing, true);
     const auto protected_before = dacl_sddl(protected_existing);
-    const auto staged_protected = engrave::fs::join(stage, "protected");
-    REQUIRE(engrave::fs::write_file_string(staged_protected, "new protected"));
+    const auto staged_protected = loia::path::join(stage, "protected");
+    REQUIRE(loia::fs::write_file_string(staged_protected, "new protected"));
     const auto pub_protected = music::publish_output(staged_protected, protected_existing);
     REQUIRE(pub_protected, "{}", pub_protected.error().io.message.c_str());
     CHECK(dacl_sddl(protected_existing) == protected_before);
 }
 #else
 void check_private_acl(loia::StrView stage, bool = true) {
-    const auto st = engrave::fs::status(stage);
+    const auto st = loia::fs::status(stage);
     REQUIRE(st);
     CHECK((st->perms & 0700u) == 0700u);
     CHECK((st->perms & 0077u) == 0u);
@@ -223,17 +222,17 @@ TEST("Staging/WindowsPathGrammar") {
 #endif
 
 TEST("Staging/PrivateDirectoryAndPublicationAcl") {
-    const auto temp = engrave::fs::temp_directory_path();
+    const auto temp = loia::fs::temp_directory_path();
     REQUIRE(temp);
     const auto parent_res = music::unique_child_name(*temp, "engrave-staging-test-");
     REQUIRE(parent_res, "{}", parent_res.error().message.c_str());
     const auto &parent = *parent_res;
-    REQUIRE(engrave::fs::create_directories(parent).is_ok());
+    REQUIRE(loia::fs::create_directories(parent).is_ok());
 
     struct Cleanup {
         loia::String path;
 
-        ~Cleanup() { loia::ignore = engrave::fs::remove_all(path); }
+        ~Cleanup() { loia::ignore = loia::fs::remove_all(path); }
     } cleanup{parent};
 
 #ifndef _WIN32
@@ -246,9 +245,9 @@ TEST("Staging/PrivateDirectoryAndPublicationAcl") {
     REQUIRE(stage_res, "{}", stage_res.error().message.c_str());
     const auto &stage = *stage_res;
     check_private_acl(stage);
-    const auto probe = engrave::fs::join(stage, "probe");
-    REQUIRE(engrave::fs::write_file_string(probe, "probe"));
-    REQUIRE(engrave::fs::exists(probe));
+    const auto probe = loia::path::join(stage, "probe");
+    REQUIRE(loia::fs::write_file_string(probe, "probe"));
+    REQUIRE(loia::fs::exists(probe));
 #ifdef _WIN32
     check_private_acl(probe, false);
     check_publication_acl(parent);

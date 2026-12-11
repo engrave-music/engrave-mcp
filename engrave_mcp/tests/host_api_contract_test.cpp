@@ -1,7 +1,6 @@
 #include <loia/macros/test.h>
 
 import engrave;
-import engrave.fs;
 import engrave_mcp.host;
 import engrave_mcp.host_api_test_support;
 import engrave_mcp.json;

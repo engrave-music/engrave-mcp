@@ -5,7 +5,6 @@ module;
 module engrave_mcp.host;
 
 import engrave;
-import engrave.fs;
 import engrave_mcp.json;
 import engrave_mcp.publication;
 import engrave_mcp.registry;
@@ -96,53 +95,53 @@ struct AssetFile {
 
     ~AssetFile() {
         if (!file.empty()) {
-            loia::ignore = engrave::fs::set_read_only(file, false);
-            loia::ignore = engrave::fs::remove(file);
+            loia::ignore = loia::fs::set_read_only(file, false);
+            loia::ignore = loia::fs::remove(file);
         }
         if (!directory.empty()) {
-            loia::ignore = engrave::fs::remove(directory); // Only the private file and its directory, never a recursive deletion.
+            loia::ignore = loia::fs::remove(directory); // Only the private file and its directory, never a recursive deletion.
         }
     }
 };
 
 Result<loia::Box<AssetFile>> copy_asset(loia::StrView source) {
-    if (!engrave::fs::is_regular_file(source)) {
+    if (!loia::fs::is_regular_file(source)) {
         return loia::Unexpected(host_error(HostErrorCode::NOT_FOUND, "runtime asset is not a file: " + detail::path_text(source)));
     }
     auto result = loia::make_box<AssetFile>();
     result->source.assign(source);
-    const auto temp = engrave::fs::temp_directory_path();
+    const auto temp = loia::fs::temp_directory_path();
     if (!temp) return loia::Unexpected(host_error(HostErrorCode::IO, "cannot locate runtime asset directory: " + temp.error().message));
     for (i32 attempt = 0; attempt < unique_name_attempts; ++attempt) {
         auto dir = unique_child_name(*temp, "engrave-mcp-asset-");
         if (!dir) return loia::Unexpected(host_error(HostErrorCode::IO, "cannot allocate runtime asset directory: " + dir.error().message));
         result->directory = loia::move(*dir);
-        const auto created = engrave::fs::create_directory(result->directory);
+        const auto created = loia::fs::create_directory(result->directory);
         if (created.is_ok() && *created) break;
-        if (created.is_err() && created.error().code != engrave::fs::ErrorCode::AlreadyExists) {
+        if (created.is_err() && created.error().code != loia::IoErrorCode::AlreadyExists) {
             return loia::Unexpected(host_error(HostErrorCode::IO, "cannot create runtime asset directory: " + created.error().message));
         }
         result->directory.clear();
     }
     if (result->directory.empty()) return loia::Unexpected(host_error(HostErrorCode::IO, "cannot allocate runtime asset directory"));
-    result->file = engrave::fs::join(result->directory, engrave::fs::filename(source));
-    if (const auto copied = engrave::fs::copy_file(source, result->file, false); !copied) {
+    result->file = loia::path::join(result->directory, loia::path::filename(source));
+    if (const auto copied = loia::fs::copy_file(source, result->file, false); !copied) {
         return loia::Unexpected(host_error(HostErrorCode::IO, "cannot copy runtime asset: " + copied.error().message));
     }
-    if (const auto protected_ok = engrave::fs::set_read_only(result->file, true); !protected_ok) {
+    if (const auto protected_ok = loia::fs::set_read_only(result->file, true); !protected_ok) {
         return loia::Unexpected(host_error(HostErrorCode::IO, "cannot protect runtime asset copy: " + protected_ok.error().message));
     }
     return result;
 }
 
 Result<bool> same_asset(loia::StrView a, loia::StrView b) {
-    auto a_size = engrave::fs::file_size(a);
+    auto a_size = loia::fs::file_size(a);
     if (!a_size) return loia::Unexpected(host_error(HostErrorCode::IO, "cannot read retained font: " + a_size.error().message));
-    auto b_size = engrave::fs::file_size(b);
+    auto b_size = loia::fs::file_size(b);
     if (!b_size) return loia::Unexpected(host_error(HostErrorCode::IO, "cannot read retained font: " + b_size.error().message));
     if (*a_size != *b_size) return false;
-    auto left = engrave::fs::File::open(a, engrave::fs::OpenMode::Read);
-    auto right = engrave::fs::File::open(b, engrave::fs::OpenMode::Read);
+    auto left = loia::fs::File::open(a, loia::fs::OpenMode::Read);
+    auto right = loia::fs::File::open(b, loia::fs::OpenMode::Read);
     if (!left || !right) return loia::Unexpected(host_error(HostErrorCode::IO, "cannot open retained font"));
     loia::Array<u8, 65536> x{}, y{};
     for (;;) {
@@ -168,7 +167,7 @@ loia::Optional<u64> opt_revision(const loia::Optional<detail::WireRevision> &rev
 engrave::ScoreSel opt_score(const loia::Optional<engrave::ElementId> &excerpt) noexcept { return engrave::ScoreSel{excerpt}; }
 
 Result<void> check_utf8_path(loia::StrView path) {
-    if (!engrave::fs::is_valid_utf8(path)) return loia::Unexpected(invalid_error("path is not valid UTF-8"));
+    if (!loia::path::is_valid_utf8(path)) return loia::Unexpected(invalid_error("path is not valid UTF-8"));
     return {};
 }
 
@@ -290,22 +289,23 @@ Json operation_catalogue(loia::StrView requested) {
     return Json(loia::move(entries));
 }
 
-// Each asset has a private, read-only file in a unique OS temporary directory.
-// The host owns the private copies for the current engine selection.
+// These are the read-only, source-named paths reported to clients for this selection.
+// Engine::create borrows startup SoundFonts. The engine's replacement cache deduplicates
+// bytes across selections and remains live until shutdown, even after a selection is cleared.
+using AssetFiles = loia::Vec<loia::Box<AssetFile>>;
+
 struct RuntimeAssets {
-    loia::Vec<loia::Box<AssetFile>> fonts, soundfonts;
+    AssetFiles fonts, soundfonts;
 };
 
-engrave::EngineOptions build_asset_options(const engrave::EngineOptions &options, const RuntimeAssets &assets) {
-    auto result = options;
-    result.fonts.clear();
-    result.soundfonts.clear();
-    for (const auto &f : assets.fonts) result.fonts.push_back(f->file);
-    for (const auto &f : assets.soundfonts) result.soundfonts.push_back(f->file);
-    return result;
+loia::Vec<loia::String> asset_paths(const AssetFiles &assets) {
+    loia::Vec<loia::String> paths;
+    paths.reserve(assets.size());
+    for (const auto &asset : assets) paths.push_back(asset->file);
+    return paths;
 }
 
-Result<Json> build_runtime_info(engrave::Engine &engine, const engrave::EngineOptions &opts, ExportLimits limits,
+Result<Json> build_runtime_info(engrave::Engine &engine, const RuntimeAssets &assets, ExportLimits limits,
                                 const args_wire::RuntimeInfoArgs &args) {
     using args_wire::RuntimeScope;
     Json catalog = make_object();
@@ -347,10 +347,10 @@ Result<Json> build_runtime_info(engrave::Engine &engine, const engrave::EngineOp
         json_set(catalog, "instruments", Json(loia::move(instruments)));
     }
     auto caps = engine.capabilities();
-    caps.soundfonts = opts.soundfonts;
+    caps.soundfonts = asset_paths(assets.soundfonts);
     loia::JsonArray fonts;
-    fonts.reserve(opts.fonts.size());
-    for (const auto &path : opts.fonts) fonts.emplace_back(detail::path_text(path));
+    fonts.reserve(assets.fonts.size());
+    for (const auto &font : assets.fonts) fonts.emplace_back(detail::path_text(font->file));
     Json result = json_obj({{"ok", true},
                             {"tool_revision", "3"},
                             {"capabilities", encode(caps)},
@@ -370,15 +370,14 @@ Result<Json> build_runtime_info(engrave::Engine &engine, const engrave::EngineOp
 } // namespace
 
 struct HostApi::Impl {
-    Impl(loia::String session_nonce, engrave::EngineOptions opts, ExportLimits lim, RuntimeAssets asset_set,
-         loia::Box<engrave::Engine> eng) noexcept
-        : session(loia::move(session_nonce)), options(loia::move(opts)), limits(lim), assets(loia::move(asset_set)),
+    Impl(loia::String session_nonce, int sample_rate, ExportLimits lim, RuntimeAssets asset_set, loia::Box<engrave::Engine> eng) noexcept
+        : session(loia::move(session_nonce)), audio_sample_rate(sample_rate), limits(lim), assets(loia::move(asset_set)),
           engine(loia::move(eng)) {}
 
     loia::ThreadId owner = loia::this_thread::id();
     loia::String session;
     u64 next = 1;
-    engrave::EngineOptions options;
+    int audio_sample_rate;
     ExportLimits limits;
     loia::Optional<ValueCatalogue> catalogue;
     RuntimeAssets assets;
@@ -442,8 +441,6 @@ struct HostApi::Impl {
         return &*catalogue;
     }
 
-    engrave::EngineOptions asset_options() const { return build_asset_options(options, assets); }
-
     // Owner-thread check, then argument decoding, then fn(args) inside the error-envelope boundary.
     template <class Args, class Fn>
     Json run(const Json &j, Result<Args> (*decode)(const Json &), Fn &&fn) {
@@ -485,18 +482,20 @@ Result<loia::Box<HostApi>> HostApi::create(const engrave::EngineOptions &options
     }
     engrave::EngineOptions resolved_options = options;
     if (!options.resources.empty()) {
-        auto abs = engrave::fs::absolute(options.resources);
+        auto abs = loia::fs::absolute(options.resources);
         if (!abs) return loia::Unexpected(host_error(HostErrorCode::IO, abs.error().message));
         resolved_options.resources = loia::move(*abs);
     }
     if (!options.cache_dir.empty()) {
-        auto abs = engrave::fs::absolute(options.cache_dir);
+        auto abs = loia::fs::absolute(options.cache_dir);
         if (!abs) return loia::Unexpected(host_error(HostErrorCode::IO, abs.error().message));
         resolved_options.cache_dir = loia::move(*abs);
     }
-    LOIA_TRY_LET(auto engine, unwrap_engine(engrave::Engine::create(build_asset_options(resolved_options, assets))));
+    resolved_options.fonts = asset_paths(assets.fonts);
+    resolved_options.soundfonts = asset_paths(assets.soundfonts);
+    LOIA_TRY_LET(auto engine, unwrap_engine(engrave::Engine::create(resolved_options)));
     auto impl =
-        loia::make_box<Impl>(loia::move(session_nonce), loia::move(resolved_options), limits, loia::move(assets), loia::move(engine));
+        loia::make_box<Impl>(loia::move(session_nonce), resolved_options.audio_sample_rate, limits, loia::move(assets), loia::move(engine));
     return loia::make_box<HostApi>(PrivateTag{}, loia::move(impl));
 }
 
@@ -730,7 +729,7 @@ Json HostApi::drop_checkpoint(const Json &j) {
 
 Json HostApi::runtime_info(const Json &j) {
     return impl_->run(j, detail::decode_runtime_info, [&](args_wire::RuntimeInfoArgs &args) -> Result<Json> {
-        return build_runtime_info(*impl_->engine, impl_->asset_options(), impl_->limits, args);
+        return build_runtime_info(*impl_->engine, impl_->assets, impl_->limits, args);
     });
 }
 
@@ -754,26 +753,22 @@ Json HostApi::configure(const Json &j) {
         }
         // New copies stay local until the engine accepts them, so a refusal discards them and keeps the current set.
         const bool replace_soundfonts = args.soundfonts.has_value();
-        loia::Vec<loia::Box<AssetFile>> soundfonts;
-        loia::Vec<loia::String> previous_paths;
+        AssetFiles soundfonts;
         if (replace_soundfonts) {
-            loia::Vec<loia::String> paths;
             for (const auto &item : args.soundfonts.value()) {
                 LOIA_TRY_VOID(check_utf8_path(item.value));
                 LOIA_TRY_LET(auto f, copy_asset(item.value));
-                paths.push_back(f->file);
                 soundfonts.push_back(loia::move(f));
             }
-            for (const auto &previous : assets.soundfonts) previous_paths.push_back(previous->file);
-            LOIA_TRY_VOID(unwrap_engine(impl_->engine->set_soundfonts(paths)));
+            LOIA_TRY_VOID(unwrap_engine(impl_->engine->set_soundfonts(asset_paths(soundfonts))));
         }
         if (new_font) {
             auto applied = unwrap_engine(impl_->engine->add_font((*new_font)->file));
             if (!applied) {
                 if (replace_soundfonts) {
-                    auto restored = unwrap_engine(impl_->engine->set_soundfonts(previous_paths));
+                    auto restored = unwrap_engine(impl_->engine->set_soundfonts(asset_paths(assets.soundfonts)));
                     if (!restored) {
-                        // The engine still uses the replacement selection. Keep its backing files alive.
+                        // Report the selection the engine kept, with its corresponding public paths.
                         assets.soundfonts = loia::move(soundfonts);
                         return loia::Unexpected(
                             host_error(HostErrorCode::ENGINE_FAILURE,
@@ -786,7 +781,7 @@ Json HostApi::configure(const Json &j) {
         }
         if (replace_soundfonts) assets.soundfonts = loia::move(soundfonts);
         if (new_font) assets.fonts.push_back(loia::move(*new_font));
-        return build_runtime_info(*impl_->engine, impl_->asset_options(), impl_->limits, args_wire::RuntimeInfoArgs{});
+        return build_runtime_info(*impl_->engine, impl_->assets, impl_->limits, args_wire::RuntimeInfoArgs{});
     });
 }
 
@@ -810,7 +805,7 @@ Result<void> HostApi::with_document(loia::StrView token, loia::Optional<u64> exp
 
 Result<RuntimeOptions> HostApi::runtime_options() const {
     LOIA_TRY_VOID(impl_->check_thread());
-    RuntimeOptions result{.audio_sample_rate = impl_->options.audio_sample_rate};
+    RuntimeOptions result{.audio_sample_rate = impl_->audio_sample_rate};
     for (const auto &font : impl_->assets.fonts) result.fonts.push_back(font->file);
     for (const auto &font : impl_->assets.soundfonts) result.soundfonts.push_back({font->source, font->file});
     return result;
