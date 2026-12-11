@@ -14,6 +14,9 @@ build --per_file_copt=libflac[^/]*/src/libFLAC[+][+]/.*\.cpp$@-frtti
 build:linux --per_file_copt=harfbuzz[^/]*/src/.*\.cc$@-DHAVE_PTHREAD
 build --cxxopt=-DPUGIXML_NO_EXCEPTIONS
 build --cxxopt=-DPUGIXML_NO_STL
+# depprune's per-action unused_inputs_list wrapper costs more than it saves on clean builds;
+# off until module deps are derived from import lines.
+build --@loia//bazel:prune_module_inputs=false
 build --incompatible_strict_action_env
 build --experimental_disk_cache_gc_max_size=20G
 build --experimental_convenience_symlinks=ignore
