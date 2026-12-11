@@ -1,6 +1,7 @@
 load("@engrave//bazel:defs.bzl", "staged_binary_group", "win_manifest_library")
 load("@loia//bazel:cc_modules.bzl", "cc_module_binary", "cc_module_library")
 load("@rules_cc//cc:defs.bzl", "cc_library")
+load("//bazel:module_deps.bzl", "MODULE_DEPS", "MODULE_IMPL_DEPS", "SRC_IMPORTS")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -92,19 +93,13 @@ cc_module_library(
     srcs = ["engrave_mcp/terminal_diagnostic.cpp"],
     copts = HOST_BASE_COPTS,
     impl_copts = HOST_IMPL_COPTS,
-    implementation_deps = [":host_defines"],
+    implementation_deps = MODULE_IMPL_DEPS["engrave_mcp_types"] + [":host_defines"],
     interface = "engrave_mcp/modules/types.cppm",
     interface_copts = HOST_INTERFACE_COPTS,
     module_name = "engrave_mcp.types",
+    src_imports = SRC_IMPORTS["engrave_mcp_types"],
     two_phase = True,
-    deps = [
-        "@loia//:containers_hash",
-        "@loia//:core",
-        "@loia//:json_meta",
-        "@loia//:mem",
-        "@loia//:sys",
-        "@loia//:text",
-    ],
+    deps = MODULE_DEPS["engrave_mcp_types"],
 )
 
 cc_module_library(
@@ -112,10 +107,7 @@ cc_module_library(
     srcs = ["engrave_mcp/publication.cpp"],
     copts = HOST_BASE_COPTS,
     impl_copts = HOST_IMPL_COPTS,
-    implementation_deps = [
-        ":host_defines",
-        "@loia//:containers_seq",
-    ],
+    implementation_deps = MODULE_IMPL_DEPS["engrave_mcp_publication"] + [":host_defines"],
     interface = "engrave_mcp/modules/publication.cppm",
     interface_copts = HOST_INTERFACE_COPTS,
     linkopts = select({
@@ -123,13 +115,8 @@ cc_module_library(
         "//conditions:default": [],
     }),
     module_name = "engrave_mcp.publication",
-    deps = [
-        ":engrave_mcp_types",
-        "@engrave//:engrave_fs",
-        "@loia//:core",
-        "@loia//:sys",
-        "@loia//:text",
-    ],
+    src_imports = SRC_IMPORTS["engrave_mcp_publication"],
+    deps = MODULE_DEPS["engrave_mcp_publication"],
 )
 
 cc_module_library(
@@ -145,18 +132,9 @@ cc_module_library(
         "engrave_mcp/modules/json_wire.cppm": "engrave_mcp.json:wire",
         "engrave_mcp/modules/json_ops.cppm": "engrave_mcp.json:ops",
     },
+    src_imports = SRC_IMPORTS["engrave_mcp_json"],
     two_phase = True,
-    deps = [
-        ":engrave_mcp_types",
-        "@engrave//:engrave_api",
-        "@loia//:containers_hash",
-        "@loia//:containers_seq",
-        "@loia//:core",
-        "@loia//:json",
-        "@loia//:json_meta",
-        "@loia//:sys",
-        "@loia//:text",
-    ],
+    deps = MODULE_DEPS["engrave_mcp_json"],
 )
 
 cc_module_library(
@@ -167,21 +145,12 @@ cc_module_library(
     ],
     copts = HOST_BASE_COPTS,
     impl_copts = HOST_IMPL_COPTS,
-    implementation_deps = [
-        ":engrave_mcp_types",
-        "@engrave//:engrave_api",
-        "@loia//:containers_hash",
-        "@loia//:json",
-        "@loia//:sys",
-    ],
+    implementation_deps = MODULE_IMPL_DEPS["engrave_mcp_registry"],
     interface = "engrave_mcp/modules/registry.cppm",
     interface_copts = HOST_INTERFACE_COPTS,
     module_name = "engrave_mcp.registry",
-    deps = [
-        ":engrave_mcp_json",
-        "@loia//:core",
-        "@loia//:text",
-    ],
+    src_imports = SRC_IMPORTS["engrave_mcp_registry"],
+    deps = MODULE_DEPS["engrave_mcp_registry"],
 )
 
 cc_module_library(
@@ -195,19 +164,7 @@ cc_module_library(
         "engrave_mcp/modules/host_server.cppm": "engrave_mcp.host:server",
     },
     two_phase = True,
-    deps = [
-        ":engrave_mcp_json",
-        ":engrave_mcp_registry",
-        ":engrave_mcp_types",
-        "@engrave//:engrave_api",
-        "@engrave//:engrave_fs",
-        "@loia//:containers_seq",
-        "@loia//:core",
-        "@loia//:json",
-        "@loia//:mem",
-        "@loia//:sys",
-        "@loia//:text",
-    ],
+    deps = MODULE_DEPS["engrave_mcp_host_iface"],
 )
 
 cc_module_library(
@@ -218,20 +175,10 @@ cc_module_library(
     interface = "engrave_mcp/modules/decode_internal.cppm",
     interface_copts = HOST_INTERFACE_COPTS,
     module_name = "engrave_mcp.decode_internal",
+    src_imports = SRC_IMPORTS["engrave_mcp_decode_internal"],
     two_phase = True,
     visibility = ["//visibility:private"],
-    deps = [
-        ":engrave_mcp_host_iface",
-        ":engrave_mcp_json",
-        ":engrave_mcp_types",
-        "@engrave//:engrave_api",
-        "@loia//:containers_seq",
-        "@loia//:core",
-        "@loia//:json",
-        "@loia//:json_meta",
-        "@loia//:reflect",
-        "@loia//:text",
-    ],
+    deps = MODULE_DEPS["engrave_mcp_decode_internal"],
 )
 
 cc_module_library(
@@ -252,30 +199,10 @@ cc_module_library(
     ],
     copts = HOST_BASE_COPTS,
     impl_copts = HOST_IMPL_COPTS,
-    implementation_deps = [
-        ":engrave_mcp_decode_internal",
-        ":host_defines",
-        "@engrave//:engrave_testing",
-        "@loia//:reflect",
-    ],
+    implementation_deps = MODULE_IMPL_DEPS["engrave_mcp_host"] + [":host_defines"],
     linkopts = HOST_LINKOPTS,
-    deps = [
-        ":engrave_mcp_host_iface",
-        ":engrave_mcp_json",
-        ":engrave_mcp_publication",
-        ":engrave_mcp_registry",
-        ":engrave_mcp_types",
-        "@engrave",
-        "@engrave//:engrave_fs",
-        "@loia//:alloc",
-        "@loia//:containers_hash",
-        "@loia//:containers_seq",
-        "@loia//:core",
-        "@loia//:json",
-        "@loia//:mem",
-        "@loia//:sys",
-        "@loia//:text",
-    ],
+    src_imports = SRC_IMPORTS["engrave_mcp_host"],
+    deps = ["@engrave"],
 )
 
 cc_module_library(
@@ -284,20 +211,13 @@ cc_module_library(
     srcs = ["engrave_mcp/tests/test_json.cpp"],
     copts = HOST_BASE_COPTS,
     impl_copts = HOST_IMPL_COPTS,
-    implementation_deps = [
-        "@loia//:sys",
-        "@loia//:test",
-    ],
+    implementation_deps = MODULE_IMPL_DEPS["engrave_mcp_test_json"],
     interface = "engrave_mcp/modules/test_json.cppm",
     interface_copts = HOST_INTERFACE_COPTS,
     module_name = "engrave_mcp.test_json",
+    src_imports = SRC_IMPORTS["engrave_mcp_test_json"],
     visibility = ["//visibility:private"],
-    deps = [
-        ":engrave_mcp_json",
-        "@loia//:core",
-        "@loia//:json",
-        "@loia//:text",
-    ],
+    deps = MODULE_DEPS["engrave_mcp_test_json"],
 )
 
 cc_module_library(
@@ -306,28 +226,15 @@ cc_module_library(
     srcs = ["engrave_mcp/tests/host_api_test_support.cpp"],
     copts = HOST_BASE_COPTS,
     impl_copts = HOST_IMPL_COPTS,
-    implementation_deps = [
-        ":engrave_mcp_publication",
-        ":engrave_mcp_registry",
-        ":engrave_mcp_types",
-        "@loia//:json",
-        "@loia//:sys",
-        "@loia//:test",
-    ],
+    implementation_deps = MODULE_IMPL_DEPS["engrave_mcp_host_api_test_support"],
     interface = "engrave_mcp/modules/host_api_test_support.cppm",
     interface_copts = HOST_INTERFACE_COPTS,
     module_name = "engrave_mcp.host_api_test_support",
+    src_imports = SRC_IMPORTS["engrave_mcp_host_api_test_support"],
     visibility = ["//visibility:private"],
-    deps = [
+    deps = MODULE_DEPS["engrave_mcp_host_api_test_support"] + [
         ":engrave_mcp_host",
-        ":engrave_mcp_json",
-        ":engrave_mcp_test_json",
         "@engrave",
-        "@engrave//:engrave_fs",
-        "@loia//:containers_seq",
-        "@loia//:core",
-        "@loia//:mem",
-        "@loia//:text",
     ],
 )
 
@@ -336,12 +243,9 @@ cc_module_binary(
     srcs = ["engrave_mcp/tools/registry_dump.cpp"],
     copts = HOST_BASE_COPTS,
     impl_copts = HOST_IMPL_COPTS,
+    implementation_deps = MODULE_IMPL_DEPS["registry_dump"],
     linkopts = HOST_LINKOPTS,
-    deps = [
-        ":engrave_mcp_json",
-        ":engrave_mcp_registry",
-        "@loia//:sys",
-    ],
+    src_imports = SRC_IMPORTS["registry_dump"],
 )
 
 cc_module_binary(
@@ -350,22 +254,10 @@ cc_module_binary(
     srcs = ["engrave_mcp/tests/registry_test.cpp"],
     copts = HOST_BASE_COPTS,
     impl_copts = HOST_IMPL_COPTS,
+    implementation_deps = MODULE_IMPL_DEPS["registry_test"],
     linkopts = HOST_LINKOPTS,
-    deps = [
-        ":engrave_mcp_json",
-        ":engrave_mcp_registry",
-        ":engrave_mcp_test_json",
-        ":engrave_mcp_types",
-        "@engrave//:engrave_api",
-        "@loia//:containers_hash",
-        "@loia//:core",
-        "@loia//:json",
-        "@loia//:reflect",
-        "@loia//:sys",
-        "@loia//:test",
-        "@loia//:test_main",
-        "@loia//:text",
-    ],
+    src_imports = SRC_IMPORTS["registry_test"],
+    deps = ["@loia//:test_main"],
 )
 
 cc_module_binary(
@@ -373,7 +265,9 @@ cc_module_binary(
     srcs = ["engrave_mcp/main.cpp"],
     copts = HOST_BASE_COPTS,
     impl_copts = HOST_IMPL_COPTS,
+    implementation_deps = MODULE_IMPL_DEPS["engrave-mcp"],
     linkopts = HOST_LINKOPTS,
+    src_imports = SRC_IMPORTS["engrave-mcp"],
     deps = [":engrave_mcp_host"] + WIN_MANIFEST_DEPS,
 )
 
@@ -387,11 +281,10 @@ cc_module_binary(
     srcs = ["engrave_mcp/tests/main_test.cpp"],
     copts = HOST_BASE_COPTS,
     impl_copts = HOST_IMPL_COPTS,
+    implementation_deps = MODULE_IMPL_DEPS["engrave-mcp-test"],
     linkopts = HOST_LINKOPTS,
-    deps = [
-        ":engrave_mcp_host",
-        ":engrave_mcp_types",
-    ] + WIN_MANIFEST_DEPS,
+    src_imports = SRC_IMPORTS["engrave-mcp-test"],
+    deps = [":engrave_mcp_host"] + WIN_MANIFEST_DEPS,
 )
 
 alias(
@@ -412,24 +305,12 @@ cc_module_binary(
     ],
     copts = HOST_BASE_COPTS,
     impl_copts = HOST_IMPL_COPTS,
+    implementation_deps = MODULE_IMPL_DEPS["host_api_test"],
     linkopts = HOST_LINKOPTS,
+    src_imports = SRC_IMPORTS["host_api_test"],
     deps = [
         ":engrave_mcp_host",
-        ":engrave_mcp_host_api_test_support",
-        ":engrave_mcp_json",
-        ":engrave_mcp_registry",
-        ":engrave_mcp_test_json",
-        ":engrave_mcp_types",
         "@engrave",
-        "@engrave//:engrave_fs",
-        "@loia//:containers_seq",
-        "@loia//:core",
-        "@loia//:json",
-        "@loia//:mem",
-        "@loia//:reflect",
-        "@loia//:sys",
-        "@loia//:test",
-        "@loia//:text",
     ] + WIN_MANIFEST_DEPS,
 )
 
@@ -438,20 +319,11 @@ cc_module_binary(
     srcs = ["engrave_mcp/tests/staging_test.cpp"],
     copts = HOST_BASE_COPTS,
     impl_copts = HOST_IMPL_COPTS,
+    implementation_deps = MODULE_IMPL_DEPS["staging_test"],
     linkopts = HOST_LINKOPTS,
     local_defines = HOST_DEFINES,
-    deps = [
-        ":engrave_mcp_publication",
-        ":engrave_mcp_types",
-        "@engrave//:engrave_fs",
-        "@loia//:containers_hash",
-        "@loia//:containers_seq",
-        "@loia//:core",
-        "@loia//:sys",
-        "@loia//:test",
-        "@loia//:test_main",
-        "@loia//:text",
-    ],
+    src_imports = SRC_IMPORTS["staging_test"],
+    deps = ["@loia//:test_main"],
 )
 
 cc_module_binary(
@@ -459,16 +331,10 @@ cc_module_binary(
     srcs = ["engrave_mcp/tests/publication_test.cpp"],
     copts = HOST_BASE_COPTS,
     impl_copts = HOST_IMPL_COPTS,
+    implementation_deps = MODULE_IMPL_DEPS["publication_test"],
     linkopts = HOST_LINKOPTS + ["-Wl,--wrap=fsync"],
+    src_imports = SRC_IMPORTS["publication_test"],
     target_compatible_with = ["@platforms//os:linux"],
-    deps = [
-        ":engrave_mcp_publication",
-        "@engrave//:engrave_fs",
-        "@loia//:containers_seq",
-        "@loia//:core",
-        "@loia//:test",
-        "@loia//:text",
-    ],
 )
 
 staged_binary_group(

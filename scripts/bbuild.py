@@ -631,6 +631,50 @@ def _bazelrc_output_user_root(bazelrc: Path) -> Path | None:
     return result
 
 
+# (package root relative to the host checkout, label prefix in a host-workspace query, regenerate hint)
+MODULE_DEPS_PACKAGES = (
+    (".", "//", "python vendor/engrave/tools/gen_module_deps.py --package-root ."),
+    ("vendor/engrave", "@engrave//", "python tools/gen_module_deps.py --package-root ."),
+)
+
+
+def run_module_deps(
+    py_exe: str,
+    root: Path,
+    bazel: str,
+    startup_flags: Sequence[str],
+    query_flags: Sequence[str],
+    env: dict[str, str],
+    *,
+    check: bool,
+) -> int:
+    """Regenerate (or --check) bazel/module_deps.bzl of the host and engine packages through one Bazel server."""
+    generator = root / "vendor/engrave/tools/gen_module_deps.py"
+    for package_root, package, hint in MODULE_DEPS_PACKAGES:
+        cmd = [
+            py_exe,
+            str(generator),
+            "--package-root",
+            str(root / package_root),
+            "--package",
+            package,
+            "--workspace",
+            str(root),
+            "--bazel",
+            bazel,
+            "--regenerate-hint",
+            hint,
+            "--quiet",
+            *(f"--startup-arg={flag}" for flag in startup_flags),
+            *(f"--query-arg={flag}" for flag in query_flags),
+            *(["--check"] if check else []),
+        ]
+        rc = subprocess.call(cmd, cwd=root, env=env)
+        if rc != 0:
+            return rc
+    return 0
+
+
 def profile_output_base(root: Path, profile: str) -> Path | None:
     # Keep release on Bazel's default output_base to preserve warm caches and tooling defaults;
     # give non-release profiles dedicated bases so switching profiles keeps analysis caches hot.
@@ -661,7 +705,12 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Run `bazel shutdown` before pruning so no background server writes to the cache",
     )
-    parser.add_argument("action", choices=("build", "preload", "compdb", "fetch", "clean", "prune-cache"))
+    parser.add_argument(
+        "action",
+        choices=("build", "preload", "compdb", "fetch", "clean", "prune-cache", "module-deps"),
+        help="module-deps regenerates bazel/module_deps.bzl of the host and engine (build does this first)",
+    )
+    parser.add_argument("--check", action="store_true", help="module-deps: fail when a generated file is stale")
     parser.add_argument("targets", nargs="*")
     args = parser.parse_intermixed_args(argv)
 
@@ -766,11 +815,22 @@ def main(argv: list[str] | None = None) -> int:
 
     py = pixi_prefix / ("python.exe" if os.name == "nt" else "bin/python")
     py_exe = str(py) if py.is_file() else sys.executable
+    query_flags = [
+        flag
+        for flag in common_flags
+        if flag.startswith(("--repository_cache=", "--repo_contents_cache=", "--repo_env="))
+    ]
+    if args.action == "module-deps":
+        return run_module_deps(py_exe, root, bazel, startup_flags, query_flags, env, check=args.check)
+
     rc = subprocess.call(
         [py_exe, str(root / "scripts/check_native_includes.py"), "--engine-source", str(root / "vendor/engrave")],
         cwd=root,
         env=env,
     )
+    if rc != 0:
+        return rc
+    rc = run_module_deps(py_exe, root, bazel, startup_flags, query_flags, env, check=False)
     if rc != 0:
         return rc
 

@@ -80,11 +80,19 @@ if __name__ == "__main__":
     args = sys.argv[1:]
     project = Path(__file__).resolve().parents[1]
     root, prefix, needs_host_build = resolve_dispatch_prefix(args, project)
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--profile", default="release")
+    parser.add_argument("--goldens-only", action="store_true")
+    parsed, _ = parser.parse_known_args(args)
+    if not any(arg in ("-h", "--help") for arg in args):
+        # Generated module deps of the host and engine packages must match their import declarations.
+        checked = subprocess.call(
+            [sys.executable, str(project / "scripts/bbuild.py"), "--profile", parsed.profile, "module-deps", "--check"],
+            cwd=project,
+        )
+        if checked:
+            sys.exit(checked)
     if needs_host_build:
-        parser = argparse.ArgumentParser(add_help=False)
-        parser.add_argument("--profile", default="release")
-        parser.add_argument("--goldens-only", action="store_true")
-        parsed, _ = parser.parse_known_args(args)
         built = subprocess.call(
             [
                 sys.executable,

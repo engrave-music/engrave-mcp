@@ -1,0 +1,26 @@
+{
+  "$comment": "Inputs of vendor/engrave/tools/gen_module_deps.py for the host package: providers of modules from other repositories.",
+  "externals": {
+    "engrave": "@engrave//:engrave_api",
+    "engrave.fs": "@engrave//:engrave_fs",
+    "engrave.testing": "@engrave//:engrave_testing",
+    "loia": "@loia",
+    "loia.alloc": "@loia//:alloc",
+    "loia.compare": "@loia//:compare",
+    "loia.containers": "@loia//:containers",
+    "loia.containers.hash": "@loia//:containers_hash",
+    "loia.containers.seq": "@loia//:containers_seq",
+    "loia.containers.tree": "@loia//:containers_tree",
+    "loia.core": "@loia//:core",
+    "loia.initializer_list": "@loia//:initializer_list",
+    "loia.json": "@loia//:json",
+    "loia.json_meta": "@loia//:json_meta",
+    "loia.mem": "@loia//:mem",
+    "loia.new_ops": "@loia//:new_ops",
+    "loia.reflect": "@loia//:reflect",
+    "loia.sys": "@loia//:sys",
+    "loia.test": "@loia//:test",
+    "loia.text": "@loia//:text",
+    "loia.xml": "@loia//:xml"
+  }
+}
