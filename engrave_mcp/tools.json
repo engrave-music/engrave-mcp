@@ -1514,6 +1514,10 @@
               "minimum": 36,
               "type": "integer"
             },
+            "fail_on_loss": {
+              "description": "MSCX/MSCZ with native_version 4.70 only. Refuse export on degradation warnings. Defaults to false.",
+              "type": "boolean"
+            },
             "first_page": {
               "maximum": 2147483647,
               "minimum": 0,

@@ -19,6 +19,41 @@ from engrave_mcp_testing.process_client import Client, export_args
 from engrave_testing.golden import describe_pdf
 
 
+def check_fail_on_loss(c: Client, out: Path) -> None:
+    fixtures = REPO_ROOT / "vendor/engrave/engrave/tests/data/write470"
+    doc = c.tool("score_open", {"path": str(fixtures / "four_flutes.mscx")})["document"]
+    target = out / "four-flutes.mscz"
+    args = export_args(doc, "mscz", target)
+    args["options"] = {"native_version": "4.70", "fail_on_loss": False}
+    warnings = c.tool("score_export", args)["export_warnings"]
+    assert len(warnings) == 4 and all(w["code"] == "B470_INSTRUMENT_GROUP_NAME_DROPPED" for w in warnings)
+    assert zipfile.is_zipfile(target)
+
+    args["options"]["fail_on_loss"] = True
+    target.write_bytes(b"original")
+    for existing in (True, False):
+        if not existing:
+            target.unlink()
+        error = c.tool("score_export", args, False)["error"]
+        assert error["code"] == "Unsupported", error
+        assert "fail_on_loss" in error["message"] and "export_score_with_warnings" not in error["message"]
+        assert error["export_warnings"] == warnings
+        assert not error.get("published_artifacts")
+        assert target.read_bytes() == b"original" if existing else not target.exists()
+        assert not list(out.glob(".engrave-stage-*"))
+    c.tool("score_close", {"document": doc})
+
+    # Invalid ties always refuse export, even when loss would otherwise be allowed.
+    doc = c.tool("score_open", {"path": str(fixtures / "ties_mismatched.mscx")})["document"]
+    args = export_args(doc, "mscz", out / "invalid-ties.mscz")
+    args["options"] = {"native_version": "4.70"}
+    failure = c.tool("score_export", args, False)["error"]
+    assert failure["code"] == "Unsupported" and failure["export_warnings"][0]["code"] == "B470_INVALID_TIE"
+    args["options"]["fail_on_loss"] = True
+    assert c.tool("score_export", args, False)["error"] == failure
+    c.tool("score_close", {"document": doc})
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--binary", type=Path, required=True)
@@ -121,6 +156,7 @@ def main():
         assert failure["error"]["code"] == "Unsupported", failure
         assert "export_warnings" in failure["error"]
         assert not (out / "refused.mscz").exists()
+        check_fail_on_loss(c, out)
         positions = out / "positions.json"
         c.tool(
             "score_export",

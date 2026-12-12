@@ -310,11 +310,17 @@ Json track_array_schema() {
     return schema_array(object_from(fields, {"track"}));
 }
 
+Json fail_on_loss_schema() {
+    return described(boolean_schema(),
+                     "MSCX/MSCZ with native_version 4.70 only. Refuse export on degradation warnings. Defaults to false.");
+}
+
 Json export_options_schema() {
     static constexpr FieldSpec fields[] = {
         {"midi_expand_repeats", boolean_schema},
         {"midi_rpns", boolean_schema},
         {"native_version", text_schema},
+        {"fail_on_loss", fail_on_loss_schema},
         {"first_page", idx_schema},
         {"last_page", last_page_schema},
         {"dpi", dpi_schema},

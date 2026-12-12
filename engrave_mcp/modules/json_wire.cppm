@@ -251,6 +251,7 @@ struct ExportOptionsWire {
     loia::Optional<bool> midi_expand_repeats{};
     loia::Optional<bool> midi_rpns{};
     loia::Optional<loia::String> native_version{};
+    loia::Optional<bool> fail_on_loss{};
     loia::Optional<i32> first_page{};
     loia::Optional<i32> last_page{};
     loia::Optional<i32> dpi{};

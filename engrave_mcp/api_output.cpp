@@ -182,6 +182,12 @@ Result<void> check_export_options_for_format(const ExportOptionsWire &opts, Expo
     if (opts.midi_expand_repeats.has_value() && !is_midi) return unsupported("midi_expand_repeats");
     if (opts.midi_rpns.has_value() && !is_midi) return unsupported("midi_rpns");
     if (opts.native_version.has_value() && !is_native) return unsupported("native_version");
+    if (opts.fail_on_loss.has_value()) {
+        if (!is_native) return unsupported("fail_on_loss");
+        if (!opts.native_version || *opts.native_version != "4.70") {
+            return loia::Unexpected(invalid_error("options.fail_on_loss: expected options.native_version to be 4.70"));
+        }
+    }
     if (opts.dpi.has_value() && !is_png) return unsupported("dpi");
     if (opts.transparent.has_value() && !is_png) return unsupported("transparent");
     if (opts.first_page.has_value() && !is_render) return unsupported("first_page");
@@ -317,6 +323,7 @@ Result<ExportRequest> decode_export(const Json &j) {
             if (opts->midi_expand_repeats.has_value()) o.midi_expand_repeats = opts->midi_expand_repeats.value();
             if (opts->midi_rpns.has_value()) o.midi_rpns = opts->midi_rpns.value();
             if (opts->native_version.has_value()) o.native_version = opts->native_version.value();
+            if (opts->fail_on_loss.has_value()) o.fail_on_loss = opts->fail_on_loss.value();
         }
     } else if (const auto render_fmt = render_format(fmt)) {
         result.kind = ExportKind::RENDER;
@@ -825,7 +832,15 @@ Result<Json> live_export(engrave::Document &document, const ExportRequest &reque
         auto options = request.score_options;
         options.capture = capture;
         auto output = document.export_score_with_warnings(options);
-        if (!output) return fail(api_error(output.error()));
+        if (!output) {
+            auto error = api_error(output.error());
+            // Hard 4.70 refusals also carry warnings. Only replace the engine's C++ API hint.
+            if (options.fail_on_loss && error.code == HostErrorCode::UNSUPPORTED && !error.export_warnings.empty() &&
+                error.message == "this export has warnings; use export_score_with_warnings") {
+                error.message = "4.70 export refused because fail_on_loss is set";
+            }
+            return fail(loia::move(error));
+        }
         timing.add("engine_call", start);
         context.warnings = loia::move(output->warnings);
         const char *mime = "audio/midi";

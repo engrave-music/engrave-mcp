@@ -94,6 +94,14 @@ def check_typed_fields(by_name):
     long_text = "A" * 4097
     int32_max = 2_147_483_647
     export = by_name["score_export"]
+    native = {"document": document, "format": "mscx", "path": "out.mscx"}
+    export.validate({**native, "options": {"native_version": "4.70"}})
+    check_values(
+        export,
+        lambda v: {**native, "options": {"native_version": "4.70", "fail_on_loss": v}},
+        [False, True],
+        [0, 1, "true", None],
+    )
     wav = {"document": document, "format": "wav", "path": "out.wav"}
     check_values(
         export, lambda v: {**wav, "options": {"tracks": [v]}}, [{"track": 0}], [{"track": 0, "preset": "piano"}]

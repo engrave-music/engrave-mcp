@@ -78,6 +78,90 @@ TEST("HostApiTest/OnlyUncompressedScoreFilesMayExceedTheByteInputLimit") {
     error(api, "score_open", json_obj({{"path", path_text(large)}}), "ResourceLimit");
 }
 
+TEST("HostApi/FailOnLossRequiresNative470") {
+    const auto reject = [](loia::StrView format, const Json &options, loia::StrView reason) {
+        const auto request =
+            music::api::decode_export(json_obj({{"document", "doc"}, {"format", format}, {"path", "out"}, {"options", options}}));
+        REQUIRE(!request);
+        CHECK(request.error().code == HostErrorCode::INVALID_ARGUMENT);
+        CHECK(request.error().message.contains(reason), "{}", request.error().message);
+    };
+    constexpr bool flags[] = {false, true};
+    for (bool flag : flags) {
+        reject("mscx", json_obj({{"fail_on_loss", flag}}), "options.fail_on_loss: expected options.native_version to be 4.70");
+        reject("mscz", json_obj({{"native_version", "5.00"}, {"fail_on_loss", flag}}), "options.fail_on_loss");
+        reject("musicxml", json_obj({{"fail_on_loss", flag}}), "options.fail_on_loss: unsupported for musicxml");
+        reject("pdf", json_obj({{"fail_on_loss", flag}}), "options.fail_on_loss: unsupported for pdf");
+        reject("wav", json_obj({{"fail_on_loss", flag}}), "options.fail_on_loss: unsupported for wav");
+    }
+    reject("mscx", json_obj({{"native_version", "4.70"}, {"fail_on_loss", "true"}}), "fail_on_loss");
+}
+
+TEST("HostApi/Native470FailOnLoss") {
+    REQUIRE(g_args.size() == 4u);
+    HostApiTest fx;
+    auto &host = fx.session();
+    ScratchDir scratch("host-api-470");
+    const auto fixtures = loia::path::lexically_normal(loia::path::join(g_args[3], "../../engrave/tests/data/write470"));
+    const auto open = [&](loia::StrView name) {
+        return json_at(ok(host, "score_open", json_obj({{"path", path_text(loia::path::join(fixtures, name))}})), "document");
+    };
+    const auto run = [&](const Json &doc, const loia::String &target, const Json &options) {
+        const auto request =
+            music::api::decode_export(json_obj({{"document", doc}, {"format", "mscx"}, {"path", path_text(target)}, {"options", options}}));
+        if (!request) return music::api::error_envelope(request.error());
+        Json report;
+        const auto result = host.with_document(request->document, {}, [&](engrave::Document &document) -> music::api::Result<void> {
+            music::api::ExportTiming timing("test", target);
+            auto output =
+                music::api::live_export(document, *request, {}, [] { return false; }, music::api::ExportTiming::Clock::now(), timing);
+            if (!output) return loia::Unexpected(loia::move(output.error()));
+            report = loia::move(*output);
+            return {};
+        });
+        return result ? loia::move(report) : music::api::error_envelope(result.error());
+    };
+
+    const auto defaults = json_obj({{"native_version", "4.70"}});
+    const auto lenient = json_obj({{"native_version", "4.70"}, {"fail_on_loss", false}});
+    const auto strict = json_obj({{"native_version", "4.70"}, {"fail_on_loss", true}});
+    const auto lossy = open("four_flutes.mscx");
+    const auto first = scratch.child("default.mscx"), second = scratch.child("lenient.mscx");
+    const auto baseline = run(lossy, first, defaults);
+    REQUIRE(json_at(baseline, "ok") == true);
+    const auto &warnings = json_at(baseline, "export_warnings");
+    REQUIRE(warnings.size() == 4u);
+    CHECK(warnings[0]["code"].str_or() == "B470_INSTRUMENT_GROUP_NAME_DROPPED");
+    const auto allowed = run(lossy, second, lenient);
+    REQUIRE(json_at(allowed, "ok") == true);
+    CHECK(json_at(allowed, "export_warnings") == warnings);
+    CHECK(!read(first).empty());
+    CHECK(read(second) == read(first));
+
+    const auto target = scratch.child("strict.mscx");
+    const auto check_refusal = [&] {
+        const auto refused = run(lossy, target, strict);
+        REQUIRE(json_at(refused, "ok") == false);
+        const auto &failure = json_at(refused, "error");
+        CHECK(json_at(failure, "code") == "Unsupported");
+        CHECK(json_at(failure, "message") == "4.70 export refused because fail_on_loss is set");
+        CHECK(json_at(failure, "export_warnings") == warnings);
+    };
+    check_refusal();
+    CHECK(!loia::fs::exists(target));
+    require_fs(loia::fs::write_file_string(target, "original"), "write existing destination");
+    check_refusal();
+    CHECK(read(target) == "original");
+
+    const auto clean = open("minimal.mscx");
+    const auto normal = run(clean, first, defaults);
+    REQUIRE(json_at(normal, "ok") == true);
+    const auto safe = run(clean, target, strict);
+    REQUIRE(json_at(safe, "ok") == true);
+    CHECK(json_at(safe, "export_warnings") == music::make_array());
+    CHECK(read(target) == read(first));
+}
+
 TEST("HostApi/UnsupportedAudioPreset") {
     auto request = music::api::decode_export(
         json_obj({{"document", "doc"},
