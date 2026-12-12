@@ -411,15 +411,10 @@ struct Artifact {
     u64 size = 0;
 };
 
-struct SoundFontAsset {
-    loia::String source;
-    loia::String copy;
-};
-
 struct RuntimeOptions {
     int audio_sample_rate = engrave::EngineOptions{}.audio_sample_rate;
     loia::Vec<loia::String> fonts;
-    loia::Vec<SoundFontAsset> soundfonts;
+    loia::Vec<engrave::SoundFontInfo> soundfonts;
 };
 
 // Strict full decode, including option/format and destination compatibility.
@@ -505,6 +500,9 @@ public:
 
     // Current private asset paths; valid until the next owner-thread runtime change.
     Result<RuntimeOptions> runtime_options() const;
+
+    // Owner thread, after the audio lane releases its PreparedAudio.
+    void drain_soundfonts();
 
 private:
     loia::Box<Impl> impl_;

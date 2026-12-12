@@ -209,13 +209,21 @@ TEST("HostApi/ToolContractRuntimeAssetsAndSoundFonts") {
     auto initial = host->runtime_options();
     REQUIRE(bool(initial), "initial capture failed");
     REQUIRE((initial->fonts.size() == 1 && initial->soundfonts.size() == 1), "startup assets absent");
-    const auto initial_font = initial->fonts[0], initial_sf = initial->soundfonts[0].copy;
-    CHECK(initial->soundfonts[0].source == sf_input);
+    const auto initial_font = initial->fonts[0], initial_sf = initial->soundfonts[0].retained_path;
+    CHECK(initial->soundfonts[0].source_path == sf_input);
     REQUIRE((initial_font != font_input && initial_sf != sf_input), "startup assets were not copied");
+    CHECK(loia::path::filename(initial_sf) == "initial.sf3");
+    CHECK(!require_fs(loia::fs::status(initial_sf), "stat startup SoundFont").is_writable_perm());
     const auto font_bytes = read(initial_font), sf_bytes = read(initial_sf);
     require_fs(loia::fs::write_file_string(font_input, "changed"), "overwrite font_input");
     require_fs(loia::fs::write_file_string(sf_input, "changed"), "overwrite sf_input");
+    require_fs(loia::fs::remove(sf_input), "remove startup source");
     REQUIRE((read(initial_font) == font_bytes && read(initial_sf) == sf_bytes), "startup asset changed with caller input");
+    const auto selection = [&] {
+        const auto info = ok(*host, "runtime_info", music::make_object());
+        return json_at(json_at(info, "capabilities"), "soundfonts");
+    };
+    CHECK(selection() == music::json_array(path_text(initial_sf)));
 
     const auto doc = json_at(ok(*host, "score_open", json_obj({{"path", path_text(paths.chordline_input)}})), "document");
     const auto revision_before_assets = json_at(ok(*host, "score_outline", json_obj({{"document", doc}})), "revision");
@@ -241,18 +249,22 @@ TEST("HostApi/ToolContractRuntimeAssetsAndSoundFonts") {
     const auto configured = ok(*host, "runtime_configure", json_obj({{"soundfonts", music::json_array({path_text(replacement_input)})}}));
     require_fs(loia::fs::remove(replacement_input), "remove configured source");
     auto replacement = host->runtime_options();
-    REQUIRE(bool(replacement), "soundfont capture failed");
-    const auto selected_path = replacement->soundfonts[0].copy;
+    REQUIRE((replacement && replacement->soundfonts.size() == 1), "soundfont capture failed");
+    const auto selected_path = replacement->soundfonts[0].retained_path;
+    CHECK(!loia::fs::exists(initial_sf));
+    CHECK(replacement->soundfonts[0].source_path == replacement_input);
     CHECK(configured["capabilities"]["soundfonts"][0].str_or() == path_text(selected_path));
+    CHECK(selection() == music::json_array(path_text(selected_path)));
     CHECK(loia::path::filename(selected_path) == "replacement.sf2");
     CHECK(!require_fs(loia::fs::status(selected_path), "stat selected SoundFont").is_writable_perm());
     REQUIRE((read(selected_path) == read(paths.replacement_sf)), "selected SoundFont bytes differ");
     error(*host, "runtime_configure", json_obj({{"soundfonts", music::json_array({path_text(invalid_sf)})}}), "InvalidInput");
     auto retained = host->runtime_options();
-    REQUIRE((retained && retained->soundfonts[0].copy == selected_path), "failed SoundFont change replaced selection");
+    REQUIRE((retained && retained->soundfonts[0].retained_path == selected_path), "failed SoundFont change replaced selection");
     error(*host, "runtime_configure", json_obj({{"add_font", path_text(add_font_input)}, {"soundfonts", music::make_array()}}),
           "InvalidInput");
-    REQUIRE(host->runtime_options()->soundfonts[0].copy == selected_path);
+    REQUIRE(host->runtime_options()->soundfonts[0].retained_path == selected_path);
+    CHECK(selection() == music::json_array(path_text(selected_path)));
     REQUIRE(host->runtime_options()->fonts.size() == 2u);
 
     // Force the real rollback to fail when it tries to reopen the previous private copy.
@@ -265,11 +277,13 @@ TEST("HostApi/ToolContractRuntimeAssetsAndSoundFonts") {
     auto committed = host->runtime_options();
     REQUIRE(committed);
     REQUIRE(committed->soundfonts.size() == 1u);
-    CHECK(committed->soundfonts[0].source == paths.original_sf);
-    CHECK(read(committed->soundfonts[0].copy) == sf_bytes);
+    CHECK(committed->soundfonts[0].source_path == paths.original_sf);
+    CHECK(read(committed->soundfonts[0].retained_path) == sf_bytes);
+    CHECK(selection() == music::json_array(path_text(committed->soundfonts[0].retained_path)));
     CHECK(committed->fonts.size() == 2u);
 
     ok(*host, "runtime_configure", json_obj({{"soundfonts", music::make_array()}}));
+    CHECK(!loia::fs::exists(committed->soundfonts[0].retained_path));
     REQUIRE((!loia::fs::exists(initial_sf) && !loia::fs::exists(selected_path)), "replaced assets survived selection removal");
     auto still_open = ok(*host, "score_outline", json_obj({{"document", doc}}));
     REQUIRE((json_at(still_open, "revision") == revision_before_assets), "runtime assets changed document revision");
@@ -299,7 +313,7 @@ TEST("HostApi/ToolContractLiveExportAndCancellation") {
           "InvalidInput");
     const auto retained = host.runtime_options();
     REQUIRE((retained && !retained->soundfonts.empty()), "soundfont capture failed");
-    const auto selected_path = retained->soundfonts[0].copy;
+    const auto selected_path = retained->soundfonts[0].retained_path;
     const Json phrase_lane = json_obj({{"measure", 1}, {"content", "Eb4"}});
 
     const auto short_template = loia::path::join(paths.golden_root, "ghost_note.mscx");
@@ -309,6 +323,9 @@ TEST("HostApi/ToolContractLiveExportAndCancellation") {
     loia::Vec<loia::String> selectors =
         loia::Vec<loia::String>::of(source, loia::path::join(loia::path::parent(source), ".", loia::path::filename(source)), selected_path,
                                     loia::String(loia::path::filename(source)), loia::String(loia::path::stem(source)));
+#if defined(_WIN32)
+    selectors.push_back(scratch.child("LIVE.SF2"));
+#endif
     if (const auto cwd = loia::fs::current_path()) {
         if (const auto rel = loia::path::lexically_relative(source, *cwd); !rel.empty()) {
             selectors.push_back(rel);

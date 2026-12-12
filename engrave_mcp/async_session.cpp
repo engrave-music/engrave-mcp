@@ -390,12 +390,23 @@ struct AsyncSession::Impl {
         auto prepared = loia::move(*run->prepared);
         run->prepared.reset();
         auto cancelled = [&] { return audio_cancelled(*run); };
+        // PreparedAudio is destroyed before publication, which can block on disk.
+        // Queue retirement as soon as we reach that point, or on an earlier error.
+        // Shutdown joins this lane before destroying the engine and its files.
+        SerialQueue::TaskId drain;
+        auto queue_drain = [&] {
+            if (!drain && !stopping.load(loia::MemoryOrder::Acquire)) {
+                drain = owner_queue.try_post([this] { (*host)->drain_soundfonts(); });
+            }
+        };
         auto output = finish_audio_export(
             loia::move(prepared), cancelled, *run->timing,
             [&](FnRef<bool()> deadline_expired, const Json &success_payload, PublicationReportBounds bounds) {
+                queue_drain();
                 return begin_publication(execution, publication, deadline, cancelled, deadline_expired, success_payload, bounds);
             },
             &visible_paths);
+        queue_drain();
         if (publication.active() && execution && execution->report) {
             if (output) {
                 const PublishedReport report{
@@ -436,7 +447,6 @@ struct AsyncSession::Impl {
         } else {
             outcome = ToolCallOutcome::ok(loia::move(*output));
         }
-        run->prepared.reset();
         publication.release();
         if (fatal_report_failure) {
             {

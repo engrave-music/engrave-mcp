@@ -215,8 +215,7 @@ loia::String soundfont_source_key(loia::StrView path) {
     return soundfont_path_key(path);
 }
 
-// The engine sees the host's private files. Bind client paths and wire-level errors
-// here, including after a rollback that reopens a copy of a deleted source.
+// Bind MCP aliases against the engine selection even when the source has been deleted.
 struct SoundFontAliases {
     HashMap<loia::String, i32> sources, copies, names;
 
@@ -224,10 +223,10 @@ struct SoundFontAliases {
         for (usize i = 0; i < runtime.soundfonts.size(); ++i) {
             const auto &font = runtime.soundfonts[i];
             const auto index = static_cast<i32>(i);
-            sources.emplace(soundfont_source_key(font.source), index);
-            copies.emplace(soundfont_path_key(font.copy), index);
-            names.emplace(loia::String(loia::path::filename(font.source)), index);
-            names.emplace(loia::String(loia::path::stem(font.source)), index);
+            sources.emplace(soundfont_source_key(font.source_path), index);
+            copies.emplace(soundfont_path_key(font.retained_path), index);
+            names.emplace(loia::String(loia::path::filename(font.source_path)), index);
+            names.emplace(loia::String(loia::path::stem(font.source_path)), index);
         }
     }
 
@@ -236,7 +235,7 @@ struct SoundFontAliases {
         i32 first = max_i32;
         if (const auto it = sources.find(soundfont_source_key(name)); it != sources.end()) first = it->second;
         if (const auto it = copies.find(soundfont_path_key(name));
-            it != copies.end() && loia::path::equal(name, runtime.soundfonts[it->second].copy)) {
+            it != copies.end() && loia::path::equal(name, runtime.soundfonts[it->second].retained_path)) {
             first = loia::min(first, it->second);
         }
         if (first != max_i32) return first;

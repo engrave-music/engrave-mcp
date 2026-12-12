@@ -13,9 +13,11 @@ import json
 import os
 import queue
 import subprocess
+import tempfile
 import threading
 import time
 from pathlib import Path
+from unittest.mock import patch
 
 from engrave_mcp_testing.mcp_client import Client
 from engrave_mcp_testing.paths import REPO_ROOT
@@ -84,13 +86,23 @@ class Lane:
 
 async def scenarios(args, out):
     evidence = {}
-    os.environ["ENGRAVE_MCP_TEST_WATCHDOG_MS"] = str(WATCHDOG_MS)
-    try:
+    # Both host and engine stage under the child process's temporary directory.
+    # Count the files on disk independently of what runtime_info reports.
+    temp = Path(tempfile.mkdtemp(prefix="runtime-", dir=out))
+
+    def staged_soundfonts():
+        return {p for p in temp.rglob("*") if p.suffix.lower() in {".sf2", ".sf3"} and p.is_file()}
+
+    env = dict.fromkeys(("TMPDIR", "TEMP", "TMP"), str(temp))
+    env["ENGRAVE_MCP_TEST_WATCHDOG_MS"] = str(WATCHDOG_MS)
+    with patch.dict(os.environ, env):
         client = await Client(args, out).__aenter__()
-    finally:
-        os.environ.pop("ENGRAVE_MCP_TEST_WATCHDOG_MS", None)
     try:
         lane = Lane(client, out)
+        startup = await client.tool("runtime_info", {})
+        (original,) = map(Path, startup["capabilities"]["soundfonts"])
+        assert staged_soundfonts() == {original}
+        assert original.read_bytes() == args.soundfont.read_bytes()
         doc = await lane.open()
         base = await lane.revision(doc)
         reference_path = out / "reference.wav"
@@ -148,16 +160,27 @@ async def scenarios(args, out):
 
         # 4. Replacing the SoundFonts mid-render succeeds at once; the running
         # render keeps its fonts and the next export uses the new selection.
-        replacement_sf = SINE
+        replacement_sf = out / "replacement.sf2"
         if args.soundfont.read_bytes() == SINE.read_bytes():
-            replacement_sf = out / "replacement_sine.sf2"
             generate_sine_soundfont(replacement_sf, cycles=44)
+        else:
+            replacement_sf.write_bytes(SINE.read_bytes())
         identity, future, path = await lane.held(fresh, "soundfont")
-        await client.tool("runtime_configure", {"soundfonts": [str(replacement_sf)]})
+        configured = await client.tool("runtime_configure", {"soundfonts": [str(replacement_sf)]})
+        (replacement,) = map(Path, configured["capabilities"]["soundfonts"])
+        assert replacement.name == replacement_sf.name and replacement.read_bytes() == replacement_sf.read_bytes()
+        replacement_sf.unlink()
+        assert staged_soundfonts() == {original, replacement}
         assert not future.done()
         lane.release(path)
         assert lane.result(await asyncio.wait_for(future, 60))["ok"]
         assert path.read_bytes() == reference_bytes
+        # This owner-queue round trip must follow retirement. No new audio
+        # setup or configuration may be needed to remove the old file.
+        current = await client.tool("runtime_info", {})
+        assert current["capabilities"]["soundfonts"] == configured["capabilities"]["soundfonts"]
+        assert staged_soundfonts() == {replacement}
+        evidence["single_managed_copy_and_retirement"] = True
         sine_path = out / "sine.wav"
         await client.tool("score_export", wav(fresh, sine_path))
         assert sine_path.read_bytes() != reference_bytes
@@ -229,6 +252,7 @@ async def scenarios(args, out):
         assert await asyncio.wait_for(client.proc.wait(), 15) == 0
         await asyncio.wait_for(client.reader, 5)
         assert not path.exists() and not staging_left(out)
+        assert not staged_soundfonts()
         evidence["shutdown_during_render"] = True
     finally:
         await client.__aexit__(None, None, None)
@@ -526,9 +550,8 @@ async def owner_progress_during_audio_publish(args, out):
     out.mkdir(parents=True, exist_ok=True)
     barrier = out / "audio-publish.barrier"
     arm = Path(str(barrier) + ".arm")
-    audio_path = out / "held-publish.wav"
     ref_path = out / "publish-ref.wav"
-    for p in (barrier, arm, audio_path, ref_path):
+    for p in (barrier, arm, ref_path):
         p.unlink(missing_ok=True)
     os.environ["ENGRAVE_MCP_TEST_AUDIO_PUBLISH_BARRIER"] = str(barrier)
     try:
@@ -543,13 +566,18 @@ async def owner_progress_during_audio_publish(args, out):
         assert ref["ok"], ref
         ref_bytes = ref_path.read_bytes()
 
+        info = await client.tool("runtime_info", {})
+        (retained,) = map(Path, info["capabilities"]["soundfonts"])
+        _, audio_future, audio_path = await lane.held(doc, "held-publish")
+        await client.tool("runtime_configure", {"soundfonts": []})
+        assert retained.is_file()
         arm.touch()
-        _, audio_future = client.begin("tools/call", {"name": "score_export", "arguments": wav(doc, audio_path)})
-        await client.proc.stdin.drain()
+        lane.release(audio_path)
         await lane.marker("AUDIO_PUBLISH_BLOCKED")
 
         outline = await asyncio.wait_for(client.tool("score_outline", {"document": doc}), 10)
         assert outline["ok"] and outline["revision"] == base, outline
+        assert not retained.exists(), "retirement waited for publication"
         edited = await asyncio.wait_for(
             client.tool(
                 "score_edit",
