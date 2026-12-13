@@ -2,9 +2,7 @@ module;
 
 #include <stdlib.h>
 
-#if defined(_WIN32)
-#include <windows.h>
-#else
+#ifndef _WIN32
 #include <errno.h>
 #include <signal.h>
 
@@ -13,9 +11,6 @@ module;
 #include <unistd.h>
 #endif
 
-#ifdef ERROR
-#undef ERROR
-#endif
 #ifdef EOF
 #undef EOF
 #endif
@@ -25,6 +20,7 @@ module engrave_mcp.host;
 import engrave_mcp.json;
 import engrave_mcp.registry;
 import engrave_mcp.types;
+import engrave_mcp.win32;
 import loia.containers.seq;
 import loia.core;
 import loia.json;
@@ -35,6 +31,10 @@ import loia.text;
 namespace music {
 
 namespace {
+
+#ifdef _WIN32
+using namespace win32;
+#endif
 
 constexpr usize max_line_bytes = api::transport_request_limit;
 constexpr usize max_pending_lines = 64u;
@@ -339,8 +339,8 @@ struct Session {
             // only during teardown until the thread exits; normal reads block
             // without timers or polling. The owned handle stays valid until join().
             if (HANDLE thread = thread_handle(reader_thread_); thread != nullptr) {
-                while (::WaitForSingleObject(thread, 1) == WAIT_TIMEOUT) {
-                    ::CancelSynchronousIo(thread);
+                while (WaitForSingleObject(thread, 1) == WAIT_TIMEOUT) {
+                    CancelSynchronousIo(thread);
                 }
             }
 #endif
@@ -385,7 +385,7 @@ private:
 #if defined(_WIN32)
         if (reader_thread_.joinable()) {
             if (HANDLE handle = thread_handle(reader_thread_); handle != nullptr) {
-                ::CancelSynchronousIo(handle);
+                CancelSynchronousIo(handle);
             }
         }
 #else
@@ -522,8 +522,8 @@ private:
 
     int read_chunk(char *buffer, usize capacity, const loia::StopToken &stop, loia::String &error) {
 #if defined(_WIN32)
-        HANDLE handle = ::GetStdHandle(STD_INPUT_HANDLE);
-        if (handle == nullptr || handle == INVALID_HANDLE_VALUE) {
+        HANDLE handle = GetStdHandle(STD_INPUT_HANDLE);
+        if (handle == nullptr || handle == invalid_handle_value()) {
             error = "invalid stdin handle";
             return read_failed;
         }
@@ -531,10 +531,10 @@ private:
             return read_stopped;
         }
         DWORD count = 0;
-        if (::ReadFile(handle, buffer, static_cast<DWORD>(capacity), &count, nullptr)) {
+        if (ReadFile(handle, buffer, static_cast<DWORD>(capacity), &count, nullptr)) {
             return static_cast<int>(count);
         }
-        const DWORD code = ::GetLastError();
+        const DWORD code = GetLastError();
         if (stop.stop_requested() || stop_reader_.load(loia::MemoryOrder::SeqCst)) {
             return read_stopped;
         }
@@ -681,7 +681,7 @@ private:
         auto cancel_active_stdout = [this]() noexcept -> bool {
             auto active = active_stdout_writer_.lock();
             if (*active != nullptr) {
-                ::CancelSynchronousIo(*active);
+                CancelSynchronousIo(*active);
                 return true;
             }
             return false;
@@ -691,10 +691,10 @@ private:
             // entering WriteFile after observing writer_abort_ == false. Retry
             // until the writer leaves writer_loop().
             if (HANDLE thread = thread_handle(writer_thread_); thread != nullptr) {
-                ::CancelSynchronousIo(thread);
+                CancelSynchronousIo(thread);
                 loia::ignore = cancel_active_stdout();
-                while (!writer_exited_.load(loia::MemoryOrder::SeqCst) && ::WaitForSingleObject(thread, 1) == WAIT_TIMEOUT) {
-                    ::CancelSynchronousIo(thread);
+                while (!writer_exited_.load(loia::MemoryOrder::SeqCst) && WaitForSingleObject(thread, 1) == WAIT_TIMEOUT) {
+                    CancelSynchronousIo(thread);
                     loia::ignore = cancel_active_stdout();
                 }
             }
@@ -912,8 +912,8 @@ private:
     bool write_all(const char *data, usize size) noexcept {
         usize offset = 0;
 #if defined(_WIN32)
-        HANDLE handle = ::GetStdHandle(STD_OUTPUT_HANDLE);
-        if (handle == nullptr || handle == INVALID_HANDLE_VALUE) {
+        HANDLE handle = GetStdHandle(STD_OUTPUT_HANDLE);
+        if (handle == nullptr || handle == invalid_handle_value()) {
             return false;
         }
 
@@ -923,8 +923,7 @@ private:
 
             bool enter(const loia::Atomic<bool> &abort_flag) noexcept {
                 if (abort_flag.load(loia::MemoryOrder::SeqCst)) return false;
-                if (!::DuplicateHandle(::GetCurrentProcess(), ::GetCurrentThread(), ::GetCurrentProcess(), &dup, 0, FALSE,
-                                       DUPLICATE_SAME_ACCESS)) {
+                if (!DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &dup, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
                     dup = nullptr;
                     return false;
                 }
@@ -942,7 +941,7 @@ private:
                         auto active = slot.lock();
                         if (*active == dup) *active = nullptr;
                     }
-                    ::CloseHandle(dup);
+                    CloseHandle(dup);
                 }
             }
         } win_writer{active_stdout_writer_};
@@ -957,7 +956,7 @@ private:
             const usize remaining = size - offset;
             const DWORD chunk = static_cast<DWORD>(remaining < 0x7fffffffu ? remaining : 0x7fffffffu);
             DWORD written = 0;
-            if (!::WriteFile(handle, data + offset, chunk, &written, nullptr)) {
+            if (!WriteFile(handle, data + offset, chunk, &written, nullptr)) {
                 // Broken pipe, closed reader and cancellation are all fatal;
                 // the owner decides how to unwind pending work.
                 return false;

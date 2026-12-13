@@ -2,10 +2,7 @@ module;
 
 #include <errno.h>
 
-#ifdef _WIN32
-#include <windows.h>
-#include <aclapi.h>
-#else
+#ifndef _WIN32
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -14,6 +11,7 @@ module;
 module engrave_mcp.publication;
 
 import engrave_mcp.types;
+import engrave_mcp.win32;
 import loia.containers.seq;
 import loia.core;
 import loia.sys;
@@ -23,6 +21,8 @@ namespace music {
 namespace {
 
 #ifdef _WIN32
+using namespace win32;
+
 struct Handle {
     HANDLE value;
 
@@ -31,7 +31,7 @@ struct Handle {
     ~Handle() { reset(); }
 
     void reset() {
-        if (value && value != INVALID_HANDLE_VALUE) CloseHandle(value);
+        if (value && value != invalid_handle_value()) CloseHandle(value);
         value = nullptr;
     }
 
@@ -365,7 +365,7 @@ loia::Expected<void, PublicationError> publish_output(loia::StrView staged, loia
     // but its documented copy/delete guarantee does not establish directory-entry
     // power-loss durability for this same-volume rename. No such promise is made.
     Handle file(CreateFileW(staged_wide->c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
-    if (file.value == INVALID_HANDLE_VALUE) return pub_err(GetLastError(), "Cannot open staged output for flush", false);
+    if (file.value == invalid_handle_value()) return pub_err(GetLastError(), "Cannot open staged output for flush", false);
     if (!FlushFileBuffers(file.value)) return pub_err(GetLastError(), "Cannot flush staged output", false);
     file.reset(); // Close before rename; a failed flush never replaces destination.
     // Capture the DACL a normal destination has: the existing file's DACL, or
@@ -392,7 +392,7 @@ loia::Expected<void, PublicationError> publish_output(loia::StrView staged, loia
             if (!probe) return loia::Unexpected(PublicationError{.io = loia::move(probe.error()), .visible = false});
             Handle handle(CreateFileW(probe->c_str(), READ_CONTROL | DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                                       nullptr, CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr));
-            if (handle.value == INVALID_HANDLE_VALUE) {
+            if (handle.value == invalid_handle_value()) {
                 const auto err = GetLastError();
                 if (err == ERROR_FILE_EXISTS) continue;
                 return pub_err(err, "Cannot create publication ACL probe", false);
@@ -427,7 +427,7 @@ loia::Expected<void, PublicationError> publish_output(loia::StrView staged, loia
     Handle published(CreateFileW(destination_wide->c_str(), WRITE_DAC | READ_CONTROL,
                                  FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
                                  nullptr));
-    if (published.value == INVALID_HANDLE_VALUE) return pub_err(GetLastError(), "Cannot open published output for ACL", true);
+    if (published.value == invalid_handle_value()) return pub_err(GetLastError(), "Cannot open published output for ACL", true);
     const SECURITY_INFORMATION dacl_info =
         DACL_SECURITY_INFORMATION | (acl.protected_dacl ? PROTECTED_DACL_SECURITY_INFORMATION : UNPROTECTED_DACL_SECURITY_INFORMATION);
     const auto result = SetSecurityInfo(published.value, SE_FILE_OBJECT, dacl_info, nullptr, nullptr, acl.dacl, nullptr);

@@ -78,6 +78,7 @@ MODULE_DEPS = {
         "@loia//:sys",
         "@loia//:text",
     ],
+    "engrave_mcp_win32": [],
     "host_api_test": [],
     "publication_test": [],
     "registry_dump": [],
@@ -101,6 +102,7 @@ MODULE_IMPL_DEPS = {
         ":engrave_mcp_publication",
         ":engrave_mcp_registry",
         ":engrave_mcp_types",
+        ":engrave_mcp_win32",
         "@engrave//:engrave_api",
         "@loia//:alloc",
         "@loia//:containers_hash",
@@ -122,6 +124,7 @@ MODULE_IMPL_DEPS = {
     "engrave_mcp_host_iface": [],
     "engrave_mcp_json": [],
     "engrave_mcp_publication": [
+        ":engrave_mcp_win32",
         "@loia//:containers_seq",
     ],
     "engrave_mcp_registry": [
@@ -135,7 +138,10 @@ MODULE_IMPL_DEPS = {
         "@loia//:sys",
         "@loia//:test",
     ],
-    "engrave_mcp_types": [],
+    "engrave_mcp_types": [
+        ":engrave_mcp_win32",
+    ],
+    "engrave_mcp_win32": [],
     "host_api_test": [
         ":engrave_mcp_host_api_test_support",
         ":engrave_mcp_host_iface",
@@ -183,6 +189,7 @@ MODULE_IMPL_DEPS = {
     "staging_test": [
         ":engrave_mcp_publication",
         ":engrave_mcp_types",
+        ":engrave_mcp_win32",
         "@loia//:containers_hash",
         "@loia//:containers_seq",
         "@loia//:core",
@@ -315,6 +322,7 @@ SRC_IMPORTS = {
             "engrave_mcp.json",
             "engrave_mcp.registry",
             "engrave_mcp.types",
+            "engrave_mcp.win32",
             "loia.containers.seq",
             "loia.core",
             "loia.json",
@@ -387,6 +395,7 @@ SRC_IMPORTS = {
         "engrave_mcp/publication.cpp": [
             "engrave_mcp.publication",
             "engrave_mcp.types",
+            "engrave_mcp.win32",
             "loia.containers.seq",
             "loia.core",
             "loia.sys",
@@ -426,6 +435,7 @@ SRC_IMPORTS = {
     "engrave_mcp_types": {
         "engrave_mcp/terminal_diagnostic.cpp": [
             "engrave_mcp.types",
+            "engrave_mcp.win32",
             "loia.core",
         ],
     },
@@ -549,6 +559,7 @@ SRC_IMPORTS = {
         "engrave_mcp/tests/staging_test.cpp": [
             "engrave_mcp.publication",
             "engrave_mcp.types",
+            "engrave_mcp.win32",
             "loia.containers.hash",
             "loia.containers.seq",
             "loia.core",

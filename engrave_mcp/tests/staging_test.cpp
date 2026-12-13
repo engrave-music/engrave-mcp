@@ -1,9 +1,5 @@
 // Direct regression for the private staging and publication ACL contract.
-#ifdef _WIN32
-#include <windows.h>
-#include <aclapi.h>
-#include <sddl.h>
-#else
+#ifndef _WIN32
 #include <sys/stat.h>
 #endif
 
@@ -11,6 +7,7 @@
 
 import engrave_mcp.publication;
 import engrave_mcp.types;
+import engrave_mcp.win32;
 import loia.containers.hash;
 import loia.containers.seq;
 import loia.core;
@@ -21,6 +18,8 @@ import loia.text;
 namespace {
 
 #ifdef _WIN32
+using namespace music::win32;
+
 loia::fs::WideString to_wide_or_fail(loia::StrView path) {
     auto wide = loia::fs::to_wide(path);
     if (!wide) {

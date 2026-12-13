@@ -1,8 +1,6 @@
 module;
 
-#ifdef _WIN32
-#include <windows.h>
-#else
+#ifndef _WIN32
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -10,6 +8,7 @@ module;
 
 module engrave_mcp.types;
 
+import engrave_mcp.win32;
 import loia.core;
 
 namespace music {
@@ -17,12 +16,13 @@ namespace music {
 bool terminal_diagnostic(loia::StrView message) noexcept {
     message = message.substr(0, utf8_prefix(message, 1024));
 #ifdef _WIN32
-    HANDLE handle = ::GetStdHandle(STD_ERROR_HANDLE);
-    if (::GetFileType(handle) != FILE_TYPE_PIPE) return false;
+    using namespace win32;
+    HANDLE handle = GetStdHandle(STD_ERROR_HANDLE);
+    if (GetFileType(handle) != FILE_TYPE_PIPE) return false;
     DWORD mode = PIPE_NOWAIT;
-    if (!::SetNamedPipeHandleState(handle, &mode, nullptr, nullptr)) return false;
+    if (!SetNamedPipeHandleState(handle, &mode, nullptr, nullptr)) return false;
     DWORD written = 0;
-    return ::WriteFile(handle, message.data(), static_cast<DWORD>(message.size()), &written, nullptr) && written == message.size();
+    return WriteFile(handle, message.data(), static_cast<DWORD>(message.size()), &written, nullptr) && written == message.size();
 #else
     // O_NONBLOCK does not bound regular-file/device writes. Only pipes have
     // the required semantics here; unsupported stderr destinations are skipped.
