@@ -146,7 +146,7 @@
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Inspect elements, properties, page count or audio tracks.",
+    "description": "Inspect elements, properties, page count, layout (pages and systems with 1-based measure ranges) or audio tracks.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -168,6 +168,7 @@
             "elements",
             "properties",
             "page_count",
+            "layout",
             "audio_tracks"
           ],
           "type": "string"
@@ -281,7 +282,7 @@
               "type": "object"
             }
           ],
-          "description": "EID, {measure,...} selector or layout address."
+          "description": "EID, onset selector, {measure,type:'Measure'}, {part}, {staff,type:'Staff'} or layout address."
         }
       },
       "required": [
@@ -360,7 +361,7 @@
       "openWorldHint": false,
       "readOnlyHint": false
     },
-    "description": "Apply a batch atomically by default. Use runtime_info scope ops for operation shapes and add_marking vocabulary. excerpt scopes the batch to one excerpt. Bar, staff, voice, part and note numbers are 1-based and resolve when their op runs. A position is a compact {measure,staff?,voice?,offset?} with a bar-local offset, or a segment address with a score-wide tick. An element operand also takes a selector {measure,staff?,voice?,offset?,note?|pitch?,type?,index?}: the chord or rest at that onset, one of its notes, or the index-th attached element of a type. {from_op,item} names an item an earlier op created.",
+    "description": "Atomic by default. See runtime_info scope ops for operation shapes. excerpt scopes the batch. Resolve 1-based bar, staff, voice, part and note numbers at each op. Use {measure,staff?,voice?,offset?} for a bar-local onset or a segment address for a score-wide tick. Select a chord or rest at its onset, a note by note or pitch (including d0..d127), or a marking by type and index. Properties also accept {measure,type:'Measure'}, {part} or {staff,type:'Staff'}. {from_op,item} refers to an earlier creation.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -615,7 +616,7 @@
                     "type": "object"
                   }
                 ],
-                "description": "EID, {measure,...} selector, segment address or {from_op,item}."
+                "description": "EID, selector, segment address or {from_op,item}."
               },
               "clef": {
                 "maxLength": 4096,
@@ -770,7 +771,7 @@
                     "type": "object"
                   }
                 ],
-                "description": "EID, {measure,...} selector, segment address or {from_op,item}."
+                "description": "EID, selector, segment address or {from_op,item}."
               },
               "endings": {
                 "items": {
@@ -1150,7 +1151,7 @@
                     "type": "object"
                   }
                 ],
-                "description": "EID, {measure,...} selector, segment address or {from_op,item}."
+                "description": "EID, selector, segment address or {from_op,item}."
               },
               "on": {
                 "type": "boolean"
@@ -1167,6 +1168,7 @@
                   "insert_measures",
                   "remove_measures",
                   "set_time_sig",
+                  "set_pickup",
                   "set_key_sig",
                   "insert_clef",
                   "set_layout_break",
@@ -1325,7 +1327,7 @@
                     "type": "object"
                   }
                 ],
-                "description": "EID, {measure,...} selector, segment address or {from_op,item}."
+                "description": "EID, selector, segment address or {from_op,item}."
               },
               "property": {
                 "maxLength": 4096,
@@ -1373,6 +1375,15 @@
                   "type": "object"
                 },
                 "type": "array"
+              },
+              "scope": {
+                "description": "Dynamic, hairpin or expression. Use staff for independent piano hands.",
+                "enum": [
+                  "instrument",
+                  "staff",
+                  "voice"
+                ],
+                "type": "string"
               },
               "sig": {
                 "description": "Written time signature, e.g. 6/8; keeps its numerator and denominator.",
@@ -1559,7 +1570,7 @@
                     "type": "object"
                   }
                 ],
-                "description": "EID, {measure,...} selector, segment address or {from_op,item}."
+                "description": "EID, selector, segment address or {from_op,item}."
               },
               "text": {
                 "maxLength": 65536,
@@ -1668,11 +1679,13 @@
         },
         "options": {
           "additionalProperties": false,
+          "description": "Track balance and master_balance preserve the score mix when omitted. Linear pan from -1 left to +1 right uses gains 1-balance and 1+balance.",
           "properties": {
             "background": {
               "type": "boolean"
             },
             "bit_depth": {
+              "description": "WAV defaults to 0 (32-bit IEEE float). Use 16 or 24 for integer PCM. FLAC defaults to 16-bit PCM.",
               "enum": [
                 0,
                 16,
@@ -1726,6 +1739,7 @@
               "type": "string"
             },
             "reverb": {
+              "description": "Enable reverb (default true).",
               "type": "boolean"
             },
             "reverb_send": {
@@ -1738,51 +1752,103 @@
             },
             "tracks": {
               "items": {
-                "additionalProperties": false,
-                "properties": {
-                  "balance": {
-                    "maximum": 1,
-                    "minimum": -1,
-                    "type": "number"
-                  },
-                  "mute": {
-                    "type": "boolean"
-                  },
-                  "solo": {
-                    "type": "boolean"
-                  },
-                  "soundfont": {
-                    "anyOf": [
-                      {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "balance": {
+                        "maximum": 1,
+                        "minimum": -1,
+                        "type": "number"
+                      },
+                      "mute": {
+                        "type": "boolean"
+                      },
+                      "solo": {
+                        "type": "boolean"
+                      },
+                      "soundfont": {
+                        "anyOf": [
+                          {
+                            "maximum": 2147483647,
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          {
+                            "maxLength": 4096,
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "SoundFont index, path, name, or null."
+                      },
+                      "track": {
                         "maximum": 2147483647,
                         "minimum": 0,
                         "type": "integer"
                       },
-                      {
-                        "maxLength": 4096,
-                        "type": "string"
-                      },
-                      {
-                        "type": "null"
+                      "volume_db": {
+                        "maximum": 24,
+                        "minimum": -120,
+                        "type": "number"
                       }
+                    },
+                    "required": [
+                      "track"
                     ],
-                    "description": "SoundFont index, path, name, or null."
+                    "type": "object"
                   },
-                  "track": {
-                    "maximum": 2147483647,
-                    "minimum": 0,
-                    "type": "integer"
-                  },
-                  "volume_db": {
-                    "maximum": 24,
-                    "minimum": -120,
-                    "type": "number"
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "balance": {
+                        "maximum": 1,
+                        "minimum": -1,
+                        "type": "number"
+                      },
+                      "mute": {
+                        "type": "boolean"
+                      },
+                      "part": {
+                        "maximum": 2147483647,
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "solo": {
+                        "type": "boolean"
+                      },
+                      "soundfont": {
+                        "anyOf": [
+                          {
+                            "maximum": 2147483647,
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          {
+                            "maxLength": 4096,
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "SoundFont index, path, name, or null."
+                      },
+                      "volume_db": {
+                        "maximum": 24,
+                        "minimum": -120,
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "part"
+                    ],
+                    "type": "object"
                   }
-                },
-                "required": [
-                  "track"
                 ],
-                "type": "object"
+                "description": "Choose exactly one selector. track is a 0-based audio index. part is a 1-based outline part number selecting its primary instrument, skipping chord symbols."
               },
               "type": "array"
             },
@@ -1826,6 +1892,7 @@
           "type": "string"
         },
         "query": {
+          "description": "Case-insensitive substring of instrument ID/name/group, style name, type name, template ID/title/category or operation name (scopes instruments, styles, types, templates, ops).",
           "maxLength": 4096,
           "type": "string"
         },
@@ -2115,6 +2182,15 @@
                 },
                 "type": "array"
               },
+              "scope": {
+                "description": "Dynamic, hairpin or expression. Use staff for independent piano hands.",
+                "enum": [
+                  "instrument",
+                  "staff",
+                  "voice"
+                ],
+                "type": "string"
+              },
               "start": {
                 "anyOf": [
                   {
@@ -2185,10 +2261,12 @@
       "additionalProperties": false,
       "properties": {
         "add_font": {
+          "description": "Path to a text font file to register for all documents in this runtime.",
           "maxLength": 4096,
           "type": "string"
         },
         "soundfonts": {
+          "description": "Ordered SoundFont paths for all documents. Use 'default' to include the startup SoundFonts at that position. An empty list disables audio.",
           "items": {
             "maxLength": 4096,
             "type": "string"

@@ -228,6 +228,14 @@ Json volume_schema() { return number_range(-120, 24); }
 
 Json balance_schema() { return number_range(-1, 1); }
 
+Json reverb_schema() { return described(boolean_schema(), "Enable reverb (default true)."); }
+
+Json add_font_schema() { return described(text_schema(), "Path to a text font file to register for all documents in this runtime."); }
+
+Json marking_scope_schema() {
+    return described(choices({"instrument", "staff", "voice"}), "Dynamic, hairpin or expression. Use staff for independent piano hands.");
+}
+
 Json dpi_schema() { return integer(36, 1200); }
 
 Json last_page_schema() { return integer(-1, max_i32); }
@@ -269,12 +277,13 @@ Json value_schema() {
                         "Native JSON value for the property or style.");
 }
 
-Json query_target_schema() { return alternatives({eid_schema, object_type_schema}, "EID, {measure,...} selector or layout address."); }
+Json query_target_schema() {
+    return alternatives({eid_schema, object_type_schema},
+                        "EID, onset selector, {measure,type:'Measure'}, {part}, {staff,type:'Staff'} or layout address.");
+}
 
 // Edit operands never accept page, system or spanner_segment addresses: the engine refuses to edit layout.
-Json ref_schema() {
-    return alternatives({eid_schema, object_type_schema}, "EID, {measure,...} selector, segment address or {from_op,item}.");
-}
+Json ref_schema() { return alternatives({eid_schema, object_type_schema}, "EID, selector, segment address or {from_op,item}."); }
 
 Json op_ref_schema() {
     static constexpr FieldSpec fields[] = {
@@ -332,15 +341,28 @@ Json bit_depth_schema() {
     loia::JsonObject out = loia::JsonObject::sorted();
     out.set("type", "integer");
     out.set("enum", int_list({0, 16, 24, 32}));
+    out.set("description", "WAV defaults to 0 (32-bit IEEE float). Use 16 or 24 for integer PCM. FLAC defaults to 16-bit PCM.");
     return Json(loia::move(out));
 }
 
-Json track_array_schema() {
+template <bool ByPart>
+Json audio_track_schema() {
+    static constexpr FieldSpec selector = ByPart ? FieldSpec{"part", bar_schema} : FieldSpec{"track", idx_schema};
     static constexpr FieldSpec fields[] = {
-        {"track", idx_schema},    {"volume_db", volume_schema}, {"balance", balance_schema},
-        {"mute", boolean_schema}, {"solo", boolean_schema},     {"soundfont", soundfont_schema},
+        selector,
+        {"volume_db", volume_schema},
+        {"balance", balance_schema},
+        {"mute", boolean_schema},
+        {"solo", boolean_schema},
+        {"soundfont", soundfont_schema},
     };
-    return schema_array(object_from(fields, {"track"}));
+    return object_from(fields, {selector.key});
+}
+
+Json track_array_schema() {
+    return schema_array(alternatives({audio_track_schema<false>, audio_track_schema<true>},
+                                     "Choose exactly one selector. track is a 0-based audio index. part is a 1-based outline part "
+                                     "number selecting its primary instrument, skipping chord symbols."));
 }
 
 Json fail_on_loss_schema() {
@@ -365,11 +387,12 @@ Json export_options_schema() {
         {"master_volume_db", volume_schema},
         {"master_balance", balance_schema},
         {"tracks", track_array_schema},
-        {"reverb", boolean_schema},
+        {"reverb", reverb_schema},
         {"reverb_send", num_schema},
         {"sample_rate", sample_rate_schema},
     };
-    return object_from(fields, {});
+    return described(object_from(fields, {}), "Track balance and master_balance preserve the score mix when omitted. Linear pan from -1 "
+                                              "left to +1 right uses gains 1-balance and 1+balance.");
 }
 
 Json bar_window_schema() { return described(fraction_schema(), "Bar-local offset bound, applied in every bar; not with ticks."); }
@@ -513,8 +536,9 @@ constexpr SchemaBuilder schema_for_kind(OpFieldKind kind) {
 
 constexpr SchemaBuilder polymorphic_op_field_schema(loia::StrView name) {
     static constexpr FieldSpec overrides[] = {
-        {"before", op_before_schema},   {"count", op_count_schema}, {"kind", op_kind_schema}, {"first", op_first_last_schema},
-        {"last", op_first_last_schema}, {"start", op_start_schema}, {"end", op_end_schema},   {"value", op_value_schema},
+        {"scope", marking_scope_schema}, {"before", op_before_schema},    {"count", op_count_schema},
+        {"kind", op_kind_schema},        {"first", op_first_last_schema}, {"last", op_first_last_schema},
+        {"start", op_start_schema},      {"end", op_end_schema},          {"value", op_value_schema},
     };
     for (const FieldSpec &entry : overrides) {
         if (entry.key == name) return entry.build;
@@ -637,10 +661,15 @@ Json score_export_schema() {
     return object_from(fields, {"document", "format", "path"});
 }
 
+Json runtime_query_schema() {
+    return described(text_schema(), "Case-insensitive substring of instrument ID/name/group, style name, type name, "
+                                    "template ID/title/category or operation name (scopes instruments, styles, types, templates, ops).");
+}
+
 Json runtime_info_schema() {
     static constexpr FieldSpec fields[] = {
         {"scope", scope_schema},
-        {"query", text_schema},
+        {"query", runtime_query_schema},
         {"type", text_schema},
         {"op", text_schema},
     };
@@ -670,6 +699,8 @@ Json markings_schema() {
             build = marking_anchor_schema;
         } else if (field.name == "start") {
             build = marking_start_schema;
+        } else if (field.name == "scope") {
+            build = marking_scope_schema;
         } else if (field.name == "melisma") {
             build = fraction_schema;
         }
@@ -697,10 +728,15 @@ Json score_write_phrase_schema() {
     return object_from(fields, {"document", "lanes"});
 }
 
+Json soundfonts_schema() {
+    return described(text_array_schema(), "Ordered SoundFont paths for all documents. Use 'default' to include the startup SoundFonts at "
+                                          "that position. An empty list disables audio.");
+}
+
 Json runtime_configure_schema() {
     static constexpr FieldSpec fields[] = {
-        {"add_font", text_schema},
-        {"soundfonts", text_array_schema},
+        {"add_font", add_font_schema},
+        {"soundfonts", soundfonts_schema},
     };
     return object_from(fields, {});
 }
@@ -728,16 +764,16 @@ Json declared_tools() {
         {"score_create", "Create a score from a template. The default is Treble_Clef.", score_create_schema, false, false},
         {"score_close", "Release this document and its checkpoints.", score_close_schema, false, true},
         {"score_outline", "Read score metadata, staves, measures and signatures.", score_outline_schema, true, false},
-        {"score_query", "Inspect elements, properties, page count or audio tracks.", score_query_schema, true, false},
+        {"score_query", "Inspect elements, properties, page count, layout (pages and systems with 1-based measure ranges) or audio tracks.",
+         score_query_schema, true, false},
         {"score_read_music", "Read notation by bar, staff and voice. Returns a musical summary and structured events.",
          score_read_music_schema, true, false},
         {"score_edit",
-         "Apply a batch atomically by default. Use runtime_info scope ops for operation shapes and add_marking vocabulary. excerpt "
-         "scopes the batch to one excerpt. Bar, staff, voice, part and note numbers are 1-based and resolve when their op runs. A "
-         "position is a compact {measure,staff?,voice?,offset?} with a bar-local offset, or a segment address with a score-wide "
-         "tick. An element operand also takes a selector {measure,staff?,voice?,offset?,note?|pitch?,type?,index?}: the chord or "
-         "rest at that onset, one of its notes, or the index-th attached element of a type. {from_op,item} names an item an "
-         "earlier op created.",
+         "Atomic by default. See runtime_info scope ops for operation shapes. excerpt scopes the batch. Resolve 1-based bar, staff, "
+         "voice, part and note numbers at each op. Use {measure,staff?,voice?,offset?} for a bar-local onset or a segment address "
+         "for a score-wide tick. Select a chord or rest at its onset, a note by note or pitch (including d0..d127), or a marking "
+         "by type and index. Properties also accept {measure,type:'Measure'}, {part} or {staff,type:'Staff'}. "
+         "{from_op,item} refers to an earlier creation.",
          score_edit_schema, false, true},
         {"score_export", "Write a score, image, audio file or position map. PNG and SVG paths name directories of page files.",
          score_export_schema, false, true},

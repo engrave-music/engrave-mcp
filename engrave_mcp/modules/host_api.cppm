@@ -355,7 +355,7 @@ loia::Expected<i32, TokenError> parse_drum_key(loia::StrView token);
 // A MIDI number from 0 to 127, or a spelled pitch that the engine resolves at the note's position.
 loia::Expected<engrave::Pitch, TokenError> pitch_from_wire(const PitchWire &wire);
 // Converts the 1-based ordinals and records which of staff and offset the caller gave. Only the pitch can fail.
-loia::Expected<engrave::ElementAt, TokenError> element_at_from_wire(ElementAtWire &&wire);
+loia::Expected<engrave::Ref, TokenError> selector_from_wire(ElementAtWire &&wire);
 
 Result<args_wire::ScoreOpenArgs> decode_score_open(const Json &j);
 Result<args_wire::ScoreCreateArgs> decode_score_create(const Json &j);
@@ -419,6 +419,7 @@ struct ExportRequest {
     engrave::ExportOptions score_options;
     engrave::RenderOptions render_options;
     engrave::AudioOptions audio_options;
+    loia::Vec<detail::AudioTrackWire> audio_tracks; // Resolve part selectors against the live score.
     // Score, render and audio selections live in their public options above.
     // Positions use Document::positions(position_kind, position_score).
     engrave::ScoreSel position_score;

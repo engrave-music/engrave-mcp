@@ -69,6 +69,90 @@ loia::Optional<double> exported_page_width(HostApi &api, const Json &doc, loia::
 
 } // namespace
 
+TEST("HostApiTest/OutlineAndLayoutFollowBreaksAndShowPhysicalBars") {
+    HostApiTest fx;
+    auto &api = fx.session();
+    const auto doc = short_score(api, 6);
+    const auto outline = [&] { return json_at(ok(api, "score_outline", json_obj({{"document", doc}}))["outline"], "pages"); };
+    CHECK(outline() == 1);
+    const auto set_break = [](int bar, const char *kind) {
+        return json_obj({{"op", "set_layout_break"}, {"measure", bar}, {"kind", kind}, {"on", true}});
+    };
+    ok(api, "score_edit", edit_ops(doc, {set_break(1, "line"), set_break(2, "page"), set_break(3, "section"), set_break(4, "nobreak")}));
+    const auto pages = outline();
+    CHECK(pages == 2);
+    CHECK(pages == json_at(ok(api, "score_query", json_obj({{"document", doc}, {"mode", "page_count"}})), "pages"));
+    const auto layout = ok(api, "score_query", json_obj({{"document", doc}, {"mode", "layout"}}));
+    CHECK(json_at(layout, "page_count") == pages);
+    REQUIRE(layout["pages"].size() == 2u);
+    int page_number = 0, system_number = 0, next = 1;
+    for (const auto &page : layout["pages"].elements()) {
+        CHECK(json_at(page, "page") == ++page_number);
+        for (const auto &system : page["systems"].elements()) {
+            CHECK(json_at(system, "system") == ++system_number);
+            CHECK(json_at(system, "first_measure") == next);
+            next += json_as<int>(system["measure_count"]);
+            CHECK(json_at(system, "last_measure") == next - 1);
+        }
+        if (page_number == 1) CHECK(next == 3);
+    }
+    CHECK(next == 7);
+    CHECK(json_at(layout, "system_count") == system_number);
+    const auto window = ok(api, "score_read_music", json_obj({{"document", doc}, {"count", 6}}));
+    int i = 0;
+    for (const auto *kind : loia::Array{"line", "page", "section", "nobreak"}) {
+        CHECK(json_at(window["measures"][i], "layout_break") == kind);
+        CHECK(json_at(window["measures"][i], "repeat_count") == 1);
+        CHECK(music::json_sv(json_at(window, "summary")).contains(loia::format("break={}", kind)));
+        ++i;
+    }
+    CHECK(!window["measures"][4].contains("layout_break"));
+}
+
+TEST("HostApiTest/TitleTextPreservesAmpersandsAndSymbols") {
+    HostApiTest fx;
+    auto &api = fx.session();
+    const auto doc = json_at(ok(api, "score_create", json_obj({{"title", "Title"}})), "document");
+    const auto titles =
+        ok(api, "score_query",
+           json_obj({{"document", doc}, {"mode", "elements"}, {"query", json_obj({{"types", music::json_array({"Text"})}})}}));
+    REQUIRE(titles["elements"].size() == 1u);
+    const auto target = json_at(titles["elements"][0], "id");
+    for (const auto *text : loia::Array{"A & B", "for Piano, Guitar, Bass & Drums", "<sym>metNoteQuarterUp</sym> = 102"}) {
+        ok(api, "score_edit",
+           edit_ops(doc, {json_obj({{"op", "set_property"}, {"target", target}, {"property", "text"}, {"value", text}})}));
+        const auto outline = ok(api, "score_outline", json_obj({{"document", doc}}));
+        if (loia::StrView(text).starts_with("<sym>")) {
+            const auto props =
+                ok(api, "score_query",
+                   json_obj({{"document", doc}, {"mode", "properties"}, {"target", target}, {"props", music::json_array({"text"})}}));
+            CHECK(json_at(props["properties"][0], "value") == text);
+        } else {
+            CHECK(json_at(outline["outline"], "title") == text);
+        }
+    }
+}
+
+TEST("HostApiTest/PropertyTargetsAcceptStructuralOrdinalsWithoutEids") {
+    HostApiTest fx;
+    auto &api = fx.session();
+    const auto doc = short_score(api, 2);
+    const auto check = [&](Json target, const char *name, Json value) {
+        ok(api, "score_edit",
+           edit_ops(doc, {json_obj({{"op", "set_property"}, {"target", target}, {"property", name}, {"value", value}})}));
+        const auto result =
+            ok(api, "score_query",
+               json_obj({{"document", doc}, {"mode", "properties"}, {"target", target}, {"props", music::json_array({name})}}));
+        CHECK(json_at(result["properties"][0], "value") == value);
+    };
+    check(json_obj({{"measure", 2}, {"type", "Measure"}}), "stretch", 1.5);
+    check(json_obj({{"staff", 1}, {"type", "Staff"}}), "small", true);
+    check(json_obj({{"part", 1}}), "visible", false);
+    check(json_obj({{"part", 1}, {"type", "Part"}}), "visible", true);
+    error(api, "score_query", json_obj({{"document", doc}, {"mode", "properties"}, {"target", json_obj({{"part", 1}, {"measure", 1}})}}),
+          "InvalidArgument");
+}
+
 TEST("HostApiTest/ScoreEditRollsBackMidBatchByDefaultAndWhenExplicit") {
     HostApiTest fx;
     auto &api = fx.session();
@@ -502,6 +586,14 @@ TEST("EditCodec/CompactSelectorsPitchesAndPartsDecodeToEngineTypes") {
     CHECK(drums.keys[0].key == 36);
     CHECK(drums.keys[1].key == 42);
     CHECK(drums.keys[2].key == 0);
+    for (int key : loia::Array{0, 36, 127}) {
+        const auto target = with(selector(1), "pitch", loia::format("d{}", key));
+        const auto remove = loia::get<engrave::Remove>(decode(json_obj({{"op", "remove"}, {"target", target}})));
+        const auto &pitch = loia::get<engrave::ElementAt>(remove.target).pitch;
+        REQUIRE(pitch);
+        CHECK(pitch->pitch == key);
+        CHECK(!pitch->spelled);
+    }
 
     // Lyric options exist only when a lyric field is given, and verses count from 1 on the wire.
     const auto plain =
@@ -597,7 +689,11 @@ TEST("EditCodec/SelectorPitchAndMarkingErrorsNameTheirField") {
         {remove(with(with(selector(1), "type", "lyric"), "index", 0)), "ops[0].target.index:"},
         {remove(with(selector(1), "voice", 5)), "ops[0].target.voice:"},
         {remove(with(selector(1), "offset", "1/0")), "ops[0].target.offset:"},
-        {remove(with(selector(1), "pitch", "d36")), "ops[0].target.pitch: invalid pitch"},
+        {remove(with(selector(1), "pitch", "d036")), "ops[0].target.pitch: invalid drum key"},
+        {remove(with(selector(1), "pitch", "d-1")), "ops[0].target.pitch: invalid drum key"},
+        {remove(with(selector(1), "pitch", "d128")), "ops[0].target.pitch: invalid drum key"},
+        {remove(with(selector(1), "pitch", "d3x")), "ops[0].target.pitch: invalid drum key"},
+        {set_pitch("d36"), "ops[0].pitch: invalid pitch"},
         {remove(with(selector(1), "pitch", 128)), "ops[0].target.pitch: invalid pitch"},
         {remove(with(selector(1), "pitch", true)), "ops[0].target.pitch:"},
         {with(set_pitch("Eb4"), "tpc", 9), "ops[0].pitch: conflicting spelling"},
@@ -770,6 +866,98 @@ TEST("HostApiTest/ScoreEditSpelledPitchesAndSelectorsEditLiveNotes") {
     CHECK(emptied->contains("rest"), "{}", music::dump_json(*emptied));
 }
 
+TEST("HostApiTest/PickupAndRawActualLengthKeepBothStavesInsideTheirBars") {
+    HostApiTest fx;
+    auto &api = fx.session();
+    for (bool raw : loia::Array{false, true}) {
+        const auto created = ok(api, "score_create", json_obj({{"template_id", "Grand_Staff"}}));
+        const auto doc = json_at(created, "document");
+        const auto first = json_at(created["outline"]["measures"][0], "id");
+        const auto resize = raw ? json_obj({{"op", "set_property"}, {"target", first}, {"property", "timesigActual"}, {"value", "1/4"}}) :
+                                  json_obj({{"op", "set_pickup"}, {"duration", "1/4"}});
+        ok(api, "score_edit",
+           edit_ops(doc, {resize, json_obj({{"op", "set_duration"}, {"chord_rest", selector(1)}, {"duration", "1/4"}})}));
+        const auto range = json_obj({{"document", doc}, {"count", 2}});
+        const auto before = ok(api, "score_read_music", range);
+        for (int staff : loia::Array{1, 2}) {
+            const auto *rest = event_at(before["measures"][0], "0", staff);
+            REQUIRE((rest && rest->contains("rest")));
+            CHECK(json_at(*rest, "duration") == "1/4");
+        }
+        const auto write = [&](int measure, const char *content) {
+            ok(api, "score_write_phrase",
+               json_obj({{"document", doc},
+                         {"lanes", music::json_array({json_obj({{"measure", measure}, {"staff", 1}, {"content", content}})})}}));
+        };
+        write(1, "A4:e B4:e |");
+        write(2, "C5:w |");
+        const auto after = ok(api, "score_read_music", range);
+        CHECK(chord_spelling(after["measures"][0], "0") == "A4");
+        CHECK(chord_spelling(after["measures"][0], "1/8") == "B4");
+        CHECK(chord_spelling(after["measures"][1], "0") == "C5");
+        CHECK(after["measures"][1]["voices"][0]["events"][0]["duration"].str_or() == "1/1");
+        error(api, "score_edit", edit_ops(doc, {json_obj({{"op", "set_pickup"}, {"measure", 2}, {"duration", "1/2"}})}), "EditRejected");
+        CHECK(ok(api, "score_read_music", range) == after);
+    }
+}
+
+TEST("HostApiTest/OttavasChangeConcertAndMidiButKeepWrittenPitch") {
+    HostApiTest fx;
+    auto &api = fx.session();
+    const auto doc = short_score(api, 2);
+    for (int bar : loia::Array{1, 2}) {
+        const auto line = with(with(marking("ottava", "start", pos(bar)), "end", bar), "subtype", bar == 1 ? "8va" : "8vb");
+        ok(api, "score_edit", edit_ops(doc, {enter_spelled(pos(bar), music::json_array({"F#5"})), line}));
+    }
+    const auto window = ok(api, "score_read_music", json_obj({{"document", doc}, {"count", 2}}));
+    for (int bar : loia::Array{0, 1}) {
+        const auto note = window["measures"][bar]["voices"][0]["events"][0]["notes"][0];
+        CHECK(json_at(note, "written") == "F#5");
+        CHECK(json_at(note, "concert") == (bar == 0 ? "F#6" : "F#4"));
+        CHECK(json_at(note, "midi") == (bar == 0 ? 90 : 66));
+    }
+}
+
+TEST("HostApiTest/MusicWindowShowsNotePropertiesOnPitchedAndDrumNotes") {
+    HostApiTest fx;
+    auto &api = fx.session();
+    const auto doc = short_score(api, 1);
+    ok(api, "score_edit",
+       edit_ops(doc,
+                {json_obj({{"op", "add_part"}, {"instrument_id", "drum-kit-5"}}), enter_spelled(pos(1), music::json_array({"C4"})),
+                 enter_spelled(pos(1, "1/4"), music::json_array({"D4"})),
+                 json_obj({{"op", "enter_drums"}, {"at", pos(1, "0", 2)}, {"duration", "1/4"}, {"keys", music::json_array({"d38"})}})}));
+    const auto set = [](int staff, const char *property, Json value) {
+        return json_obj({{"op", "set_property"},
+                         {"target", with(pos(1, "0", staff), "note", 1)},
+                         {"property", property},
+                         {"value", loia::move(value)}});
+    };
+    ok(api, "score_edit",
+       edit_ops(doc, {set(1, "ghost", true), set(1, "head", "cross"), set(1, "dead", true), set(2, "ghost", true), set(2, "head", "cross"),
+                      set(2, "dead", true)}));
+    const auto window = ok(api, "score_read_music", json_obj({{"document", doc}, {"count", 1}}));
+    const auto bar = json_at(window, "measures")[0];
+    for (int staff = 1; staff <= 2; ++staff) {
+        const auto *event = event_at(bar, "0", staff);
+        REQUIRE(event);
+        const auto note = json_at(*event, "notes")[0];
+        REQUIRE((note.contains("ghost") && note.contains("dead") && note.contains("head")), "{}", music::dump_json(window));
+        CHECK(json_at(note, "ghost") == true);
+        CHECK(json_at(note, "dead") == true);
+        CHECK(json_at(note, "head") == "cross");
+    }
+    const auto *plain = event_at(bar, "1/4");
+    REQUIRE(plain);
+    const auto normal = json_at(*plain, "notes")[0];
+    CHECK(!normal.contains("ghost"));
+    CHECK(!normal.contains("dead"));
+    CHECK(!normal.contains("head"));
+    const auto summary = music::json_sv(json_at(window, "summary"));
+    CHECK(summary.contains("C4(ghost)(dead)(head=cross)"));
+    CHECK(summary.contains("d38(ghost)(dead)(head=cross)"));
+}
+
 TEST("HostApiTest/ScoreEditPartNumbersDrumKeysAndWrittenPitches") {
     HostApiTest fx;
     auto &api = fx.session();
@@ -837,6 +1025,11 @@ TEST("HostApiTest/ScoreEditPartNumbersDrumKeysAndWrittenPitches") {
     CHECK(json_at(json_at(*respelled, "notes")[0], "concert") == "E4");
     const auto *hit = event_at(bar, "0", 4);
     REQUIRE((hit != nullptr && hit->contains("notes")), "{}", music::dump_json(window));
+    const auto kick = with(pos(1, "0", 4), "pitch", "d36");
+    ok(api, "score_edit", edit_ops(doc, {json_obj({{"op", "set_property"}, {"target", kick}, {"property", "ghost"}, {"value", true}})}));
+    const auto props = ok(api, "score_query",
+                          json_obj({{"document", doc}, {"mode", "properties"}, {"target", kick}, {"props", music::json_array({"ghost"})}}));
+    CHECK(json_at(props["properties"][0], "value") == true);
     const auto struck = (*hit)["notes"].elements();
     REQUIRE(struck.size() == 2u);
     static constexpr int kit_keys[] = {36, 42};
@@ -1072,6 +1265,32 @@ loia::Vec<Json> marks_of(loia::JsonRef bar, loia::StrView type, loia::StrView of
 }
 
 } // namespace
+
+TEST("HostApiTest/MarkingScopeMapsToVoiceAssignment") {
+    HostApiTest fx;
+    auto &api = fx.session();
+    const auto created = ok(api, "score_create", json_obj({{"template_id", "Grand_Staff"}}));
+    const auto doc = json_at(created, "document");
+    const auto right = with(pos(1), "staff", 1), left = with(pos(1), "staff", 2);
+    const auto edit =
+        ok(api, "score_edit",
+           with(edit_ops(doc, {with(marking("f", "anchor", right), "scope", "staff"), with(marking("p", "anchor", left), "scope", "staff"),
+                               with(with(with(marking("text", "anchor", left), "kind", "expression"), "text", "dolce"), "scope", "staff"),
+                               with(with(marking("hairpin", "start", right), "end", 1), "scope", "voice"),
+                               with(marking("mf", "anchor", pos(2)), "scope", "instrument")}),
+                "detail", true));
+    REQUIRE(edit["ops"].size() == 5u);
+    int i = 0;
+    for (const auto *token : loia::Array{"allInStaff", "allInStaff", "allInStaff", "currentVoiceOnly", "allInInstrument"}) {
+        const auto id = json_as<Json>(edit["ops"][i++]["created"][0]);
+        const auto result =
+            ok(api, "score_query",
+               json_obj({{"document", doc}, {"mode", "properties"}, {"target", id}, {"props", music::json_array({"voiceAssignment"})}}));
+        CHECK(json_at(result["properties"][0], "value") == token);
+    }
+    refuse(api, doc, with(marking("f", "anchor", right), "scope", "hand"), "InvalidArgument", "scope");
+    refuse(api, doc, with(marking("fermata", "anchor", right), "scope", "staff"), "InvalidArgument", "scope");
+}
 
 TEST("HostApiTest/ScoreEditRefusesGraceAnchorsAndOutOfRangeMarkingValues") {
     HostApiTest fx;

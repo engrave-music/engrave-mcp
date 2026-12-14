@@ -194,6 +194,18 @@ struct OpTraits<engrave::SetTimeSig> {
 };
 
 template <>
+struct OpTraits<engrave::SetPickup> {
+    static constexpr loia::StrView name = "set_pickup";
+    static constexpr auto bindings =
+        loia::make_tuple(bind_field<&engrave::SetPickup::duration>("duration", OpFieldKind::FRACTION),
+                         bind_field<&engrave::SetPickup::measure>(
+                             "measure", OpFieldKind::MEASURE_REF, false,
+                             "1-based bar number (default 1), measure EID or {from_op,item}. The pickup is excluded from numbering."));
+
+    static inline Json example() { return json_obj({{"duration", "1/2"}}); }
+};
+
+template <>
 struct OpTraits<engrave::SetKeySig> {
     static constexpr loia::StrView name = "set_key_sig";
     static constexpr auto bindings = loia::make_tuple(
@@ -360,6 +372,9 @@ struct OpTraits<engrave::AddMarking> {
             "slur | hairpin | glissando | trill | ottava | pedal | text_line. Shorthand: a dynamic (pp, mf, sfz), a hairpin subtype, a "
             "text kind, or an articulation alias (staccato, staccatissimo, accent, tenuto, marcato, portato, upbow, downbow, harmonic, "
             "snap_pizzicato, trill, mordent, prall, turn, inverted_turn, schleifer)"),
+        bind_field<&M::scope>("scope", OpFieldKind::TEXT, false,
+                              "instrument | staff | voice for dynamic, hairpin and text kind expression. Use staff on both piano "
+                              "hands and their paired expressions for independent playback and alignment."),
         bind_field<&M::anchor>("anchor", OpFieldKind::ANCHOR_OR_MEASURE, false,
                                "point markings: {measure, offset?, staff?, voice?}, EID, segment address or {from_op,item}. barline: a "
                                "1-based bar number for its end barline, or {measure, offset?, staff?}; without staff it spans every "
@@ -470,10 +485,10 @@ struct OpTraits<engrave::EnterDrums> {
 using WireOpOrder =
     loia::Tuple<engrave::SetProperty, engrave::ResetProperty, engrave::SetStyle, engrave::EnterNotes, engrave::SetPitch,
                 engrave::SetDuration, engrave::Remove, engrave::InsertMeasures, engrave::RemoveMeasures, engrave::SetTimeSig,
-                engrave::SetKeySig, engrave::InsertClef, engrave::SetLayoutBreak, engrave::AddPart, engrave::RemovePart, engrave::AddStaff,
-                engrave::RemoveStaff, engrave::GenerateExcerpts, engrave::AddSpanner, engrave::AddTie, engrave::AddTuplet, engrave::AddText,
-                engrave::Add, engrave::AddMarking, engrave::AddSpannerToBarEnd, engrave::SetRepeatBarlines, engrave::AddVolta,
-                engrave::AddGraceChord, engrave::EnterDrums>;
+                engrave::SetPickup, engrave::SetKeySig, engrave::InsertClef, engrave::SetLayoutBreak, engrave::AddPart, engrave::RemovePart,
+                engrave::AddStaff, engrave::RemoveStaff, engrave::GenerateExcerpts, engrave::AddSpanner, engrave::AddTie,
+                engrave::AddTuplet, engrave::AddText, engrave::Add, engrave::AddMarking, engrave::AddSpannerToBarEnd,
+                engrave::SetRepeatBarlines, engrave::AddVolta, engrave::AddGraceChord, engrave::EnterDrums>;
 
 namespace detail {
 

@@ -116,6 +116,18 @@ Json notes(const loia::Vec<NoteMusic> &notes, bool ids, loia::String &label) {
             j.set("drum", drum.key);
             if (drum.kit_name) j.set("kit_name", *drum.kit_name);
         }
+        if (note.ghost) {
+            j.set("ghost", true);
+            token += "(ghost)";
+        }
+        if (note.dead) {
+            j.set("dead", true);
+            token += "(dead)";
+        }
+        if (note.head) {
+            j.set("head", *note.head);
+            token += loia::format("(head={})", *note.head);
+        }
         if (ids) j.set("id", to_string(note.id));
         auto tie = [&](const char *key, const loia::Optional<TieLink> &link) {
             if (!link) return;
@@ -389,6 +401,10 @@ Json music_result(const engrave::MusicWindow &w, bool ids) {
 
         summary.append(
             loia::format("Bar {}{} len={}", m.measure.index + 1, id_tag(m.measure.id, ids), format_fraction(m.measure.duration)));
+        if (m.layout_break) {
+            bar.set("layout_break", *m.layout_break);
+            summary.append(loia::format(" break={}", *m.layout_break));
+        }
         if (m.repeat_start) summary.append(" |:");
         loia::JsonArray sig_changes_arr;
         sig_changes_arr.reserve(m.signature_changes.size());

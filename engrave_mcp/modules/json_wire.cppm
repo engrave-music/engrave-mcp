@@ -239,7 +239,8 @@ inline constexpr auto bit_depth_check = loia::json_check([](i32 v) -> loia::StrV
 });
 
 struct AudioTrackWire {
-    i32 track = 0;
+    loia::Optional<i32> track{};
+    loia::Optional<i32> part{};
     loia::Optional<f64> volume_db{};
     loia::Optional<f64> balance{};
     loia::Optional<bool> mute{};
@@ -344,7 +345,8 @@ using PitchWire = loia::Variant<i32, loia::String>;
 
 // A compact selector: the live element at an onset. Its ordinals are 1-based.
 struct ElementAtWire {
-    i32 measure = 0;
+    loia::Optional<i32> measure{};
+    loia::Optional<i32> part{};
     loia::Optional<engrave::Fraction> offset{};
     loia::Optional<i32> staff{};
     loia::Optional<i32> voice{};
@@ -384,7 +386,7 @@ struct NamedPropWire {
 
 namespace args_wire {
 
-enum class QueryMode : u8 { ELEMENTS, PROPERTIES, PAGE_COUNT, AUDIO_TRACKS };
+enum class QueryMode : u8 { ELEMENTS, PROPERTIES, PAGE_COUNT, LAYOUT, AUDIO_TRACKS };
 enum class RuntimeScope : u8 { OVERVIEW, TEMPLATES, INSTRUMENTS, TYPES, TYPE, STYLES, OPS };
 
 struct ScoreOpenArgs {
@@ -789,7 +791,9 @@ struct JsonMeta<engrave::ExportWarning> {
     static constexpr auto order = JsonFieldOrder::Sorted;
     static constexpr auto fields = json_fields(json_field(&engrave::ExportWarning::code, json_key("code")),
                                                json_field(&engrave::ExportWarning::message, json_key("message")),
-                                               json_field(&engrave::ExportWarning::object, json_key("object")));
+                                               json_field(&engrave::ExportWarning::object, json_key("object")),
+                                               json_field(&engrave::ExportWarning::peak_dbfs, json_key("peak_dbfs")),
+                                               json_field(&engrave::ExportWarning::clipped_samples, json_key("clipped_samples")));
 };
 
 template <>
@@ -836,8 +840,17 @@ struct JsonMeta<music::api::detail::AudioTrackWire> {
     using T = music::api::detail::AudioTrackWire;
     static constexpr auto null_policy = JsonNullPolicy::Reject;
     static constexpr auto fields =
-        json_fields(json_field(&T::track, json_range(0, music::max_i32)), json_field(&T::volume_db, json_range(-120.0, 24.0)),
-                    json_field(&T::balance, json_range(-1.0, 1.0)), json_field(&T::soundfont, music::api::detail::soundfont_check));
+        json_fields(json_field(&T::track, json_range(0, music::max_i32)), json_field(&T::part, json_range(1, music::max_i32)),
+                    json_field(&T::volume_db, json_range(-120.0, 24.0)), json_field(&T::balance, json_range(-1.0, 1.0)),
+                    json_field(&T::soundfont, music::api::detail::soundfont_check));
+
+    static inline bool validate(const T &v, JsonDecodeError &err) {
+        if (v.track.has_value() != v.part.has_value()) return true;
+        err.code = JsonErrorCode::ConstraintViolated;
+        err.path.assign("track");
+        err.detail.assign("expected exactly one of track or part");
+        return false;
+    }
 };
 
 template <>
@@ -933,10 +946,29 @@ struct JsonMeta<music::api::detail::ElementAtWire> {
     static constexpr auto null_policy = JsonNullPolicy::Reject;
     static constexpr auto fields = json_fields(
         json_field(&T::measure, json_range(1, music::max_i32)), json_field(&T::staff, json_range(1, music::max_i32)),
-        json_field(&T::voice, json_range(1, music::api::max_voices)), json_field(&T::note, json_range(1, music::max_i32)),
-        json_field(&T::type, json_max_chars(music::api::segment_kind_max_chars)), json_field(&T::index, json_range(1, music::max_i32)));
+        json_field(&T::part, json_range(1, music::max_i32)), json_field(&T::voice, json_range(1, music::api::max_voices)),
+        json_field(&T::note, json_range(1, music::max_i32)), json_field(&T::type, json_max_chars(music::api::segment_kind_max_chars)),
+        json_field(&T::index, json_range(1, music::max_i32)));
 
     static inline bool validate(const T &v, JsonDecodeError &err) {
+        const bool part = v.part || (v.type && *v.type == "Part");
+        const bool staff = v.type && *v.type == "Staff";
+        const bool measure = v.type && *v.type == "Measure";
+        if (part || staff || measure) {
+            const bool valid = part  ? v.part && (!v.type || *v.type == "Part") && !v.measure && !v.staff :
+                               staff ? v.staff && !v.measure :
+                                       v.measure && !v.staff;
+            if (!valid || v.index || v.note || v.pitch || v.offset || v.voice) {
+                err.code = JsonErrorCode::ConstraintViolated;
+                err.detail.assign("expected {part}, {staff,type:'Staff'} or {measure,type:'Measure'} without onset fields");
+                return false;
+            }
+        } else if (!v.measure) {
+            err.code = JsonErrorCode::ConstraintViolated;
+            err.path.assign("measure");
+            err.detail.assign("missing field; expected a 1-based measure number");
+            return false;
+        }
         if (v.note.has_value() && v.pitch.has_value()) {
             err.code = JsonErrorCode::ConstraintViolated;
             err.path.assign("pitch");
@@ -979,10 +1011,11 @@ struct JsonMeta<music::api::detail::NamedPropWire> {
 template <>
 struct JsonEnum<music::api::detail::args_wire::QueryMode> {
     using M = music::api::detail::args_wire::QueryMode;
-    static constexpr Array<Pair<StrView, M>, 4> table{{
+    static constexpr Array<Pair<StrView, M>, 5> table{{
         {"elements", M::ELEMENTS},
         {"properties", M::PROPERTIES},
         {"page_count", M::PAGE_COUNT},
+        {"layout", M::LAYOUT},
         {"audio_tracks", M::AUDIO_TRACKS},
     }};
 };
@@ -1163,10 +1196,10 @@ struct JsonMeta<music::api::detail::args_wire::RuntimeInfoArgs> {
             err.detail.assign("invalid selector; expected scope ops");
             return false;
         }
-        if (v.query.has_value() && v.scope != S::INSTRUMENTS) {
+        if (v.query.has_value() && (v.scope == S::OVERVIEW || v.scope == S::TYPE)) {
             err.code = JsonErrorCode::ConstraintViolated;
             err.path.assign("query");
-            err.detail.assign("invalid selector; expected scope instruments");
+            err.detail.assign("invalid selector; expected scope instruments, styles, types, templates or ops");
             return false;
         }
         return true;
@@ -1196,7 +1229,6 @@ struct JsonMeta<music::api::detail::args_wire::RuntimeConfigureArgs> {
     static inline bool validate(const T &v, JsonDecodeError &err) {
         if (!v.add_font.has_value() && !v.soundfonts.has_value()) {
             err.code = JsonErrorCode::ConstraintViolated;
-            err.path.assign("add_font");
             err.detail.assign("empty configuration; expected add_font or soundfonts");
             return false;
         }

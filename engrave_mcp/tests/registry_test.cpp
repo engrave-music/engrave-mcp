@@ -319,7 +319,8 @@ TEST("Codecs/EnumTablesNameAndFindTokens") {
     CHECK(!(music::json_enum_find<HostErrorCode>("engine_failure").has_value()));
     CHECK(music::json_enum_find<QueryMode>("page_count") == loia::Optional<QueryMode>(QueryMode::PAGE_COUNT));
     CHECK(music::enum_choices<QueryMode>() ==
-          music::json_obj({{"type", "string"}, {"enum", music::json_array({"elements", "properties", "page_count", "audio_tracks"})}}));
+          music::json_obj(
+              {{"type", "string"}, {"enum", music::json_array({"elements", "properties", "page_count", "layout", "audio_tracks"})}}));
 }
 
 TEST("Vocabulary/HostWireStructsAndEnumCodec") {
@@ -363,9 +364,10 @@ TEST("Vocabulary/HostWireStructsAndEnumCodec") {
     CHECK(info_null_scope.error().code == loia::JsonErrorCode::ExpectedString);
     CHECK(decode_error(info_null_scope.error()).message == "scope: wrong type; expected a string");
 
-    const auto info_bad_selector = loia::from_json_dom<RuntimeInfoArgs>(music::json_obj({{"scope", "templates"}, {"query", "piano"}}));
+    const auto info_bad_selector = loia::from_json_dom<RuntimeInfoArgs>(music::json_obj({{"scope", "overview"}, {"query", "piano"}}));
     REQUIRE(!info_bad_selector);
-    CHECK(decode_error(info_bad_selector.error()).message == "query: invalid selector; expected scope instruments");
+    CHECK(decode_error(info_bad_selector.error()).message ==
+          "query: invalid selector; expected scope instruments, styles, types, templates or ops");
 
     // ExportOptionsWire + AudioTrackWire: variant SoundFontSelector, bit_depth check, range checks.
     const auto opts_ok = loia::from_json_dom<ExportOptionsWire>(

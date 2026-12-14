@@ -104,7 +104,10 @@ def check_typed_fields(by_name):
     )
     wav = {"document": document, "format": "wav", "path": "out.wav"}
     check_values(
-        export, lambda v: {**wav, "options": {"tracks": [v]}}, [{"track": 0}], [{"track": 0, "preset": "piano"}]
+        export,
+        lambda v: {**wav, "options": {"tracks": [v]}},
+        [{"track": 0}, {"part": 1, "solo": True}],
+        [{}, {"part": 0}, {"part": 1, "track": 0}, {"track": 0, "preset": "piano"}],
     )
     check_values(export, lambda v: {**wav, "options": {"bit_depth": v}}, [0, 16, 24, 32], [8, "16", False, None])
     check_values(
@@ -113,11 +116,21 @@ def check_typed_fields(by_name):
         [0, int32_max, "FluidR3Mono_GM.sf3", None],
         [-1, int32_max + 1, 1.5, False, {}, [], long_text],
     )
+    by_name["score_query"].validate({"document": document, "mode": "layout"})
     selector = {"measure": 1, "offset": "1/4", "staff": 1, "voice": 2, "type": "lyric", "index": 2}
     check_values(
         by_name["score_query"],
         lambda v: {"document": document, "mode": "properties", "target": v},
-        [eid, layout, selector, {"measure": 1, "note": 2}, {"measure": 1, "pitch": "Eb4"}],
+        [
+            eid,
+            layout,
+            selector,
+            {"measure": 1, "note": 2},
+            {"measure": 1, "pitch": "Eb4"},
+            {"measure": 1, "type": "Measure"},
+            {"part": 1},
+            {"staff": 2, "type": "Staff"},
+        ],
         [1, None, [], long_eid],
     )
     for bound in ("from_offset", "to_offset"):
@@ -129,6 +142,15 @@ def check_typed_fields(by_name):
         )
 
     edit = by_name["score_edit"]
+    check_values(
+        edit,
+        lambda scope: {
+            "document": document,
+            "ops": [{"op": "add_marking", "type": "f", "anchor": eid, "scope": scope}],
+        },
+        ["instrument", "staff", "voice"],
+        ["hand", None, 1],
+    )
     spanner = {"op": "add_spanner", "type": "HairPin", "start": eid, "end": eid}
     key_sig = {"op": "set_key_sig", "measure": 1, "staff": 1, "key": 0}
     volta = {"op": "add_volta", "first_measure": 1, "last_measure": 2, "endings": [1]}

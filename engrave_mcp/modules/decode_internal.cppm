@@ -76,7 +76,7 @@ struct JsonCodec<music::api::detail::QueryTargetWire> {
             err = loia::move(wire.error());
             return false;
         }
-        auto selector = element_at_from_wire(loia::move(*wire));
+        auto selector = selector_from_wire(loia::move(*wire));
         if (!selector) {
             err.code = JsonErrorCode::ConstraintViolated;
             err.path.assign("pitch");
@@ -125,7 +125,6 @@ Result<i32> edit_integer(loia::JsonRef j, loia::StrView path, loia::Pair<i32, i3
 Result<engrave::SegmentAddress> edit_segment(loia::JsonRef j, loia::StrView path);
 Result<engrave::RelativePosition> edit_relative(loia::JsonRef j, loia::StrView path);
 // A compact selector {measure, offset?, staff?, voice?, note?|pitch?, type?, index?} with 1-based ordinals.
-Result<engrave::ElementAt> edit_element_at(loia::JsonRef j, loia::StrView path);
 // An EID, a segment address or {from_op,item}.
 Result<engrave::Ref> edit_ref(loia::JsonRef j, loia::StrView path, usize before);
 // A MIDI number or a spelled pitch such as Eb4.

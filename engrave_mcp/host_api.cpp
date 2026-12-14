@@ -207,21 +207,32 @@ Result<loia::Vec<u8>> base64(loia::StrView s) {
     return bytes;
 }
 
-template <class T>
-Json encoded_array(const loia::Vec<T> &values) {
+bool matches(loia::StrView value, loia::StrView query) { return query.empty() || ascii_lower(value).contains(query); }
+
+template <class T, class Include>
+Json encoded_array(const loia::Vec<T> &values, Include include) {
     loia::JsonArray result;
     result.reserve(values.size());
-    for (const auto &value : values) result.push_back(encode(value));
+    for (const auto &value : values) {
+        if (include(value)) result.push_back(encode(value));
+    }
     return Json(loia::move(result));
 }
 
-Result<Json> describe(engrave::Engine &engine, args_wire::RuntimeScope scope, loia::StrView type) {
+template <class T>
+Json encoded_array(const loia::Vec<T> &values) {
+    return encoded_array(values, [](const auto &) { return true; });
+}
+
+Result<Json> describe(engrave::Engine &engine, args_wire::RuntimeScope scope, loia::StrView type, loia::StrView query) {
     using args_wire::RuntimeScope;
     if (scope == RuntimeScope::TYPES) {
-        return json_obj({{"scope", "types"}, {"types", encoded_array(engine.describe())}});
+        return json_obj(
+            {{"scope", "types"}, {"types", encoded_array(engine.describe(), [&](const auto &t) { return matches(t.type, query); })}});
     }
     if (scope == RuntimeScope::STYLES) {
-        return json_obj({{"scope", "styles"}, {"styles", encoded_array(engine.describe_styles())}});
+        return json_obj({{"scope", "styles"},
+                         {"styles", encoded_array(engine.describe_styles(), [&](const auto &s) { return matches(s.name, query); })}});
     }
     LOIA_TRY_LET(auto info, unwrap_engine(engine.describe(type)));
     return json_obj({{"scope", "type"}, {"type", encode(info)}});
@@ -288,10 +299,13 @@ const char *default_op_field_doc(OpFieldKind kind) {
     loia::unreachable();
 }
 
-Json operation_catalogue(loia::StrView requested) {
+Result<Json> operation_catalogue(loia::StrView requested, loia::StrView query) {
     loia::JsonArray entries;
+    bool known = requested.empty();
     for (const OpSpec &spec : op_specs()) {
         if (!requested.empty() && requested != spec.name) continue;
+        known = true;
+        if (!matches(spec.name, query)) continue;
         loia::JsonObject fields = loia::JsonObject::sorted();
         loia::JsonArray required;
         for (const OpFieldSpec &field : spec.fields) {
@@ -307,6 +321,7 @@ Json operation_catalogue(loia::StrView requested) {
         if (spec.doc) json_set(entry, "doc", spec.doc);
         entries.push_back(loia::move(entry));
     }
+    if (!known) return loia::Unexpected(invalid_error("op: unknown operation; expected a registered edit operation"));
     return Json(loia::move(entries));
 }
 
@@ -324,27 +339,26 @@ Result<Json> build_runtime_info(engrave::Engine &engine, const AssetFiles &text_
                                 const args_wire::RuntimeInfoArgs &args) {
     using args_wire::RuntimeScope;
     Json catalog = make_object();
+    const auto query = args.query ? ascii_lower(*args.query) : loia::String{};
     if (args.scope == RuntimeScope::TEMPLATES) {
-        json_set(catalog, "templates", encoded_array(engine.templates()));
+        json_set(catalog, "templates", encoded_array(engine.templates(), [&](const auto &t) {
+                     return matches(t.id, query) || matches(t.title, query) || matches(t.category, query);
+                 }));
     }
     if (args.scope == RuntimeScope::TYPE || args.scope == RuntimeScope::TYPES || args.scope == RuntimeScope::STYLES) {
-        LOIA_TRY_LET(auto description, describe(engine, args.scope, args.type.has_value() ? args.type.value().view() : loia::StrView{}));
+        LOIA_TRY_LET(auto description,
+                     describe(engine, args.scope, args.type.has_value() ? args.type.value().view() : loia::StrView{}, query));
         catalog = loia::move(description);
     }
     if (args.scope == RuntimeScope::OPS) {
-        auto ops = operation_catalogue(args.op.has_value() ? args.op.value().view() : loia::StrView{});
-        if (ops.empty()) return loia::Unexpected(invalid_error("op: unknown operation; expected a registered edit operation"));
+        LOIA_TRY_LET(auto ops, operation_catalogue(args.op ? args.op->view() : loia::StrView{}, query));
         json_set(catalog, "ops", loia::move(ops));
     }
     if (args.scope == RuntimeScope::INSTRUMENTS) {
         const auto engine_instruments = engine.instruments();
         loia::JsonArray instruments;
-        const auto query = args.query.has_value() ? ascii_lower(args.query.value()) : loia::String{};
         for (const auto &i : engine_instruments) {
-            if (!query.empty() && !ascii_lower(i.id).contains(query) && !ascii_lower(i.name).contains(query) &&
-                !ascii_lower(i.group_id).contains(query)) {
-                continue;
-            }
+            if (!matches(i.id, query) && !matches(i.name, query) && !matches(i.group_id, query)) continue;
             loia::JsonArray drums;
             drums.reserve(i.drums.size());
             for (const auto &d : i.drums) {
@@ -397,6 +411,7 @@ struct HostApi::Impl {
     ExportLimits limits;
     loia::Optional<ValueCatalogue> catalogue;
     AssetFiles fonts;
+    loia::Vec<loia::String> default_soundfonts;
     loia::Box<engrave::Engine> engine; // destroyed after documents, before fonts
     HashMap<loia::String, loia::Box<engrave::Document>> documents;
     HashSet<loia::String> borrowed;
@@ -509,6 +524,7 @@ Result<loia::Box<HostApi>> HostApi::create(const engrave::EngineOptions &options
     LOIA_TRY_LET(auto engine, unwrap_engine(engrave::Engine::create(resolved_options)));
     auto impl =
         loia::make_box<Impl>(loia::move(session_nonce), resolved_options.audio_sample_rate, limits, loia::move(fonts), loia::move(engine));
+    for (auto &font : impl->engine->soundfont_selection()) impl->default_soundfonts.push_back(loia::move(font.source_path));
     return loia::make_box<HostApi>(PrivateTag{}, loia::move(impl));
 }
 
@@ -589,7 +605,10 @@ Json HostApi::close(const Json &j) {
 
 Json HostApi::outline(const Json &j) {
     return impl_->with_doc(j, detail::decode_score_outline, [&](args_wire::ScoreOutlineArgs &args, engrave::Document &doc) -> Result<Json> {
-        LOIA_TRY_LET(auto result, unwrap_doc(doc.outline(opt_score(args.excerpt)), args.document));
+        const auto score = opt_score(args.excerpt);
+        LOIA_TRY_LET(auto pages, unwrap_doc(doc.page_count(score), args.document));
+        LOIA_TRY_LET(auto result, unwrap_doc(doc.outline(score), args.document));
+        result.pages = pages;
         return json_obj({{"ok", true}, {"revision", revision_json(doc.revision())}, {"outline", encode(result)}});
     });
 }
@@ -619,6 +638,25 @@ Json HostApi::query(const Json &j) {
             case args_wire::QueryMode::PAGE_COUNT: {
                 LOIA_TRY_LET(auto out, unwrap_doc(doc.page_count(opt_score(args.excerpt)), args.document));
                 json_set(result, "pages", out);
+                break;
+            }
+            case args_wire::QueryMode::LAYOUT: {
+                LOIA_TRY_LET(auto layout, unwrap_doc(doc.layout(opt_score(args.excerpt)), args.document));
+                Json pages = make_array();
+                int page_number = 0, system_number = 0;
+                for (const auto &page : layout) {
+                    Json systems = make_array();
+                    for (const auto &range : page.systems) {
+                        json_push(systems, json_obj({{"system", ++system_number},
+                                                     {"first_measure", range.first_measure},
+                                                     {"last_measure", range.last_measure},
+                                                     {"measure_count", range.last_measure - range.first_measure + 1}}));
+                    }
+                    json_push(pages, json_obj({{"page", ++page_number}, {"systems", loia::move(systems)}}));
+                }
+                json_set(result, "pages", loia::move(pages));
+                json_set(result, "page_count", page_number);
+                json_set(result, "system_count", system_number);
                 break;
             }
             case args_wire::QueryMode::AUDIO_TRACKS: {
@@ -774,6 +812,17 @@ Json HostApi::configure(const Json &j) {
             loia::Vec<loia::String> files;
             files.reserve(args.soundfonts->size());
             for (auto &item : *args.soundfonts) {
+                if (item.value == "default") {
+                    if (impl_->default_soundfonts.empty()) {
+                        return loia::Unexpected(
+                            host_error(HostErrorCode::INVALID_ARGUMENT, "no default SoundFont was configured at startup"));
+                    }
+                    for (const auto &source : impl_->default_soundfonts) {
+                        LOIA_TRY_VOID(check_asset_file(source));
+                        files.push_back(source);
+                    }
+                    continue;
+                }
                 LOIA_TRY_VOID(check_utf8_path(item.value));
                 LOIA_TRY_VOID(check_asset_file(item.value));
                 files.push_back(loia::move(item.value));

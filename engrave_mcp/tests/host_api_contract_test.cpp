@@ -137,7 +137,34 @@ TEST("HostApiTest/InstrumentFilterAndDrumMetadata") {
     REQUIRE(drums.size() == 1u);
     CHECK(drums.elements()[0] == json_obj({{"key", 36}, {"name", "Concert Bass Drum"}, {"line", 0}, {"voice", 1}}));
     error(api, "runtime_info", json_obj({{"query", "bass-drum"}}), "InvalidArgument");
-    error(api, "runtime_info", json_obj({{"scope", "templates"}, {"query", "bass-drum"}}), "InvalidArgument");
+    error(api, "runtime_info", json_obj({{"scope", "type"}, {"type", "Note"}, {"query", "note"}}), "InvalidArgument");
+}
+
+TEST("HostApiTest/RuntimeCatalogueQueriesMatchNamesAndKeepFullEntries") {
+    HostApiTest fx;
+    auto &api = fx.session();
+    const auto check = [&](loia::StrView scope, loia::StrView field, loia::StrView name, loia::StrView query) {
+        const auto lookup = [&](loia::StrView q) {
+            return json_at(ok(api, "runtime_info", json_obj({{"scope", scope}, {"query", q}})), scope);
+        };
+        const auto all = json_at(ok(api, "runtime_info", json_obj({{"scope", scope}})), scope);
+        CHECK(lookup("") == all);
+        CHECK(lookup("no-such-catalogue-entry").empty());
+        const auto filtered = lookup(query);
+        REQUIRE((!filtered.empty() && filtered.size() < all.size()), "{}", scope);
+        const auto rows = all.elements();
+        const auto expected = loia::find_if(rows.begin(), rows.end(), [&](const Json &row) { return json_at(row, field) == name; });
+        REQUIRE(expected != rows.end(), "{}", name);
+        const auto hits = filtered.elements();
+        CHECK(loia::find(hits.begin(), hits.end(), *expected) != hits.end(), "{}", name);
+    };
+    check("styles", "name", "staffDistance", "AfFdIsT");
+    check("types", "type", "Chord", "HoRd");
+    check("templates", "id", "Treble_Clef", "ReBlE");
+    check("ops", "op", "set_property", "T_PrOp");
+    const auto excluded = ok(api, "runtime_info", json_obj({{"scope", "ops"}, {"op", "add"}, {"query", "remove"}}));
+    CHECK(json_at(excluded, "ops").empty());
+    error(api, "runtime_info", json_obj({{"scope", "ops"}, {"op", "unknown"}, {"query", "add"}}), "InvalidArgument");
 }
 
 TEST("HostApi/ToolContractRuntimeAndMetadata") {
@@ -254,6 +281,7 @@ TEST("HostApi/ToolContractDecodeOpsAndErrors") {
          json_obj({{"op", "insert_measures"}, {"count", 1}}),
          json_obj({{"op", "remove_measures"}, {"first", r}, {"last", r}}),
          json_obj({{"op", "set_time_sig"}, {"measure", r}, {"sig", f}}),
+         json_obj({{"op", "set_pickup"}, {"duration", f}}),
          json_obj({{"op", "set_key_sig"}, {"measure", r}, {"key", 1}}),
          json_obj({{"op", "insert_clef"}, {"at", a}, {"clef", "G"}}),
          json_obj({{"op", "set_layout_break"}, {"measure", r}, {"kind", "page"}, {"on", true}}),

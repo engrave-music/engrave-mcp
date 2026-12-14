@@ -37,9 +37,11 @@ Result<engrave::Ref> ordinal(JsonRef j, StrView path, usize before) {
 // compact selector, which the engine resolves against the live score when the operation runs.
 Result<engrave::Ref> selector(JsonRef j, StrView path, usize before) {
     if (j.is_object() && !j.contains("kind") && !j.contains("from_op")) {
-        auto at = edit_element_at(j, path);
-        if (!at) return loia::Unexpected(loia::move(at.error()));
-        return engrave::Ref{loia::move(*at)};
+        auto wire = decode_as<ElementAtWire>(j, path);
+        if (!wire) return loia::Unexpected(loia::move(wire.error()));
+        auto ref = selector_from_wire(loia::move(*wire));
+        if (!ref) return loia::Unexpected(field_error(edit_child(path, "pitch"), ref.error().reason, ref.error().expected));
+        return loia::move(*ref);
     }
     return edit_ref(j, path, before);
 }
@@ -76,14 +78,6 @@ Result<engrave::RelativePosition> edit_relative(JsonRef j, StrView path) {
     auto wire = decode_as<RelativePositionWire>(j, path);
     if (!wire) return loia::Unexpected(loia::move(wire.error()));
     return relative_from_wire(*wire);
-}
-
-Result<engrave::ElementAt> edit_element_at(JsonRef j, StrView path) {
-    auto wire = decode_as<ElementAtWire>(j, path);
-    if (!wire) return loia::Unexpected(loia::move(wire.error()));
-    auto at = element_at_from_wire(loia::move(*wire));
-    if (!at) return token_error(edit_child(path, "pitch"), at.error());
-    return loia::move(*at);
 }
 
 Result<engrave::Pitch> edit_pitch(JsonRef j, StrView path) {

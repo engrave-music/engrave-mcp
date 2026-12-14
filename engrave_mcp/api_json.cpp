@@ -294,14 +294,23 @@ loia::Expected<engrave::Pitch, TokenError> pitch_from_wire(const PitchWire &wire
         }
         return engrave::Pitch{*midi};
     }
-    auto spelled = parse_spelled_pitch(loia::get<loia::String>(wire));
+    const auto token = loia::get<loia::String>(wire).view();
+    if (token.starts_with('d')) {
+        const auto key = parse_drum_key(token);
+        if (!key) return loia::Unexpected(key.error());
+        return engrave::Pitch{*key};
+    }
+    auto spelled = parse_spelled_pitch(token);
     if (!spelled) return loia::Unexpected(spelled.error());
     return engrave::Pitch{.spelled = *spelled};
 }
 
-loia::Expected<engrave::ElementAt, TokenError> element_at_from_wire(ElementAtWire &&w) {
+loia::Expected<engrave::Ref, TokenError> selector_from_wire(ElementAtWire &&w) {
+    if (w.part) return engrave::Ref{engrave::PartIndex{*w.part - 1}};
+    if (w.type && *w.type == "Staff") return engrave::Ref{engrave::StaffIndex{*w.staff - 1}};
+    if (w.type && *w.type == "Measure") return engrave::Ref{engrave::MeasureIndex{*w.measure - 1}};
     engrave::ElementAt at{
-        .at = {{w.measure - 1}, w.staff.value_or(1) - 1, w.voice.value_or(1) - 1, w.offset.value_or(engrave::Fraction{0, 1})},
+        .at = {{*w.measure - 1}, w.staff.value_or(1) - 1, w.voice.value_or(1) - 1, w.offset.value_or(engrave::Fraction{0, 1})},
         .staff_explicit = w.staff.has_value(),
         .offset_explicit = w.offset.has_value(),
         .voice_explicit = w.voice.has_value(),
@@ -314,7 +323,7 @@ loia::Expected<engrave::ElementAt, TokenError> element_at_from_wire(ElementAtWir
     }
     at.type = loia::move(w.type);
     if (w.index) at.index = *w.index - 1;
-    return at;
+    return engrave::Ref{loia::move(at)};
 }
 
 engrave::Query query_from_wire(QueryFilterWire &&w) {
