@@ -310,7 +310,7 @@ Result<u64> decode_revision(const Json &);
 Json encode(const engrave::Outline &);
 Json encode(const engrave::QueryResult &);
 Json encode(const engrave::EditResult &, bool detail = true);
-Json encode(const engrave::AudioTracks &);
+Json encode(engrave::AudioTracks);
 
 Json encode(const engrave::Value &);
 Json encode(const engrave::PropertyRead &);

@@ -345,6 +345,14 @@ using PitchWire = loia::Variant<i32, loia::String>;
 
 // A compact selector: the live element at an onset. Its ordinals are 1-based.
 struct ElementAtWire {
+    inline bool has_type(loia::StrView lower) const {
+        if (!type || type->size() != lower.size()) return false;
+        for (loia::usize i = 0; i < lower.size(); ++i) {
+            if (loia::to_ascii_lower((*type)[i]) != lower[i]) return false;
+        }
+        return true;
+    }
+
     loia::Optional<i32> measure{};
     loia::Optional<i32> part{};
     loia::Optional<engrave::Fraction> offset{};
@@ -951,11 +959,11 @@ struct JsonMeta<music::api::detail::ElementAtWire> {
         json_field(&T::index, json_range(1, music::max_i32)));
 
     static inline bool validate(const T &v, JsonDecodeError &err) {
-        const bool part = v.part || (v.type && *v.type == "Part");
-        const bool staff = v.type && *v.type == "Staff";
-        const bool measure = v.type && *v.type == "Measure";
+        const bool part = v.part || v.has_type("part");
+        const bool staff = v.has_type("staff");
+        const bool measure = v.has_type("measure");
         if (part || staff || measure) {
-            const bool valid = part  ? v.part && (!v.type || *v.type == "Part") && !v.measure && !v.staff :
+            const bool valid = part  ? v.part && (!v.type || v.has_type("part")) && !v.measure && !v.staff :
                                staff ? v.staff && !v.measure :
                                        v.measure && !v.staff;
             if (!valid || v.index || v.note || v.pitch || v.offset || v.voice) {

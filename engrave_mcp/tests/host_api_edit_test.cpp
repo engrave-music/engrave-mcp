@@ -149,6 +149,9 @@ TEST("HostApiTest/PropertyTargetsAcceptStructuralOrdinalsWithoutEids") {
     check(json_obj({{"staff", 1}, {"type", "Staff"}}), "small", true);
     check(json_obj({{"part", 1}}), "visible", false);
     check(json_obj({{"part", 1}, {"type", "Part"}}), "visible", true);
+    check(json_obj({{"measure", 2}, {"type", "measure"}}), "stretch", 1.25);
+    check(json_obj({{"staff", 1}, {"type", "sTaFf"}}), "small", false);
+    check(json_obj({{"part", 1}, {"type", "PART"}}), "visible", false);
     error(api, "score_query", json_obj({{"document", doc}, {"mode", "properties"}, {"target", json_obj({{"part", 1}, {"measure", 1}})}}),
           "InvalidArgument");
 }

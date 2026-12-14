@@ -401,29 +401,33 @@ TEST("HostApi/RestoreStartupSoundFontsInSelectionOrder") {
     }
     engrave::EngineOptions options;
     options.resources = paths.assets;
-    options.soundfonts.push_back(paths.original_sf);
+    const auto source = scratch.child("startup.sf2");
+    require_fs(loia::fs::copy_file(paths.original_sf, source), "copy startup SoundFont");
+    const auto original = read(source);
+    options.soundfonts.push_back(source);
     auto made = HostApi::create(options);
     REQUIRE(made);
     auto &host = **made;
     const auto initial = host.runtime_options()->soundfonts.front().retained_path;
     ok(host, "runtime_configure", json_obj({{"soundfonts", music::json_array({path_text(other)})}}));
-    CHECK(!loia::fs::exists(initial));
+    CHECK(loia::fs::exists(initial));
+    require_fs(loia::fs::remove(source), "remove startup SoundFont before restore");
     const auto replacement = host.runtime_options()->soundfonts.front().retained_path;
     ok(host, "runtime_configure", defaults);
     CHECK(!loia::fs::exists(replacement));
     const auto restored = host.runtime_options();
     REQUIRE((restored && restored->soundfonts.size() == 1u));
-    CHECK(restored->soundfonts.front().source_path == paths.original_sf);
-    CHECK(read(restored->soundfonts.front().retained_path) == read(paths.original_sf));
+    CHECK(restored->soundfonts.front().source_path == source);
+    CHECK(read(restored->soundfonts.front().retained_path) == original);
     ok(host, "runtime_configure", json_obj({{"soundfonts", music::json_array({path_text(other), "default"})}}));
     const auto both = host.runtime_options();
     REQUIRE((both && both->soundfonts.size() == 2u));
     CHECK(both->soundfonts[0].source_path == other);
-    CHECK(both->soundfonts[1].source_path == paths.original_sf);
+    CHECK(both->soundfonts[1].source_path == source);
     ok(host, "runtime_configure", json_obj({{"soundfonts", music::make_array()}}));
     CHECK(host.runtime_options()->soundfonts.empty());
     ok(host, "runtime_configure", defaults);
-    CHECK(host.runtime_options()->soundfonts.front().source_path == paths.original_sf);
+    CHECK(host.runtime_options()->soundfonts.front().source_path == source);
 }
 
 TEST("HostApi/ToolContractRuntimeAssetsAndSoundFonts") {
@@ -489,7 +493,7 @@ TEST("HostApi/ToolContractRuntimeAssetsAndSoundFonts") {
     auto replacement = host->runtime_options();
     REQUIRE((replacement && replacement->soundfonts.size() == 1), "soundfont capture failed");
     const auto selected_path = replacement->soundfonts[0].retained_path;
-    CHECK(!loia::fs::exists(initial_sf));
+    CHECK(loia::fs::exists(initial_sf));
     CHECK(replacement->soundfonts[0].source_path == replacement_input);
     CHECK(configured["capabilities"]["soundfonts"][0].str_or() == path_text(selected_path));
     CHECK(selection() == music::json_array(path_text(selected_path)));
@@ -522,7 +526,7 @@ TEST("HostApi/ToolContractRuntimeAssetsAndSoundFonts") {
 
     ok(*host, "runtime_configure", json_obj({{"soundfonts", music::make_array()}}));
     CHECK(!loia::fs::exists(committed->soundfonts[0].retained_path));
-    REQUIRE((!loia::fs::exists(initial_sf) && !loia::fs::exists(selected_path)), "replaced assets survived selection removal");
+    REQUIRE((loia::fs::exists(initial_sf) && !loia::fs::exists(selected_path)), "only startup copies should survive deselection");
     auto still_open = ok(*host, "score_outline", json_obj({{"document", doc}}));
     REQUIRE((json_at(still_open, "revision") == revision_before_assets), "runtime assets changed document revision");
     // Keep a document open: HostApi's destructor must close it before Engine.

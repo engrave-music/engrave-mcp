@@ -440,7 +440,9 @@ struct HostApi::Impl {
     Result<Json> publish(loia::Box<engrave::Document> doc) {
         if (next == 0) return loia::Unexpected(host_error(HostErrorCode::RESOURCE_LIMIT, "document token space exhausted"));
         auto token = loia::format("doc-{}-{}", session, next++);
+        LOIA_TRY_LET(auto pages, unwrap_engine(doc->page_count({})));
         LOIA_TRY_LET(auto outline, unwrap_engine(doc->outline()));
+        outline.pages = pages;
         Json out = json_obj({{"ok", true},
                              {"outline", encode(outline)},
                              {"document", token},
@@ -521,10 +523,11 @@ Result<loia::Box<HostApi>> HostApi::create(const engrave::EngineOptions &options
     }
     resolved_options.fonts = asset_paths(fonts);
     resolved_options.manage_soundfonts = true;
+    resolved_options.retain_startup_soundfonts = true;
     LOIA_TRY_LET(auto engine, unwrap_engine(engrave::Engine::create(resolved_options)));
     auto impl =
         loia::make_box<Impl>(loia::move(session_nonce), resolved_options.audio_sample_rate, limits, loia::move(fonts), loia::move(engine));
-    for (auto &font : impl->engine->soundfont_selection()) impl->default_soundfonts.push_back(loia::move(font.source_path));
+    for (auto &font : impl->engine->soundfont_selection()) impl->default_soundfonts.push_back(loia::move(font.retained_path));
     return loia::make_box<HostApi>(PrivateTag{}, loia::move(impl));
 }
 
@@ -648,8 +651,8 @@ Json HostApi::query(const Json &j) {
                     Json systems = make_array();
                     for (const auto &range : page.systems) {
                         json_push(systems, json_obj({{"system", ++system_number},
-                                                     {"first_measure", range.first_measure},
-                                                     {"last_measure", range.last_measure},
+                                                     {"first_measure", range.first_measure + 1},
+                                                     {"last_measure", range.last_measure + 1},
                                                      {"measure_count", range.last_measure - range.first_measure + 1}}));
                     }
                     json_push(pages, json_obj({{"page", ++page_number}, {"systems", loia::move(systems)}}));
@@ -661,7 +664,7 @@ Json HostApi::query(const Json &j) {
             }
             case args_wire::QueryMode::AUDIO_TRACKS: {
                 LOIA_TRY_LET(auto out, unwrap_doc(doc.audio_tracks(opt_score(args.excerpt)), args.document));
-                json_set(result, "audio_tracks", encode(out));
+                json_set(result, "audio_tracks", encode(loia::move(out)));
                 break;
             }
         }
@@ -817,10 +820,7 @@ Json HostApi::configure(const Json &j) {
                         return loia::Unexpected(
                             host_error(HostErrorCode::INVALID_ARGUMENT, "no default SoundFont was configured at startup"));
                     }
-                    for (const auto &source : impl_->default_soundfonts) {
-                        LOIA_TRY_VOID(check_asset_file(source));
-                        files.push_back(source);
-                    }
+                    for (const auto &retained : impl_->default_soundfonts) files.push_back(retained);
                     continue;
                 }
                 LOIA_TRY_VOID(check_utf8_path(item.value));

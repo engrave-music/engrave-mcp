@@ -197,6 +197,7 @@ TEST("HostApi/ToolContractRuntimeAndMetadata") {
     auto doc = json_at(created, "document");
     REQUIRE((json_at(created, "revision") == "1"), "new revision differs from 1");
     auto outline = ok(host, "score_outline", json_obj({{"document", doc}, {"expected_revision", "1"}}));
+    CHECK(json_at(created["outline"], "pages") == json_at(outline["outline"], "pages"));
     REQUIRE((json_at(json_at(outline, "outline"), "title") == "Store test"), "template metadata missing");
     auto measure = music::json_string(json_at(json_at(json_at(outline, "outline"), "measures")[0], "id"));
     const Json phrase_lane = json_obj({{"measure", 1}, {"content", "Eb4"}});
@@ -264,6 +265,8 @@ TEST("HostApi/ToolContractDecodeOpsAndErrors") {
     // This fixture has consecutive quarter-note segments, which are the
     // existing positions the public EnterNotes address API requires.
     auto editable = ok(host, "score_open", json_obj({{"path", path_text(paths.chordline_input)}}));
+    const auto opened_outline = ok(host, "score_outline", json_obj({{"document", json_at(editable, "document")}}));
+    CHECK(json_at(editable["outline"], "pages") == json_at(opened_outline["outline"], "pages"));
     const auto doc = json_at(editable, "document");
     const auto measure = music::json_string(
         json_at(json_at(json_at(ok(host, "score_outline", json_obj({{"document", doc}})), "outline"), "measures")[0], "id"));

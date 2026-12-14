@@ -272,7 +272,7 @@ Result<void> resolve_audio_overrides(engrave::Document &document, engrave::Audio
             // The instrument list is chronological. Its first track is the primary instrument.
             const auto &all = tracks->tracks;
             const auto found =
-                loia::find_if(all.begin(), all.end(), [&](const auto &info) { return info.part == *t.part && !info.chord_symbols; });
+                loia::find_if(all.begin(), all.end(), [&](const auto &info) { return info.part == *t.part - 1 && !info.chord_symbols; });
             if (found == all.end()) return loia::Unexpected(invalid_error("audio part is out of range or has no instrument track"));
             index = static_cast<usize>(found->track);
         }
@@ -816,16 +816,7 @@ Result<Json> finish_audio_export(PreparedAudioExport prepared, FnRef<bool()> can
     }
     timing.add("engine_call", start);
     if (auto ok = context.check_artifact_path(context.destination); !ok) return context.fail(loia::move(ok.error()), cancelled);
-    if (audio->clipped_samples) {
-        const double peak = 20.0 * loia::log10(static_cast<double>(audio->peak_sample));
-        engrave::ExportWarning warning;
-        warning.code = engrave::export_warning_code::audio_clipping;
-        warning.message = loia::format("Post-master peak {:.3f} dBFS, {} samples above full scale. Reduce master_volume_db.", peak,
-                                       audio->clipped_samples);
-        warning.peak_dbfs = peak;
-        warning.clipped_samples = audio->clipped_samples;
-        context.warnings.push_back(loia::move(warning));
-    }
+    if (auto warning = audio->clipping_warning()) context.warnings.push_back(loia::move(*warning));
     context.staged.push_back({path, {state->mime, context.destination, audio->bytes}});
     return context.publish(state->source_revision, cancelled, timing, begin_publication, visible_paths);
 }

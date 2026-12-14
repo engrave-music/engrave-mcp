@@ -307,8 +307,8 @@ loia::Expected<engrave::Pitch, TokenError> pitch_from_wire(const PitchWire &wire
 
 loia::Expected<engrave::Ref, TokenError> selector_from_wire(ElementAtWire &&w) {
     if (w.part) return engrave::Ref{engrave::PartIndex{*w.part - 1}};
-    if (w.type && *w.type == "Staff") return engrave::Ref{engrave::StaffIndex{*w.staff - 1}};
-    if (w.type && *w.type == "Measure") return engrave::Ref{engrave::MeasureIndex{*w.measure - 1}};
+    if (w.has_type("staff")) return engrave::Ref{engrave::StaffIndex{*w.staff - 1}};
+    if (w.has_type("measure")) return engrave::Ref{engrave::MeasureIndex{*w.measure - 1}};
     engrave::ElementAt at{
         .at = {{*w.measure - 1}, w.staff.value_or(1) - 1, w.voice.value_or(1) - 1, w.offset.value_or(engrave::Fraction{0, 1})},
         .staff_explicit = w.staff.has_value(),
@@ -547,7 +547,10 @@ Json encode(const engrave::EditResult &r, bool detail) {
     return loia::to_json_dom(wire);
 }
 
-Json encode(const engrave::AudioTracks &a) { return loia::to_json_dom(a); }
+Json encode(engrave::AudioTracks tracks) {
+    for (auto &track : tracks.tracks) ++track.part;
+    return loia::to_json_dom(tracks);
+}
 
 Json encode(const engrave::TypeInfo &t) { return loia::to_json_dom(t); }
 
@@ -608,6 +611,17 @@ HostError api_error(const engrave::Error &e) {
             case engrave::PositionError::Kind::VOICE: noun = "voice"; break;
         }
         message = loia::format("{}: the score has no {} {} ({} available)", p->field, noun, static_cast<i64>(p->index) + 1, p->count);
+    }
+    if (const auto &selector = e.selector) {
+        using Kind = engrave::SelectorError::Kind;
+        switch (selector->kind) {
+            case Kind::NOTE_RANGE: message = loia::format("note (1-based) must be in 1..{}", selector->count); break;
+            case Kind::NOTE_REQUIRED: message += ". Use note (1-based), for example note: 1"; break;
+            case Kind::ELEMENT_RANGE:
+                message = loia::format("no matching element at index {} (1-based, {} available)", static_cast<i64>(selector->index) + 1,
+                                       selector->count);
+                break;
+        }
     }
     if (e.poisoned && e.code != engrave::ErrorCode::POISONED) {
         if (!message.empty()) message += "; ";
