@@ -175,16 +175,17 @@ async def scenarios(args, out):
         lane.release(path)
         assert lane.result(await asyncio.wait_for(future, 60))["ok"]
         assert path.read_bytes() == reference_bytes
-        # This owner-queue round trip must follow retirement. No new audio
-        # setup or configuration may be needed to remove the old file.
+        # The original stays pinned for "default" even after its render finishes.
         current = await client.tool("runtime_info", {})
         assert current["capabilities"]["soundfonts"] == configured["capabilities"]["soundfonts"]
-        assert staged_soundfonts() == {replacement}
-        evidence["single_managed_copy_and_retirement"] = True
+        assert staged_soundfonts() == {original, replacement}
         sine_path = out / "sine.wav"
         await client.tool("score_export", wav(fresh, sine_path))
         assert sine_path.read_bytes() != reference_bytes
-        await client.tool("runtime_configure", {"soundfonts": [str(args.soundfont.resolve())]})
+        restored = await client.tool("runtime_configure", {"soundfonts": ["default"]})
+        assert restored["capabilities"]["soundfonts"] == startup["capabilities"]["soundfonts"]
+        assert staged_soundfonts() == {original}
+        evidence["single_managed_copy_and_retirement"] = True
         restored_path = out / "restored.wav"
         await client.tool("score_export", wav(fresh, restored_path))
         assert restored_path.read_bytes() == reference_bytes
@@ -566,8 +567,13 @@ async def owner_progress_during_audio_publish(args, out):
         assert ref["ok"], ref
         ref_bytes = ref_path.read_bytes()
 
-        info = await client.tool("runtime_info", {})
+        # Exercise retirement with a non-startup copy. The startup file remains
+        # available to "default" for the lifetime of this server.
+        transient = out / ("transient-" + args.soundfont.name)
+        transient.write_bytes(args.soundfont.read_bytes())
+        info = await client.tool("runtime_configure", {"soundfonts": [str(transient.resolve())]})
         (retained,) = map(Path, info["capabilities"]["soundfonts"])
+        transient.unlink()
         _, audio_future, audio_path = await lane.held(doc, "held-publish")
         await client.tool("runtime_configure", {"soundfonts": []})
         assert retained.is_file()
