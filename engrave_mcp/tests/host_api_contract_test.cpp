@@ -162,6 +162,11 @@ TEST("HostApiTest/RuntimeCatalogueQueriesMatchNamesAndKeepFullEntries") {
     check("types", "type", "Chord", "HoRd");
     check("templates", "id", "Treble_Clef", "ReBlE");
     check("ops", "op", "set_property", "T_PrOp");
+    check("ops", "op", "add_marking", "LyRiC");
+    check("ops", "op", "add_text", "LyRiC");
+    check("ops", "op", "add_marking", "OTtava");
+    check("ops", "op", "add_marking", "musical shorthand");
+    check("ops", "op", "add_text", "SYLLABIC");
     const auto excluded = ok(api, "runtime_info", json_obj({{"scope", "ops"}, {"op", "add"}, {"query", "remove"}}));
     CHECK(json_at(excluded, "ops").empty());
     error(api, "runtime_info", json_obj({{"scope", "ops"}, {"op", "unknown"}, {"query", "add"}}), "InvalidArgument");

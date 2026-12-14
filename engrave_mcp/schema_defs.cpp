@@ -238,7 +238,11 @@ Json marking_scope_schema() {
 
 Json dpi_schema() { return integer(36, 1200); }
 
-Json last_page_schema() { return integer(-1, max_i32); }
+Json first_page_schema() { return described(idx_schema(), "First page to export (0-based index, inclusive)."); }
+
+Json last_page_schema() {
+    return described(integer(-1, max_i32), "Last page to export (0-based index, inclusive). Use -1 for the last page.");
+}
 
 Json limit_schema() { return integer(1, static_cast<int>(query_max_results)); }
 
@@ -376,7 +380,7 @@ Json export_options_schema() {
         {"midi_rpns", boolean_schema},
         {"native_version", text_schema},
         {"fail_on_loss", fail_on_loss_schema},
-        {"first_page", idx_schema},
+        {"first_page", first_page_schema},
         {"last_page", last_page_schema},
         {"dpi", dpi_schema},
         {"background", boolean_schema},
@@ -663,7 +667,8 @@ Json score_export_schema() {
 
 Json runtime_query_schema() {
     return described(text_schema(), "Case-insensitive substring of instrument ID/name/group, style name, type name, "
-                                    "template ID/title/category or operation name (scopes instruments, styles, types, templates, ops).");
+                                    "template ID/title/category or operation names, field names and documentation (scopes instruments, "
+                                    "styles, types, templates, ops).");
 }
 
 Json runtime_info_schema() {

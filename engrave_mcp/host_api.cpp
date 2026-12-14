@@ -299,17 +299,24 @@ const char *default_op_field_doc(OpFieldKind kind) {
     loia::unreachable();
 }
 
+loia::StrView op_field_doc(const OpFieldSpec &field) { return field.doc_override ? field.doc_override : default_op_field_doc(field.kind); }
+
 Result<Json> operation_catalogue(loia::StrView requested, loia::StrView query) {
     loia::JsonArray entries;
     bool known = requested.empty();
     for (const OpSpec &spec : op_specs()) {
         if (!requested.empty() && requested != spec.name) continue;
         known = true;
-        if (!matches(spec.name, query)) continue;
+        const auto matches_field = [&](const OpFieldSpec &field) {
+            return matches(field.name, query) || matches(op_field_doc(field), query);
+        };
+        const bool relevant = matches(spec.name, query) || (spec.doc && matches(spec.doc, query)) ||
+                              loia::any_of(spec.fields.begin(), spec.fields.end(), matches_field);
+        if (!relevant) continue;
         loia::JsonObject fields = loia::JsonObject::sorted();
         loia::JsonArray required;
         for (const OpFieldSpec &field : spec.fields) {
-            fields.set(field.name, field.doc_override ? field.doc_override : default_op_field_doc(field.kind));
+            fields.set(field.name, op_field_doc(field));
             if (field.required) required.emplace_back(field.name);
         }
         Json example = spec.example();

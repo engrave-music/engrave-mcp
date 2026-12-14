@@ -1709,11 +1709,13 @@
               "type": "boolean"
             },
             "first_page": {
+              "description": "First page to export (0-based index, inclusive).",
               "maximum": 2147483647,
               "minimum": 0,
               "type": "integer"
             },
             "last_page": {
+              "description": "Last page to export (0-based index, inclusive). Use -1 for the last page.",
               "maximum": 2147483647,
               "minimum": -1,
               "type": "integer"
@@ -1892,7 +1894,7 @@
           "type": "string"
         },
         "query": {
-          "description": "Case-insensitive substring of instrument ID/name/group, style name, type name, template ID/title/category or operation name (scopes instruments, styles, types, templates, ops).",
+          "description": "Case-insensitive substring of instrument ID/name/group, style name, type name, template ID/title/category or operation names, field names and documentation (scopes instruments, styles, types, templates, ops).",
           "maxLength": 4096,
           "type": "string"
         },

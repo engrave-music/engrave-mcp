@@ -596,6 +596,65 @@ TEST("HostApiTest/SelectorIndexFollowsTheReadMusicListing") {
     CHECK(property_of(api, doc, plus(plus(c, "type", "staff_text"), "voice", 1), "text").is_null());
 }
 
+TEST("HostApiTest/LowerStaffTextExcludesSystemMarks") {
+    HostApiTest fx;
+    auto &api = fx.session();
+    const auto doc = json_at(ok(api, "score_create", json_obj({{"template_id", "Grand_Staff"}})), "document");
+    const auto lower = plus(at_onset(1, "0"), "staff", 2);
+    ok(api, "score_edit",
+       edit_ops(doc, {json_obj({{"op", "add_marking"}, {"type", "rehearsal_mark"}, {"anchor", pos(1)}, {"text", "H"}}),
+                      json_obj({{"op", "add_marking"},
+                                {"type", "text"},
+                                {"kind", "expression"},
+                                {"scope", "staff"},
+                                {"anchor", lower},
+                                {"text", "con ped."}})}));
+    const auto text = plus(lower, "type", "text");
+    CHECK(property_of(api, doc, text, "text") == "con ped.");
+    CHECK(property_of(api, doc, plus(plus(text, "voice", 1), "index", 1), "text") == "con ped.");
+    CHECK(property_of(api, doc, plus(text, "index", 2), "text").is_null());
+    CHECK(property_of(api, doc, plus(at_onset(1, "0"), "type", "text"), "text") == "H");
+    CHECK(property_of(api, doc, plus(text, "staff", 1), "text") == "H");
+}
+
+TEST("HostApiTest/LyricSyllablesReadBackThroughMusicAndProperties") {
+    HostApiTest fx;
+    auto &api = fx.session();
+    const auto doc = short_score(api, 1);
+    ok(api, "score_write_phrase",
+       json_obj({{"document", doc}, {"lanes", music::json_array({json_obj({{"measure", 1}, {"content", "C4 D4 E4 F4"}})})}}));
+    constexpr const char *offsets[] = {"0", "1/4", "1/2", "3/4"};
+    constexpr const char *names[] = {"begin", "middle", "end", "single"};
+    constexpr int values[] = {1, 3, 2, 0};
+    const auto lyric = [&](int i, bool marking) {
+        return json_obj({{"op", marking ? "add_marking" : "add_text"},
+                         {marking ? "anchor" : "at", pos(1, offsets[i])},
+                         {marking ? "type" : "style", "lyric"},
+                         {"text", names[i]},
+                         {"syllabic", names[i]},
+                         {"verse", marking ? 1 : 2}});
+    };
+    for (int i = 0; i < 4; ++i) {
+        ok(api, "score_edit", edit_ops(doc, {lyric(i, true)}));
+        CHECK(property_of(api, doc, plus(at_onset(1, offsets[i]), "type", "lyric"), "syllabic") == values[i]);
+    }
+    ok(api, "score_edit", edit_ops(doc, {lyric(0, false), lyric(1, false), lyric(2, false), lyric(3, false)}));
+    const auto window = ok(api, "score_read_music", json_obj({{"document", doc}, {"count", 1}, {"include_ids", true}}));
+    const auto bar = json_at(window, "measures")[0];
+    for (int i = 0; i < 4; ++i) {
+        const auto marks = listed_marks(bar, [&](const Json &m) { return is_mark(m, "lyric", offsets[i]); });
+        REQUIRE(marks.size() == 2u);
+        for (const auto &mark : marks) {
+            if (values[i] == 0) {
+                CHECK(!mark.contains("syllabic"));
+            } else {
+                CHECK(json_at(mark, "syllabic") == names[i]);
+            }
+            CHECK(property_of(api, doc, json_at(mark, "id"), "syllabic") == values[i]);
+        }
+    }
+}
+
 TEST("HostApiTest/SelectorsMatchMarkingsByScopeAcrossStavesAndVoices") {
     HostApiTest fx;
     auto &api = fx.session();

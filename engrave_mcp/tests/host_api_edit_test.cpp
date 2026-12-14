@@ -1295,6 +1295,30 @@ TEST("HostApiTest/MarkingScopeMapsToVoiceAssignment") {
     refuse(api, doc, with(marking("fermata", "anchor", right), "scope", "staff"), "InvalidArgument", "scope");
 }
 
+TEST("HostApiTest/PhraseOverwriteReplacesAttachedGraceChords") {
+    HostApiTest fx;
+    auto &api = fx.session();
+    const auto doc = short_score(api, 1);
+    const auto write = [&](const char *content) {
+        ok(api, "score_write_phrase",
+           json_obj({{"document", doc}, {"lanes", music::json_array({json_obj({{"measure", 1}, {"content", content}})})}}));
+        const auto window = ok(api, "score_read_music", json_obj({{"document", doc}, {"count", 1}}));
+        const auto *event = event_at(json_at(window, "measures")[0], "0");
+        CHECK(event != nullptr);
+        return event ? *event : Json(nullptr);
+    };
+    const auto first = write("acciac(C#5) D5:q");
+    REQUIRE(first["grace_before"].size() == 1u);
+    const auto plain = write("D5:q");
+    CHECK(!plain.contains("grace_before"));
+    CHECK(!plain.contains("grace_after"));
+    write("acciac(C#5) D5:q after8(E5)");
+    const auto replaced = write("appog(F5) D5:q");
+    REQUIRE(replaced["grace_before"].size() == 1u);
+    CHECK(replaced["grace_before"][0]["notes"][0]["concert"].str_or() == "F5");
+    CHECK(!replaced.contains("grace_after"));
+}
+
 TEST("HostApiTest/ScoreEditRefusesGraceAnchorsAndOutOfRangeMarkingValues") {
     HostApiTest fx;
     auto &api = fx.session();

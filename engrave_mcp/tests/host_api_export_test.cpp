@@ -153,6 +153,26 @@ TEST("HostApi/Native470FailOnLoss") {
     check_refusal();
     CHECK(read(target) == "original");
 
+    const auto sung = short_score(host, 1);
+    ok(host, "score_write_phrase",
+       json_obj({{"document", sung}, {"lanes", music::json_array({json_obj({{"measure", 1}, {"content", "C4:w"}})})}}));
+    ok(host, "score_edit",
+       edit_ops(sung, {json_obj({{"op", "add_marking"}, {"type", "lyric"}, {"anchor", pos(1)}, {"text", "blue"}}),
+                       json_obj({{"op", "add_marking"}, {"type", "mf"}, {"anchor", pos(1)}})}));
+    const auto lyrics_path = scratch.child("lyrics.mscx");
+    const auto lyrics = run(sung, lyrics_path, lenient);
+    REQUIRE(json_at(lyrics, "ok") == true, "{}", music::dump_json(lyrics));
+    REQUIRE(lyrics["export_warnings"].size() == 1u);
+    CHECK(lyrics["export_warnings"][0]["code"].str_or() == "B470_LYRICS_STACKING_STYLE_DROPPED");
+    const auto restored = json_at(ok(host, "score_open", json_obj({{"path", path_text(lyrics_path)}})), "document");
+    const auto window = ok(host, "score_read_music", json_obj({{"document", restored}, {"count", 1}}));
+    CHECK(music::json_sv(json_at(window, "summary")).contains("blue"));
+    const auto refused_path = scratch.child("lyrics-strict.mscx");
+    const auto refused = run(sung, refused_path, strict);
+    CHECK(refused["error"]["code"].str_or() == "Unsupported");
+    CHECK(json_at(refused["error"], "export_warnings") == json_at(lyrics, "export_warnings"));
+    CHECK(!loia::fs::exists(refused_path));
+
     const auto clean = open("minimal.mscx");
     const auto normal = run(clean, first, defaults);
     REQUIRE(json_at(normal, "ok") == true);
@@ -259,10 +279,11 @@ TEST("HostApi/AudioExportReportsPostMasterClippingOnlyAboveFullScale") {
        json_obj({{"document", doc}, {"lanes", music::json_array({json_obj({{"measure", 1}, {"staff", 1}, {"content", "C4:w"}})})}}));
     const auto runtime = host.runtime_options();
     REQUIRE(runtime);
-    for (int gain : loia::Array{-60, 24}) {
-        const auto path = scratch.child(gain < 0 ? "quiet.wav" : "loud.wav");
+    for (auto [gain, depth] : loia::Array{loia::Pair{-60, 0}, loia::Pair{24, 0}, loia::Pair{24, 16}, loia::Pair{24, 32}}) {
+        const auto path = scratch.child(loia::format("gain-{}-depth-{}.wav", gain, depth));
         const auto tracks = music::json_array(json_obj({{"track", 0}, {"volume_db", 24}}));
-        const auto options = json_obj({{"master_volume_db", gain}, {"tracks", tracks}, {"reverb", false}});
+        auto options = json_obj({{"master_volume_db", gain}, {"tracks", tracks}, {"reverb", false}});
+        if (depth > 0) music::json_set(options, "bit_depth", depth);
         const auto request =
             music::api::decode_export(json_obj({{"document", doc}, {"format", "wav"}, {"path", path_text(path)}, {"options", options}}));
         REQUIRE(request);
@@ -282,6 +303,9 @@ TEST("HostApi/AudioExportReportsPostMasterClippingOnlyAboveFullScale") {
         } else {
             REQUIRE(warnings.size() == 1u, "{}", music::dump_json(report));
             CHECK(warnings[0]["code"].str_or() == "AUDIO_CLIPPING");
+            const auto message = warnings[0]["message"].str_or();
+            CHECK(message.contains("exceeded 0 dBFS"));
+            CHECK(message.contains("preserved") == (depth != 16));
             CHECK(json_as<double>(warnings[0]["peak_dbfs"]) > 0.);
             CHECK(json_as<int>(warnings[0]["clipped_samples"]) > 0);
         }
