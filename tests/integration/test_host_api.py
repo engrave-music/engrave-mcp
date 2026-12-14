@@ -128,6 +128,8 @@ def main() -> int:
         "score_close",
         "score_outline",
         "score_query",
+        "score_read_music",
+        "score_write_phrase",
         "runtime_configure",
         "score_edit",
         "runtime_info",

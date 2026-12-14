@@ -78,7 +78,7 @@ async def main():
                     return payload
 
                 info = await call("runtime_info", {})
-                assert info["tool_revision"] == "3" and info["limits"]["transport_request_bytes"] == 4194304
+                assert info["tool_revision"] == "4" and info["limits"]["transport_request_bytes"] == 4194304
                 opened = await call(
                     "score_open", {"path": str(REPO_ROOT / "vendor/engrave/tests/data/inputs/evening.musicxml")}
                 )
@@ -183,6 +183,47 @@ async def main():
                 await call("score_close", {"document": doc})
                 closed = await call("score_outline", {"document": doc}, True)
                 assert closed["error"]["code"] == "NotFound"
+
+                # What the outline and a query report addresses the same notes back, without element IDs.
+                sketch = await call("score_create", {"template_id": "Treble_Clef"})
+                sketch_doc = sketch["document"]
+                first_part = sketch["outline"]["parts"][0]
+                assert first_part["part"] == 1 and first_part["staves"][0]["part"] == 1
+                assert all(s["measure"] == 1 and s["offset"] == "0" for s in sketch["outline"]["signatures"])
+                await call(
+                    "score_edit",
+                    {
+                        "document": sketch_doc,
+                        "ops": [
+                            {"op": "enter_notes", "at": {"measure": 1}, "duration": "1/4", "pitches": ["C4", "Eb4"]},
+                            {"op": "add_marking", "type": "mf", "anchor": {"measure": 1}},
+                            {"op": "set_pitch", "note": {"measure": 1, "pitch": "Eb4"}, "pitch": "E4"},
+                        ],
+                    },
+                )
+                downbeat = await call(
+                    "score_query",
+                    {
+                        "document": sketch_doc,
+                        "mode": "elements",
+                        "query": {"types": ["Note", "Dynamic"], "from_offset": "0", "to_offset": "1/4"},
+                    },
+                )
+                assert sorted(e["type"] for e in downbeat["elements"]) == ["Dynamic", "Note", "Note"]
+                assert all(e["offset"] == "0" and e["measure_number"] == 1 for e in downbeat["elements"])
+                top = await call(
+                    "score_query",
+                    {
+                        "document": sketch_doc,
+                        "mode": "properties",
+                        "target": {"measure": 1, "note": 2},
+                        "props": ["pitch"],
+                    },
+                )
+                assert top["properties"][0]["value"] == 64
+                ops = await call("runtime_info", {"scope": "ops", "op": "add_marking"})
+                assert "staccato" in ops["ops"][0]["fields"]["type"]
+                await call("score_close", {"document": sketch_doc})
                 for _ in range(20):
                     item = await call("score_create", {"template_id": "Treble_Clef"})
                     await call("score_close", {"document": item["document"]})

@@ -46,6 +46,55 @@ TEST("HostApiTest/RuntimeOperationExamplesDecodeAndAddAnArticulation") {
         REQUIRE(decoded, "{}: {}", name, decoded.error().message);
         CHECK(music::api::operation_names[decoded->ops[0].index()] == name);
     }
+    // add_marking publishes its vocabulary: a note on the whole operation and the tokens of each field.
+    const auto marking = json_at(ok(api, "runtime_info", json_obj({{"scope", "ops"}, {"op", "add_marking"}})), "ops");
+    REQUIRE(marking.size() == 1u);
+    CHECK(music::json_sv(json_at(marking[0], "doc")).contains("start and end"));
+    CHECK(music::json_sv(json_at(marking[0], "doc")).contains("only the fields listed for it"));
+    CHECK(json_at(marking[0], "required") == music::json_array({"type"}));
+    const auto &marking_fields = json_at(marking[0], "fields");
+    static constexpr loia::Pair<loia::StrView, loia::StrView> vocabulary[] = {
+        {"type", "glissando"},
+        {"type", "staccato"},
+        {"anchor", "bar number"},
+        {"end", "bar number"},
+        {"symbol", "very_long"},
+        {"kind", "rehearsal_mark"},
+        {"subtype", "8vb"},
+        {"subtype", "c16"},
+        {"subtype", "final"},
+        {"syllabic", "begin"},
+        {"verse", "1 through 64"},
+        {"value", "sfz"},
+        {"subtype", "reverse-end"},
+        {"subtype", "double-heavy"},
+        {"subtype", "| end |"},
+        {"subtype", "r256"},
+        {"subtype", "c256"},
+        {"clef", "G, F"},
+        {"anchor", "start of the bar"},
+    };
+    for (const auto &[field, token] : vocabulary) {
+        CHECK(music::json_sv(json_at(marking_fields, field)).contains(token), "{} lacks {}", field, token);
+    }
+    static constexpr loia::StrView undocumented[] = {"add", "set_pitch", "enter_notes"};
+    for (const auto name : undocumented) {
+        CHECK(!json_at(ok(api, "runtime_info", json_obj({{"scope", "ops"}, {"op", name}})), "ops")[0].contains("doc"), "{}", name);
+    }
+    const auto set_pitch = json_at(ok(api, "runtime_info", json_obj({{"scope", "ops"}, {"op", "set_pitch"}})), "ops");
+    CHECK(music::json_sv(json_at(json_at(set_pitch[0], "fields"), "note")).contains("note?|pitch?"));
+    CHECK(music::json_sv(json_at(json_at(set_pitch[0], "fields"), "pitch")).contains("Eb4"));
+    // Each operand documents only the selector keys it admits.
+    const auto field_doc = [&](loia::StrView op, loia::StrView field) {
+        const auto entry = json_at(ok(api, "runtime_info", json_obj({{"scope", "ops"}, {"op", op}})), "ops");
+        return music::json_string(json_at(json_at(entry[0], "fields"), field));
+    };
+    CHECK(field_doc("remove", "target").contains("type?, index?"));
+    CHECK(!field_doc("set_pitch", "note").contains("type?"));
+    CHECK(!field_doc("set_duration", "chord_rest").contains("note?"));
+    CHECK(field_doc("add_tuplet", "first").contains("{measure, offset?, staff?, voice?}"));
+    CHECK(field_doc("add_spanner", "start").contains("Glissando"));
+    CHECK(field_doc("remove_part", "part").contains("1-based part number"));
     const auto selected = json_at(ok(api, "runtime_info", json_obj({{"scope", "ops"}, {"op", "add"}})), "ops");
     REQUIRE(selected.size() == 1u);
     const auto example = json_at(selected[0], "example");
@@ -104,7 +153,7 @@ TEST("HostApi/ToolContractRuntimeAndMetadata") {
     auto &host = **made;
 
     auto info = ok(host, "runtime_info", json_obj({{"scope", "templates"}}));
-    REQUIRE((json_at(info, "tool_revision") == "3" && !json_at(info, "templates").empty()), "runtime catalogue is empty");
+    REQUIRE((json_at(info, "tool_revision") == "4" && !json_at(info, "templates").empty()), "runtime catalogue is empty");
     const auto &limits = json_at(info, "limits");
     REQUIRE((json_at(limits, "output_bytes") == 234567 && json_at(limits, "deadline_ms") == 3456 &&
              json_at(limits, "transport_request_bytes") == 4194304),
@@ -218,6 +267,7 @@ TEST("HostApi/ToolContractDecodeOpsAndErrors") {
          json_obj({{"op", "add_tuplet"}, {"first", r}, {"last", r}}),
          json_obj({{"op", "add_text"}, {"at", a}, {"style", "staff"}, {"text", "hello"}}),
          json_obj({{"op", "add"}, {"anchor", r}, {"type", "Dynamic"}}),
+         json_obj({{"op", "add_marking"}, {"type", "mf"}, {"anchor", r}}),
          json_obj({{"op", "add_spanner_to_bar_end"}, {"type", "Pedal"}, {"start", r}, {"end", r}}),
          json_obj({{"op", "set_repeat_barlines"}, {"measure", r}, {"start", true}}),
          json_obj({{"op", "add_volta"}, {"first_measure", r}, {"last_measure", r}, {"endings", music::json_array({1})}}),

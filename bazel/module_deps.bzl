@@ -349,6 +349,7 @@ SRC_IMPORTS = {
             "loia.containers.seq",
             "loia.core",
             "loia.json",
+            "loia.mem",
             "loia.text",
         ],
         "engrave_mcp/server_main.cpp": [
@@ -504,6 +505,7 @@ SRC_IMPORTS = {
             "loia.containers.seq",
             "loia.core",
             "loia.json",
+            "loia.mem",
             "loia.sys",
             "loia.test",
             "loia.text",

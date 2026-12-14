@@ -24,6 +24,7 @@ struct StaffWire {
 
 struct PartWire {
     engrave::ElementId id{};
+    i32 part = 0;
     loia::String name{};
     loia::String instrument_id{};
     loia::Vec<StaffWire> staves{};
@@ -39,6 +40,8 @@ struct MeasureWire {
 struct SignatureWire {
     loia::String type{};
     engrave::Fraction tick{};
+    loia::Optional<i32> measure{};
+    loia::Optional<engrave::Fraction> offset{};
     loia::Optional<i64> staff{};
     loia::Optional<loia::String> timesig{};
     i32 key = 0;
@@ -80,6 +83,7 @@ struct ElementInfoWire {
     loia::Optional<i64> staff{};
     loia::Optional<i64> voice{};
     engrave::Fraction tick{};
+    loia::Optional<engrave::Fraction> offset{};
     engrave::Fraction duration{};
     loia::Optional<engrave::ElementId> parent{};
     loia::Vec<engrave::ElementId> links{};
@@ -164,7 +168,8 @@ template <>
 struct JsonMeta<music::api::json_wire::SignatureWire> {
     using T = music::api::json_wire::SignatureWire;
     static constexpr auto order = JsonFieldOrder::Sorted;
-    static constexpr auto fields = json_fields(json_field(&T::staff, json_emit_null), json_field(&T::timesig, json_emit_null));
+    static constexpr auto fields = json_fields(json_field(&T::measure, json_emit_null), json_field(&T::offset, json_emit_null),
+                                               json_field(&T::staff, json_emit_null), json_field(&T::timesig, json_emit_null));
 };
 
 template <>
@@ -251,17 +256,65 @@ engrave::Address address_from_wire(AddressWire &&wire) {
         loia::move(wire));
 }
 
-engrave::Ref query_target_from_wire(QueryTargetWire &&wire) {
-    return loia::visit(
-        [](auto &&w) -> engrave::Ref {
-            using T = loia::decay_t<decltype(w)>;
-            if constexpr (loia::SameAs<T, engrave::ElementId>) {
-                return w;
-            } else {
-                return address_from_wire(loia::move(w));
-            }
-        },
-        loia::move(wire));
+loia::Expected<engrave::SpelledPitch, TokenError> parse_spelled_pitch(loia::StrView token) {
+    constexpr loia::StrView names = "CDEFGAB";
+    const auto step = token.empty() ? loia::nullopt : names.find(token.front());
+    if (!step) return loia::Unexpected(TokenError{"invalid pitch", "a spelled pitch such as Eb4"});
+    auto spelling = token.substr(1);
+    i32 alter = 0;
+    if (spelling.starts_with('#') || spelling.starts_with('b')) {
+        const char accidental = spelling.front();
+        while (spelling.starts_with(accidental)) {
+            alter += accidental == '#' ? 1 : -1;
+            spelling.remove_prefix(1);
+        }
+    }
+    const auto octave = canonical_decimal<i32>(spelling);
+    if (!octave) {
+        return loia::Unexpected(TokenError{"invalid octave", "a canonical decimal integer after the pitch letter and accidentals"});
+    }
+    if (alter < -3 || alter > 3 || *octave < -2 || *octave > 10) {
+        return loia::Unexpected(TokenError{"invalid pitch", "at most three sharps or flats and an octave from -2 to 10"});
+    }
+    return engrave::SpelledPitch{static_cast<engrave::StepName>(*step), alter, *octave};
+}
+
+loia::Expected<i32, TokenError> parse_drum_key(loia::StrView token) {
+    const auto key = token.starts_with('d') ? canonical_decimal<i32>(token.substr(1)) : loia::nullopt;
+    if (!key || *key < 0 || *key > 127) {
+        return loia::Unexpected(TokenError{"invalid drum key", "a canonical decimal integer from d0 to d127"});
+    }
+    return *key;
+}
+
+loia::Expected<engrave::Pitch, TokenError> pitch_from_wire(const PitchWire &wire) {
+    if (const auto *midi = loia::get_if<i32>(&wire)) {
+        if (*midi < 0 || *midi > 127) {
+            return loia::Unexpected(TokenError{"invalid pitch", "a MIDI number from 0 to 127 or a spelled pitch such as Eb4"});
+        }
+        return engrave::Pitch{*midi};
+    }
+    auto spelled = parse_spelled_pitch(loia::get<loia::String>(wire));
+    if (!spelled) return loia::Unexpected(spelled.error());
+    return engrave::Pitch{.spelled = *spelled};
+}
+
+loia::Expected<engrave::ElementAt, TokenError> element_at_from_wire(ElementAtWire &&w) {
+    engrave::ElementAt at{
+        .at = {{w.measure - 1}, w.staff.value_or(1) - 1, w.voice.value_or(1) - 1, w.offset.value_or(engrave::Fraction{0, 1})},
+        .staff_explicit = w.staff.has_value(),
+        .offset_explicit = w.offset.has_value(),
+        .voice_explicit = w.voice.has_value(),
+    };
+    if (w.note) at.note_index = *w.note - 1;
+    if (w.pitch) {
+        auto pitch = pitch_from_wire(*w.pitch);
+        if (!pitch) return loia::Unexpected(pitch.error());
+        at.pitch = loia::move(*pitch);
+    }
+    at.type = loia::move(w.type);
+    if (w.index) at.index = *w.index - 1;
+    return at;
 }
 
 engrave::Query query_from_wire(QueryFilterWire &&w) {
@@ -279,6 +332,8 @@ engrave::Query query_from_wire(QueryFilterWire &&w) {
     for (const auto &v : w.voices) q.voices.push_back(v.value - 1);
     if (w.from_tick.has_value()) q.from_tick = w.from_tick.value();
     if (w.to_tick.has_value()) q.to_tick = w.to_tick.value();
+    q.from_offset = w.from_offset;
+    q.to_offset = w.to_offset;
     q.props.reserve(w.props.size());
     for (auto &p : w.props) q.props.push_back(loia::move(p.value));
     q.layout_boxes = w.layout_boxes;
@@ -358,7 +413,7 @@ Result<u64> decode_revision(const Json &j) {
 Result<engrave::Ref> decode_ref(const Json &j) {
     auto wire = detail::decode_as<detail::QueryTargetWire>(j);
     if (!wire) return loia::Unexpected(loia::move(wire.error()));
-    return detail::query_target_from_wire(loia::move(*wire));
+    return loia::move(wire->ref);
 }
 
 Json encode(const engrave::Value &v) {
@@ -394,12 +449,14 @@ Json encode(const engrave::Outline &o) {
         .key = o.key,
         .duration = o.duration,
     };
+    // Parts, staves and bars are numbered from 1, as score_edit and score_write_phrase take them.
     wire.parts.reserve(o.parts.size());
     for (const auto &p : o.parts) {
-        json_wire::PartWire pw{.id = p.id, .name = p.name, .instrument_id = p.instrument_id};
+        json_wire::PartWire pw{
+            .id = p.id, .part = static_cast<i32>(wire.parts.size()) + 1, .name = p.name, .instrument_id = p.instrument_id};
         pw.staves.reserve(p.staves.size());
         for (const auto &s : p.staves) {
-            pw.staves.push_back({s.id, s.index + 1, s.part, s.group, s.lines, s.invisible});
+            pw.staves.push_back({s.id, s.index + 1, s.part + 1, s.group, s.lines, s.invisible});
         }
         wire.parts.push_back(loia::move(pw));
     }
@@ -407,11 +464,24 @@ Json encode(const engrave::Outline &o) {
     for (const auto &m : o.measures) {
         wire.measures.push_back({m.id, m.index + 1, m.tick, m.duration});
     }
+    // Signatures and measures are both in score order, so one pass finds the bar holding each signature. A
+    // signature at the very end of the score belongs to the last bar.
     wire.signatures.reserve(o.signatures.size());
+    usize bar = 0;
     for (const auto &s : o.signatures) {
+        while (bar + 1 < o.measures.size() && o.measures[bar + 1].tick <= s.tick) ++bar;
+        loia::Optional<i32> measure;
+        loia::Optional<engrave::Fraction> offset;
+        if (bar < o.measures.size() && o.measures[bar].tick <= s.tick) {
+            const auto &start = o.measures[bar].tick;
+            measure = o.measures[bar].index + 1;
+            offset = engrave::Fraction{s.tick.num * start.den - start.num * s.tick.den, s.tick.den * start.den};
+        }
         wire.signatures.push_back({
             .type = s.type,
             .tick = s.tick,
+            .measure = measure,
+            .offset = offset,
             .staff = detail::one_based_opt(s.staff),
             .timesig = s.timesig ? loia::Optional(detail::format_fraction(*s.timesig, false)) : loia::nullopt,
             .key = s.key,
@@ -440,6 +510,7 @@ Json encode(const engrave::QueryResult &q) {
             .staff = detail::one_based_opt(e.staff),
             .voice = detail::one_based_opt(e.voice),
             .tick = e.tick,
+            .offset = e.offset,
             .duration = e.duration,
             .parent = e.parent,
             .links = e.links,

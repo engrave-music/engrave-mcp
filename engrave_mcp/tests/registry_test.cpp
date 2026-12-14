@@ -144,12 +144,23 @@ TEST("Registry/DslSchemaDescribesItsEntryGrammar") {
         const auto &content = music::json_at(music::json_at(lane, "properties"), "content");
         CHECK(music::json_at(content, "maxLength") == 65536);
         const auto description = music::json_sv(music::json_at(content, "description"));
-        static constexpr const char *tokens[] = {
-            "Eb4",        "F#5",       "C###4",      "d36",         "[C4~ E4]",    ":h..",       ":3/8",        "3:2(A4:e G4:e F4:e)", "|",
-            "acciac(D5)", "appog(E5)", "grace4(F5)", "grace16(G5)", "grace32(A5)", "after8(D5)", "after16(E5)", "after32(F5)"};
+        static constexpr const char *tokens[] = {"Eb4",         "F#5",         "C###4",       "d36",        "[C4~ E4]",
+                                                 "~C4",         "@1/4",        ":h..",        ":3/8",       "3:2(A4:e G4:e F4:e)",
+                                                 "nest",        "(elapsed=",   "|",           "acciac(D5)", "appog(E5)",
+                                                 "grace4(F5)",  "grace16(G5)", "grace32(A5)", "after8(D5)", "after16(E5)",
+                                                 "after32(F5)", "markings"};
         for (const auto *token : tokens) {
             CHECK(description.contains(token), "{}", token);
         }
+        // The grace defaults continue the grace sentence, and the note on companion markings closes the description.
+        CHECK(description.contains("an optional duration suffix. Numbered kinds default to and require"), "{}", description);
+        CHECK(description.contains("up to 1/4. Pass companion markings"), "{}", description);
+        CHECK(description.ends_with("atomically after lanes."), "{}", description);
+        const auto &props = music::json_at(music::json_at(tool, "inputSchema"), "properties");
+        REQUIRE(props.contains("markings"));
+        const auto &marking_item = music::json_at(music::json_at(props, "markings"), "items");
+        CHECK(music::json_at(marking_item, "required") == music::json_array({"type"}));
+        CHECK(!music::json_at(marking_item, "properties").contains("op"));
         return;
     }
     CHECK(false, "DSL phrase tool missing");

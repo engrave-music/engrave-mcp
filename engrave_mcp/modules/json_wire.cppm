@@ -305,6 +305,8 @@ struct QueryFilterWire {
     loia::Vec<WireInt<1, max_voices>> voices{};
     loia::Optional<engrave::Fraction> from_tick{};
     loia::Optional<engrave::Fraction> to_tick{};
+    loia::Optional<engrave::Fraction> from_offset{};
+    loia::Optional<engrave::Fraction> to_offset{};
     loia::Vec<WireText<text_max_chars>> props{};
     bool layout_boxes = false;
     loia::Optional<usize> limit{};
@@ -336,7 +338,27 @@ struct SpannerSegmentAddressWire {
 };
 
 using AddressWire = loia::Variant<SegmentAddressWire, PageAddressWire, SystemAddressWire, SpannerSegmentAddressWire>;
-using QueryTargetWire = loia::Variant<engrave::ElementId, AddressWire>;
+
+// A MIDI number or a spelled pitch such as "Eb4". This is SoundFontSelector's variant, so it shares that by-kind codec.
+using PitchWire = loia::Variant<i32, loia::String>;
+
+// A compact selector: the live element at an onset. Its ordinals are 1-based.
+struct ElementAtWire {
+    i32 measure = 0;
+    loia::Optional<engrave::Fraction> offset{};
+    loia::Optional<i32> staff{};
+    loia::Optional<i32> voice{};
+    loia::Optional<i32> note{};
+    loia::Optional<PitchWire> pitch{};
+    loia::Optional<loia::String> type{};
+    loia::Optional<i32> index{};
+};
+
+// A score_query properties target: an EID, an address or a compact selector, already converted for the engine.
+// Its codec sits beside the ElementId codec in engrave_mcp.decode_internal.
+struct QueryTargetWire {
+    engrave::Ref ref{};
+};
 
 struct RelativePositionWire {
     i32 measure = 0;
@@ -449,6 +471,7 @@ struct ScoreWritePhraseArgs {
     loia::Optional<WireRevision> expected_revision{};
     loia::Optional<engrave::ElementId> excerpt{};
     ArrayView lanes{};
+    loia::Optional<ArrayView> markings{};
 };
 
 enum class PitchModeWire : u8 { CONCERT, WRITTEN };
@@ -856,6 +879,12 @@ struct JsonMeta<music::api::detail::QueryFilterWire> {
             err.detail.assign("mixed selectors; expected either measure numbers or EIDs");
             return false;
         }
+        if ((v.from_offset.has_value() || v.to_offset.has_value()) && (v.from_tick.has_value() || v.to_tick.has_value())) {
+            err.code = JsonErrorCode::ConstraintViolated;
+            err.path.assign(v.from_offset.has_value() ? "from_offset" : "to_offset");
+            err.detail.assign("mixed windows; expected either bar offsets or score ticks");
+            return false;
+        }
         return true;
     }
 };
@@ -899,8 +928,23 @@ struct JsonMeta<music::api::detail::AddressWire> {
 };
 
 template <>
-struct JsonMeta<music::api::detail::QueryTargetWire> {
-    static constexpr bool by_kind = true;
+struct JsonMeta<music::api::detail::ElementAtWire> {
+    using T = music::api::detail::ElementAtWire;
+    static constexpr auto null_policy = JsonNullPolicy::Reject;
+    static constexpr auto fields = json_fields(
+        json_field(&T::measure, json_range(1, music::max_i32)), json_field(&T::staff, json_range(1, music::max_i32)),
+        json_field(&T::voice, json_range(1, music::api::max_voices)), json_field(&T::note, json_range(1, music::max_i32)),
+        json_field(&T::type, json_max_chars(music::api::segment_kind_max_chars)), json_field(&T::index, json_range(1, music::max_i32)));
+
+    static inline bool validate(const T &v, JsonDecodeError &err) {
+        if (v.note.has_value() && v.pitch.has_value()) {
+            err.code = JsonErrorCode::ConstraintViolated;
+            err.path.assign("pitch");
+            err.detail.assign("conflicting note selectors; expected either note or pitch");
+            return false;
+        }
+        return true;
+    }
 };
 
 template <>
@@ -1053,7 +1097,7 @@ struct JsonMeta<music::api::detail::args_wire::ScoreQueryArgs> {
         if (v.mode == M::PROPERTIES && !v.target.has_value()) {
             err.code = JsonErrorCode::ConstraintViolated;
             err.path.assign("target");
-            err.detail.assign("missing field; expected an EID or address");
+            err.detail.assign("missing field; expected an EID, selector or address");
             return false;
         }
         auto reject_for_mode = [&](StrView key) {

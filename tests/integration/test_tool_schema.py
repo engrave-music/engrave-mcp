@@ -113,12 +113,20 @@ def check_typed_fields(by_name):
         [0, int32_max, "FluidR3Mono_GM.sf3", None],
         [-1, int32_max + 1, 1.5, False, {}, [], long_text],
     )
+    selector = {"measure": 1, "offset": "1/4", "staff": 1, "voice": 2, "type": "lyric", "index": 2}
     check_values(
         by_name["score_query"],
         lambda v: {"document": document, "mode": "properties", "target": v},
-        [eid, layout],
+        [eid, layout, selector, {"measure": 1, "note": 2}, {"measure": 1, "pitch": "Eb4"}],
         [1, None, [], long_eid],
     )
+    for bound in ("from_offset", "to_offset"):
+        check_values(
+            by_name["score_query"],
+            lambda v, bound=bound: {"document": document, "mode": "elements", "query": {bound: v}},
+            ["0", "3/8"],
+            [0, 0.5, None, [], "1" * 43],
+        )
 
     edit = by_name["score_edit"]
     spanner = {"op": "add_spanner", "type": "HairPin", "start": eid, "end": eid}
@@ -131,6 +139,18 @@ def check_typed_fields(by_name):
     position_values = [1, int32_max, eid, op_ref]
     invalid_positions = [0, -1, int32_max + 1, 1.5, False, [], long_eid, segment, *layouts, {"from_op": 0}]
     compact = {"measure": 2, "offset": "1/4", "staff": 1, "voice": 2}
+    # A line endpoint may pick one note of its chord; no other position takes note or pitch.
+    chord_notes = [{**compact, "note": 2}, {"measure": 1, "pitch": "Eb4"}, {"measure": 1, "pitch": 127}]
+    bad_chord_notes = [
+        {"measure": 1, "note": 0},
+        {"measure": 1, "note": "2"},
+        {"measure": 1, "pitch": 128},
+        {"measure": 1, "pitch": "toolong"},
+        {"measure": 1, "pitch": None},
+        {"measure": 1, "type": "lyric"},
+        {"measure": 1, "index": 1},
+    ]
+    marking = {"op": "add_marking", "type": "mf"}
     bad_compacts = [
         {"measure": 1, "extra": True},
         {"offset": "0"},
@@ -150,13 +170,24 @@ def check_typed_fields(by_name):
         ),
         ({"op": "remove_measures", "last": 1}, "first", [1, eid, op_ref], [0, 1.5, None, layout]),
         (
+            {"op": "add_tuplet", "last": eid},
+            "first",
+            [compact, segment, eid, op_ref],
+            [*layouts, *bad_compacts, *chord_notes],
+        ),
+        ({"op": "add_tuplet", "first": eid}, "last", [compact, segment], [*layouts, *bad_compacts, *chord_notes]),
+        (
             {"op": "add", "type": "Fermata"},
             "anchor",
             [compact, eid, segment, op_ref],
-            [1, None, [], long_eid, *layouts, *bad_compacts],
+            [0, None, [], long_eid, *layouts, *bad_compacts, *chord_notes],
         ),
-        (spanner, "start", [compact, segment], [*layouts, *bad_compacts]),
-        (spanner, "end", [compact, segment], [*layouts, *bad_compacts]),
+        # A bare number is the bar whose end barline add_marking sets.
+        (marking, "anchor", [1, int32_max, compact, eid, segment, op_ref], [0, -1, int32_max + 1, 1.5, True]),
+        (spanner, "start", [compact, segment, *chord_notes], [*layouts, *bad_compacts, *bad_chord_notes]),
+        (spanner, "end", [compact, segment, *chord_notes], [*layouts, *bad_compacts, *bad_chord_notes]),
+        (marking, "start", [compact, eid, segment, op_ref, *chord_notes], [1, None, *layouts, *bad_chord_notes]),
+        (marking, "end", [1, int32_max, compact, eid, *chord_notes], [0, int32_max + 1, None, *bad_chord_notes]),
         (
             {"op": "enter_notes", "duration": "1/4", "pitches": [{"pitch": 60}]},
             "at",
@@ -164,8 +195,37 @@ def check_typed_fields(by_name):
             [1, eid, [], None, op_ref, *layouts, *bad_compacts],
         ),
         ({"op": "insert_measures", "count": 1}, "kind", ["VBox"], [1, {}, None, long_text]),
-        ({"op": "remove"}, "target", [eid, segment, op_ref], [1, False, [], long_eid]),
-        ({"op": "generate_excerpts"}, "parts", [[eid, op_ref]], [[1], [None]]),
+        ({"op": "remove"}, "target", [eid, segment, op_ref, selector, *chord_notes], [1, False, [], long_eid]),
+        ({"op": "set_pitch", "pitch": 60}, "note", [eid, op_ref, *chord_notes], [1, None, [], long_eid]),
+        ({"op": "generate_excerpts"}, "parts", [[eid, op_ref, 1, int32_max]], [[0], [None], [1.5], [segment], 1]),
+        ({"op": "remove_part"}, "part", position_values, invalid_positions),
+        ({"op": "add_staff"}, "part", position_values, invalid_positions),
+        ({"op": "add_part", "instrument_id": "violin"}, "before", position_values, invalid_positions),
+        (
+            {"op": "enter_notes", "at": compact, "duration": "1/4"},
+            "pitches",
+            [["Eb4"], ["C###4", "Cbbb-2", {"pitch": 60, "tpc": 14}], []],
+            [[60], ["toolong"], [None], [{"pitch": 128}], [{"tpc": 14}], [{"pitch": 60, "spelled": "C4"}], "Eb4"],
+        ),
+        ({"op": "set_pitch", "note": eid}, "pitch", [0, 127, "Eb4", "C###10"], [-1, 128, 1.5, None, [], "toolong"]),
+        ({"op": "enter_drums", "at": compact, "duration": "1/4"}, "keys", [[36, "d36", "d127"]], [[128], [-1], [None]]),
+        ({"op": "set_pitch", "note": eid, "pitch": "Eb4"}, "pitch_mode", ["concert", "written"], ["sounding", 1, None]),
+        ({**marking, "anchor": compact}, "verse", [1, 64], [0, -1, 65, int32_max, 1.5, "1", None]),
+        ({**marking, "anchor": compact}, "clef", ["F", "G8vb"], [1, None, long_text]),
+        ({**marking, "anchor": compact}, "ornament", [True, False], [0, "true", None]),
+        ({**marking, "anchor": compact}, "melisma", ["1/4", "0"], [0, None]),
+        ({**marking, "anchor": compact}, "symbol", ["articStaccatoAbove"], [1, None, long_text]),
+        ({**marking, "anchor": compact}, "subtype", ["8vb"], [1, None, long_text]),
+        ({**marking, "anchor": compact}, "syllabic", ["begin"], [1, None, long_text]),
+        ({**marking, "anchor": compact}, "kind", ["rehearsal_mark"], [1, None, long_text]),
+        ({**marking, "anchor": compact}, "value", ["sfz"], [[1.5]]),
+        ({**marking, "anchor": compact}, "text", ["dolce"], [1, None]),
+        (
+            {"op": "add_text", "at": compact, "style": "lyric", "text": "la"},
+            "verse",
+            [1, 2, 64],
+            [0, 65, int32_max, "1"],
+        ),
         (spanner, "start", [eid, op_ref], [1, [], None, long_eid]),
         (spanner, "end", [eid, op_ref], [0, int32_max + 1, 1.5, [], None, long_eid]),
         ({**spanner, "op": "add_spanner_to_bar_end"}, "end", [1, int32_max], [-1, 0, int32_max + 1]),
@@ -278,15 +338,84 @@ def main():
     by_name["score_create"].validate({})
     phrase = by_name["score_write_phrase"]
     phrase.validate(
-        {"document": "doc-A-1", "lanes": [{"measure": 1, "content": "grace16(D4) C###4 3:2(D4:e r:e E4:e) r:h |"}]}
+        {
+            "document": "doc-A-1",
+            "lanes": [{"measure": 1, "content": "grace16(D4) C###4 3:2(D4:e r:e E4:e) r:h |"}],
+            "markings": [
+                {"type": "mf", "anchor": {"measure": 1}, "props": [{"name": "visible", "value": False}]},
+                {
+                    "type": "lyric",
+                    "anchor": {"measure": 1},
+                    "verse": 1,
+                    "syllabic": "begin",
+                    "melisma": "1/4",
+                    "text": "la",
+                },
+                {"type": "articulation", "anchor": {"measure": 1}, "symbol": "ornamentMordent", "ornament": True},
+                {"type": "barline", "anchor": 1, "subtype": "double"},
+                {"type": "pedal", "start": {"measure": 1}, "end": 2},
+                {"type": "clef", "clef": "F", "anchor": {"measure": 2}},
+                {"type": "lyric", "anchor": {"measure": 1}, "verse": 64, "text": "la"},
+            ],
+        }
     )
+    for verse in (0, 65, 2147483647):
+        assert not phrase.is_valid(
+            {
+                "document": "doc-A-1",
+                "lanes": [{"measure": 1, "content": "C4"}],
+                "markings": [{"type": "lyric", "anchor": {"measure": 1}, "verse": verse, "text": "la"}],
+            }
+        ), verse
     assert not phrase.is_valid({"document": "doc-A-1", "lanes": []})
     assert not phrase.is_valid(
         {"document": "doc-A-1", "lanes": [{"measure": 1, "content": "C4", "events": [{"pitches": ["C4"]}]}]}
     )
+    assert not phrase.is_valid({"document": "doc-A-1", "lanes": [{"measure": 1, "content": "C4"}], "markings": None})
+    assert not phrase.is_valid(
+        {"document": "doc-A-1", "lanes": [{"measure": 1, "content": "C4"}], "markings": [{"anchor": {"measure": 1}}]}
+    )
+    assert not phrase.is_valid(
+        {
+            "document": "doc-A-1",
+            "lanes": [{"measure": 1, "content": "C4"}],
+            "markings": [{"op": "add_marking", "type": "mf", "anchor": {"measure": 1}}],
+        }
+    )
+    assert not phrase.is_valid(
+        {
+            "document": "doc-A-1",
+            "lanes": [{"measure": 1, "content": "C4"}],
+            "markings": [{"type": "mf"}] * 1025,
+        }
+    )
     content = phrase.schema["properties"]["lanes"]["items"]["properties"]["content"]
-    for term in ("C###4", "d36", "127", ":q", "tie", "3:2", "|", "grace16", "after16", "1/32"):
+    for term in (
+        "C###4",
+        "d36",
+        "127",
+        ":q",
+        "tie",
+        "~C4",
+        "@1/4",
+        "(elapsed=",
+        "3:2",
+        "|",
+        "grace16",
+        "after16",
+        "1/32",
+        "markings",
+    ):
         assert term in content["description"], term
+    # The grace defaults continue the grace sentence, and the note on companion markings closes the description.
+    grammar = content["description"]
+    assert "an optional duration suffix. Numbered kinds default to and require" in grammar
+    assert (
+        grammar.index("Numbered kinds")
+        < grammar.index("The two unnumbered kinds")
+        < grammar.index("Pass companion markings")
+    )
+    assert grammar.endswith("atomically after lanes.")
     edit = by_name["score_edit"]
     assert edit.is_valid(
         {
@@ -307,6 +436,41 @@ def main():
         {"document": "doc-A-1", "ops": [{"op": "enter_notes", "pitches": [{"pitch": 63, "tpc": -9}]}]}
     )
     assert not edit.is_valid({"document": "doc-A-1", "ops": [{"op": "add", "props": "bogus"}]})
+    assert edit.is_valid(
+        {
+            "document": "doc-A-1",
+            "ops": [
+                {
+                    "op": "add_marking",
+                    "type": "lyric",
+                    "anchor": {"measure": 1},
+                    "text": "la",
+                    "verse": 2,
+                    "syllabic": "end",
+                },
+                {"op": "add_marking", "type": "barline", "anchor": 4, "subtype": "double"},
+                {
+                    "op": "add_marking",
+                    "type": "glissando",
+                    "start": {"measure": 1, "note": 2},
+                    "end": {"measure": 1, "offset": "1/4"},
+                },
+                {"op": "add_marking", "type": "pedal", "start": {"measure": 1}, "end": 2},
+                {"op": "add_marking", "type": "mf", "anchor": "A_A", "props": [{"name": "visible", "value": False}]},
+                {"op": "add_marking", "type": "clef", "clef": "F", "anchor": {"measure": 2}},
+                {"op": "add_marking", "type": "lyric", "anchor": {"measure": 1}, "text": "la", "verse": 64},
+            ],
+        }
+    )
+    for verse in (0, 65, 2147483647):
+        assert not edit.is_valid(
+            {
+                "document": "doc-A-1",
+                "ops": [{"op": "add_marking", "type": "lyric", "anchor": {"measure": 1}, "text": "la", "verse": verse}],
+            }
+        ), verse
+    assert not edit.is_valid({"document": "doc-A-1", "ops": [{"op": "add_mark", "type": "mf"}]})
+    assert not edit.is_valid({"document": "doc-A-1", "ops": [{"op": "add_marking", "type": "mf", "markup": "x"}]})
     assert not edit.is_valid({"document": "doc-A-1", "ops": [{"op": "remove"}] * 1025})
     assert not by_name["score_read_music"].is_valid({"document": "doc-A-1", "measure": "1"})
     assert not by_name["score_export"].is_valid({"document": "doc-A-1", "format": "exe", "path": "out"})

@@ -70,15 +70,25 @@ Json choices(const loia::StrView (&values)[N]) {
     return choices(loia::Span<const loia::StrView>(values, N));
 }
 
-[[gnu::noinline]] Json alternatives(loia::Span<const SchemaBuilder> builders, const char *description) {
+[[gnu::noinline]] Json any_of(loia::Span<const SchemaBuilder> builders) {
     loia::JsonArray items;
     items.reserve(builders.size());
     for (const SchemaBuilder build : builders) items.push_back(build());
 
     loia::JsonObject out = loia::JsonObject::sorted();
     out.set("anyOf", Json(loia::move(items)));
-    out.set("description", description);
     return Json(loia::move(out));
+}
+
+template <loia::usize N>
+Json any_of(const SchemaBuilder (&builders)[N]) {
+    return any_of(loia::Span<const SchemaBuilder>(builders, N));
+}
+
+[[gnu::noinline]] Json alternatives(loia::Span<const SchemaBuilder> builders, const char *description) {
+    Json out = any_of(builders);
+    json_set(out, "description", description);
+    return out;
 }
 
 template <loia::usize N>
@@ -193,9 +203,18 @@ Json op_int_schema(OpFieldKind kind) {
 
 Json key_schema() { return op_int_schema(OpFieldKind::KEY_INT); }
 
-Json pitch_schema() { return op_int_schema(OpFieldKind::PITCH_INT); }
+Json pitch_schema() { return op_int_schema(OpFieldKind::PITCH); }
+
+// Long enough for C###10, Cbbb-2 and d127.
+Json pitch_token_schema() { return str_max(6); }
+
+Json pitch_choice_schema() { return any_of({pitch_schema, pitch_token_schema}); }
+
+Json pitch_or_spelled_schema() { return described(pitch_choice_schema(), "MIDI number or spelled pitch, e.g. Eb4."); }
 
 Json tpc_schema() { return op_int_schema(OpFieldKind::TPC_INT); }
+
+Json verse_schema() { return op_int_schema(OpFieldKind::VERSE); }
 
 Json n1024_schema() { return op_int_schema(OpFieldKind::INT_1_1024); }
 
@@ -229,7 +248,9 @@ Json voice_array_schema() { return schema_array(voice_schema()); }
 
 Json n1024_array_schema() { return schema_array(n1024_schema()); }
 
-Json pitch_array_schema() { return schema_array(pitch_schema()); }
+Json drum_keys_schema() {
+    return described(schema_array(any_of({pitch_schema, pitch_token_schema})), "MIDI numbers or drum keys, e.g. d36.");
+}
 
 Json format_schema() { return enum_choices<engrave::Format>(); }
 
@@ -248,10 +269,12 @@ Json value_schema() {
                         "Native JSON value for the property or style.");
 }
 
-Json query_target_schema() { return alternatives({eid_schema, object_type_schema}, "Persistent EID or layout address."); }
+Json query_target_schema() { return alternatives({eid_schema, object_type_schema}, "EID, {measure,...} selector or layout address."); }
 
 // Edit operands never accept page, system or spanner_segment addresses: the engine refuses to edit layout.
-Json ref_schema() { return alternatives({eid_schema, object_type_schema}, "EID, segment address or {from_op,item}."); }
+Json ref_schema() {
+    return alternatives({eid_schema, object_type_schema}, "EID, {measure,...} selector, segment address or {from_op,item}.");
+}
 
 Json op_ref_schema() {
     static constexpr FieldSpec fields[] = {
@@ -271,6 +294,15 @@ Json compact_pos_schema() {
     return object_from(fields, {"measure"});
 }
 
+// A position that may also pick one note of its chord, as a glissando endpoint does.
+Json compact_note_schema() {
+    static constexpr FieldSpec fields[] = {
+        {"measure", bar_schema},     {"staff", bar_schema}, {"voice", voice_schema},
+        {"offset", fraction_schema}, {"note", bar_schema},  {"pitch", pitch_choice_schema},
+    };
+    return object_from(fields, {"measure"});
+}
+
 Json segment_addr_schema() {
     static constexpr FieldSpec fields[] = {
         {"kind", segment_kind_tag_schema}, {"measure", eid_schema},   {"staff", bar_schema},
@@ -283,12 +315,13 @@ Json measure_ref_schema() { return alternatives({bar_schema, eid_schema, op_ref_
 
 Json staff_ref_schema() { return alternatives({bar_schema, eid_schema, op_ref_schema}, "Staff number, staff EID or {from_op,item}."); }
 
-Json part_ref_schema() { return alternatives({eid_schema, op_ref_schema}, "Part EID or {from_op,item}."); }
+Json part_ref_schema() { return alternatives({bar_schema, eid_schema, op_ref_schema}, "Part number, part EID or {from_op,item}."); }
 
 Json part_ref_array_schema() { return schema_array(part_ref_schema()); }
 
 Json anchor_schema() {
-    return alternatives({eid_schema, compact_pos_schema, segment_addr_schema, op_ref_schema}, "Position, EID or {from_op,item}.");
+    return alternatives({bar_schema, eid_schema, compact_pos_schema, segment_addr_schema, op_ref_schema},
+                        "Position, EID or {from_op,item}. add_marking barline: bar number.");
 }
 
 Json pos_schema() { return alternatives({compact_pos_schema, segment_addr_schema}, "Compact position or segment address."); }
@@ -339,6 +372,8 @@ Json export_options_schema() {
     return object_from(fields, {});
 }
 
+Json bar_window_schema() { return described(fraction_schema(), "Bar-local offset bound, applied in every bar; not with ticks."); }
+
 Json query_schema() {
     static constexpr FieldSpec fields[] = {
         {"excerpt", eid_schema},
@@ -351,6 +386,8 @@ Json query_schema() {
         {"voices", voice_array_schema},
         {"from_tick", offset_fraction_schema},
         {"to_tick", offset_fraction_schema},
+        {"from_offset", bar_window_schema},
+        {"to_offset", bar_window_schema},
         {"props", text_array_schema},
         {"layout_boxes", boolean_schema},
         {"limit", limit_schema},
@@ -361,7 +398,7 @@ Json query_schema() {
 
 Json lane_content_schema() {
     Json content = long_text_schema();
-    json_set(content, "description", loia::String(phrase_grammar) + " " + phrase_grace_defaults);
+    json_set(content, "description", loia::String(phrase_grammar) + " " + phrase_grace_defaults + " " + phrase_markings_note);
     return content;
 }
 
@@ -386,12 +423,16 @@ Json op_name_schema() {
     return Json(loia::move(out));
 }
 
-Json pitches_array_schema() {
+Json midi_note_schema() {
     static constexpr FieldSpec fields[] = {
         {"pitch", pitch_schema},
         {"tpc", tpc_schema},
     };
-    return schema_array(object_from(fields, {"pitch"}));
+    return object_from(fields, {"pitch"});
+}
+
+Json pitches_array_schema() {
+    return described(schema_array(any_of({pitch_token_schema, midi_note_schema})), "Spelled pitches, e.g. Eb4, or {pitch,tpc?}.");
 }
 
 Json named_props_array_schema() {
@@ -402,39 +443,45 @@ Json named_props_array_schema() {
     return schema_array(object_from(fields, {"name", "value"}));
 }
 
-Json op_before_schema() {
-    return alternatives({bar_schema, eid_schema, op_ref_schema}, "insert_measures: as measure. add_part: part EID or {from_op,item}.");
+Json op_before_schema() { return alternatives({bar_schema, eid_schema, op_ref_schema}, "insert_measures: as measure. add_part: as part."); }
+
+Json op_value_schema() {
+    return alternatives({boolean_schema, num_schema, raw_string_schema, int_array_schema, object_type_schema, null_type_schema},
+                        "Native JSON value for the property or style. add_marking: token.");
 }
 
 Json op_count_schema() { return described(n1024_schema(), "set_repeat_barlines: passes, at least 2."); }
 
 Json op_kind_schema() {
-    return described(text_schema(), "Measure kind (Measure|VBox|HBox|TBox|FBox), layout break (line|page|section|nobreak), or grace "
-                                    "kind (acciac|appog|grace4|grace16|grace32|after8|after16|after32).");
+    return described(text_schema(), "Measure kind (Measure|VBox|HBox|TBox|FBox), layout break (line|page|section|nobreak), grace kind "
+                                    "(acciac|appog|grace4|grace16|grace32|after8|after16|after32), or add_marking text kind.");
 }
 
 Json op_first_last_schema() {
-    return alternatives({bar_schema, eid_schema, segment_addr_schema, op_ref_schema},
-                        "remove_measures: as measure. add_tuplet: as target.");
+    return alternatives({bar_schema, eid_schema, compact_pos_schema, segment_addr_schema, op_ref_schema},
+                        "remove_measures: as measure. add_tuplet: chord or rest position, EID or {from_op,item}.");
 }
 
 Json op_start_schema() {
-    return alternatives({boolean_schema, eid_schema, compact_pos_schema, segment_addr_schema, op_ref_schema},
-                        "set_repeat_barlines: flag. Spanners: as anchor.");
+    return alternatives({boolean_schema, eid_schema, compact_note_schema, segment_addr_schema, op_ref_schema},
+                        "set_repeat_barlines: flag. Lines: as anchor; note or pitch picks a glissando note.");
 }
 
 Json op_end_schema() {
-    return alternatives({boolean_schema, bar_schema, eid_schema, compact_pos_schema, segment_addr_schema, op_ref_schema},
-                        "set_repeat_barlines: flag. add_spanner: as anchor. add_spanner_to_bar_end: as measure.");
+    return alternatives({boolean_schema, bar_schema, eid_schema, compact_note_schema, segment_addr_schema, op_ref_schema},
+                        "set_repeat_barlines: flag. Lines: as start, or a bar number to reach that bar's end.");
 }
 
 constexpr SchemaBuilder schema_for_kind(OpFieldKind kind) {
     switch (kind) {
-        case OpFieldKind::EDIT_REF: return ref_schema;
+        case OpFieldKind::EDIT_REF:
+        case OpFieldKind::NOTE_REF:
+        case OpFieldKind::CHORD_REF: return ref_schema;
         case OpFieldKind::PART_REF: return part_ref_schema;
         case OpFieldKind::MEASURE_REF: return measure_ref_schema;
         case OpFieldKind::STAFF_REF: return staff_ref_schema;
-        case OpFieldKind::ANCHOR: return anchor_schema;
+        case OpFieldKind::ANCHOR:
+        case OpFieldKind::ANCHOR_OR_MEASURE: return anchor_schema;
         case OpFieldKind::AT_POS:
         case OpFieldKind::ENTRY_AT_POS: return pos_schema;
         case OpFieldKind::SCORE_EXCERPT: return eid_schema;
@@ -447,12 +494,14 @@ constexpr SchemaBuilder schema_for_kind(OpFieldKind kind) {
         case OpFieldKind::XML_LONG_TEXT: return long_text_schema;
         case OpFieldKind::BOOL: return boolean_schema;
         case OpFieldKind::KEY_INT: return key_schema;
-        case OpFieldKind::PITCH_INT: return pitch_schema;
+        case OpFieldKind::PITCH: return pitch_or_spelled_schema;
+        case OpFieldKind::PITCH_MODE: return pitch_mode_schema;
         case OpFieldKind::TPC_INT: return tpc_schema;
+        case OpFieldKind::VERSE: return verse_schema;
         case OpFieldKind::INT_1_1024: return n1024_schema;
         case OpFieldKind::INT_2_1024: return n2_1024_schema;
         case OpFieldKind::PITCH_LIST: return pitches_array_schema;
-        case OpFieldKind::DRUM_KEY_LIST: return pitch_array_schema;
+        case OpFieldKind::DRUM_KEY_LIST: return drum_keys_schema;
         case OpFieldKind::PART_REF_LIST: return part_ref_array_schema;
         case OpFieldKind::INT_1_1024_LIST: return n1024_array_schema;
         case OpFieldKind::PROP_VALUE:
@@ -465,7 +514,7 @@ constexpr SchemaBuilder schema_for_kind(OpFieldKind kind) {
 constexpr SchemaBuilder polymorphic_op_field_schema(loia::StrView name) {
     static constexpr FieldSpec overrides[] = {
         {"before", op_before_schema},   {"count", op_count_schema}, {"kind", op_kind_schema}, {"first", op_first_last_schema},
-        {"last", op_first_last_schema}, {"start", op_start_schema}, {"end", op_end_schema},
+        {"last", op_first_last_schema}, {"start", op_start_schema}, {"end", op_end_schema},   {"value", op_value_schema},
     };
     for (const FieldSpec &entry : overrides) {
         if (entry.key == name) return entry.build;
@@ -607,12 +656,43 @@ Json checkpoint_schema() {
     return object_from(fields, {"document", "name"});
 }
 
+Json marking_anchor_schema() { return any_of({bar_schema, eid_schema, object_type_schema}); }
+
+Json marking_start_schema() { return any_of({eid_schema, object_type_schema}); }
+
+Json markings_schema() {
+    loia::JsonObject props = loia::JsonObject::sorted();
+    const auto &fields = detail::op_fields_storage<engrave::AddMarking>;
+    props.reserve(fields.size());
+    for (const OpFieldSpec &field : fields) {
+        SchemaBuilder build = schema_for_kind(field.kind);
+        if (field.name == "anchor" || field.name == "end") {
+            build = marking_anchor_schema;
+        } else if (field.name == "start") {
+            build = marking_start_schema;
+        } else if (field.name == "melisma") {
+            build = fraction_schema;
+        }
+        props.set(field.name, build());
+    }
+    loia::JsonObject item = loia::JsonObject::sorted();
+    item.set("type", "object");
+    item.set("properties", Json(loia::move(props)));
+    item.set("required", str_list({"type"}));
+    item.set("additionalProperties", false);
+
+    Json markings = schema_array(Json(loia::move(item)));
+    json_set(markings, "maxItems", static_cast<int>(batch_max_ops));
+    json_set(markings, "description",
+             "Optional add_marking objects (without op) applied atomically after lanes. Use {measure,staff?,voice?,offset?}, EID, or "
+             "bar number (for barline or line end). See runtime_info scope ops for vocabulary.");
+    return markings;
+}
+
 Json score_write_phrase_schema() {
     static constexpr FieldSpec fields[] = {
-        {"document", document_schema},
-        {"expected_revision", revision_schema},
-        {"excerpt", eid_schema},
-        {"lanes", lanes_schema},
+        {"document", document_schema}, {"expected_revision", revision_schema}, {"excerpt", eid_schema},
+        {"lanes", lanes_schema},       {"markings", markings_schema},
     };
     return object_from(fields, {"document", "lanes"});
 }
@@ -652,10 +732,12 @@ Json declared_tools() {
         {"score_read_music", "Read notation by bar, staff and voice. Returns a musical summary and structured events.",
          score_read_music_schema, true, false},
         {"score_edit",
-         "Apply a batch atomically by default. Use runtime_info scope ops for operation shapes. excerpt scopes the batch to one "
-         "excerpt. Bar, staff and voice numbers are 1-based and resolve when their op runs. A position is a compact "
-         "{measure,staff?,voice?,offset?} with a bar-local offset, or a segment address with a score-wide tick; {from_op,item} "
-         "names an item an earlier op created.",
+         "Apply a batch atomically by default. Use runtime_info scope ops for operation shapes and add_marking vocabulary. excerpt "
+         "scopes the batch to one excerpt. Bar, staff, voice, part and note numbers are 1-based and resolve when their op runs. A "
+         "position is a compact {measure,staff?,voice?,offset?} with a bar-local offset, or a segment address with a score-wide "
+         "tick. An element operand also takes a selector {measure,staff?,voice?,offset?,note?|pitch?,type?,index?}: the chord or "
+         "rest at that onset, one of its notes, or the index-th attached element of a type. {from_op,item} names an item an "
+         "earlier op created.",
          score_edit_schema, false, true},
         {"score_export", "Write a score, image, audio file or position map. PNG and SVG paths name directories of page files.",
          score_export_schema, false, true},
@@ -663,7 +745,8 @@ Json declared_tools() {
         {"checkpoint", "Save a named in-memory snapshot.", checkpoint_schema, false, true},
         {"restore_checkpoint", "Restore a named snapshot and advance the revision.", checkpoint_schema, false, true},
         {"drop_checkpoint", "Release a named snapshot.", checkpoint_schema, false, true},
-        {"score_write_phrase", "Enter one or more musical lanes together in an atomic edit.", score_write_phrase_schema, false, true},
+        {"score_write_phrase", "Enter one or more musical lanes and optional markings together in an atomic edit.",
+         score_write_phrase_schema, false, true},
         {"runtime_configure", "Add a font or replace the ordered SoundFont list.", runtime_configure_schema, false, true},
     };
     loia::JsonArray items;

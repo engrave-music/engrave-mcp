@@ -187,7 +187,7 @@ TEST("HostApi/SoundFontSelectorBounds") {
 TEST("HostApi/CustomValidatorAndCodecRepairHints") {
     const auto missing_target = music::api::detail::decode_score_query(json_obj({{"document", "doc"}, {"mode", "properties"}}));
     REQUIRE(!missing_target);
-    CHECK(missing_target.error().message == "target: missing field; expected an EID or address");
+    CHECK(missing_target.error().message == "target: missing field; expected an EID, selector or address");
 
     const auto bad_excerpt = music::api::detail::decode_score_query(json_obj({{"document", "doc"}, {"mode", "elements"}, {"excerpt", 9}}));
     REQUIRE(!bad_excerpt);

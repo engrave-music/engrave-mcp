@@ -265,7 +265,8 @@ TEST("EditCodec/OneBasedOrdinalsDecodeToZeroBasedSelectors") {
 
     const auto bar_end = loia::get<engrave::AddSpannerToBarEnd>(
         decode(json_obj({{"op", "add_spanner_to_bar_end"}, {"type", "Pedal"}, {"start", pos(2, "1/4", 1, 2)}, {"end", 3}})));
-    const auto &start = loia::get<engrave::RelativePosition>(bar_end.start);
+    // A compact operand is a selector; a positional field keeps only its position.
+    const auto &start = loia::get<engrave::ElementAt>(bar_end.start).at;
     CHECK(start.measure.index == 1);
     CHECK(start.voice == 1);
     CHECK(start.offset.den == 4);
@@ -278,10 +279,10 @@ TEST("EditCodec/OneBasedOrdinalsDecodeToZeroBasedSelectors") {
     CHECK(loia::holds_alternative<engrave::OpRef>(loia::get<engrave::AddSpannerToBarEnd>(appended->ops[1]).end.measure));
     const auto spanner =
         loia::get<engrave::AddSpanner>(decode(json_obj({{"op", "add_spanner"}, {"type", "Slur"}, {"start", pos(1)}, {"end", pos(2)}})));
-    CHECK(loia::get<engrave::RelativePosition>(spanner.end).measure.index == 1);
+    CHECK(loia::get<engrave::ElementAt>(spanner.end).at.measure.index == 1);
     const auto added =
         loia::get<engrave::Add>(decode(json_obj({{"op", "add"}, {"anchor", json_obj({{"measure", 4}})}, {"type", "Fermata"}})));
-    CHECK(loia::get<engrave::RelativePosition>(added.anchor).measure.index == 3);
+    CHECK(loia::get<engrave::ElementAt>(added.anchor).at.measure.index == 3);
 
     const auto inherited = loia::get<engrave::SetStyle>(decode(json_obj({{"op", "set_style"}, {"style", "pageWidth"}, {"value", 9.0}})));
     CHECK(!inherited.score);
@@ -300,15 +301,1012 @@ TEST("EditCodec/OneBasedOrdinalsDecodeToZeroBasedSelectors") {
         enter_at(json_obj({{"measure", 1}, {"voice", 5}}), 60),
         json_obj({{"op", "add"}, {"anchor", json_obj({{"measure", 0}})}, {"type", "Fermata"}}),
         json_obj({{"op", "add"}, {"anchor", 1}, {"type", "Fermata"}}),
-        json_obj({{"op", "add_part"}, {"instrument_id", "violin"}, {"before", 1}}),
-        json_obj({{"op", "set_pitch"}, {"note", json_obj({{"measure", 1}})}, {"pitch", 60}}),
+        json_obj({{"op", "add_part"}, {"instrument_id", "violin"}, {"before", 0}}),
+        json_obj({{"op", "set_pitch"}, {"note", json_obj({{"measure", 0}})}, {"pitch", 60}}),
         json_obj({{"op", "add_tie"}, {"note", 1}}),
-        json_obj({{"op", "add_tuplet"}, {"first", json_obj({{"measure", 1}})}, {"last", "A_A"}}),
-        json_obj({{"op", "remove"}, {"target", json_obj({{"measure", 1}})}}),
+        json_obj({{"op", "add_tuplet"}, {"first", json_obj({{"offset", "0"}})}, {"last", "A_A"}}),
+        json_obj({{"op", "remove"}, {"target", json_obj({{"measure", 1}, {"staff", 0}})}}),
     };
     for (const auto &invalid : invalid_ops) {
         CHECK(!decode_ops(music::json_array({invalid}), catalogue), "{}", music::dump_json(invalid));
     }
+}
+
+namespace {
+
+// The concert spellings of the chord at a bar offset of staff 1, voice 1, joined by spaces; empty for a rest.
+loia::String chord_spelling(loia::JsonRef bar, loia::StrView offset, int staff = 1) {
+    loia::String out;
+    for (const auto &v : bar["voices"].elements()) {
+        if (json_at(v, "staff") != staff || json_at(v, "voice") != 1) continue;
+        for (const auto &event : v["events"].elements()) {
+            if (json_at(event, "offset") != offset || !event.contains("notes")) continue;
+            for (const auto &note : event["notes"].elements()) {
+                if (!out.empty()) out += " ";
+                out += note.contains("concert") ? music::json_sv(json_at(note, "concert")) : loia::StrView("drum");
+            }
+        }
+    }
+    return out;
+}
+
+const Json *event_at(loia::JsonRef bar, loia::StrView offset, int staff = 1) {
+    for (const auto &v : bar["voices"].elements()) {
+        if (json_at(v, "staff") != staff || json_at(v, "voice") != 1) continue;
+        for (const auto &event : v["events"].elements()) {
+            if (json_at(event, "offset") == offset) return &event;
+        }
+    }
+    return nullptr;
+}
+
+loia::usize count_marks(loia::JsonRef bar, loia::StrView key, loia::StrView value) {
+    if (!bar.contains("markings")) return 0;
+    const auto marks = bar["markings"].elements();
+    return loia::count_if(marks.begin(), marks.end(),
+                          [&](const Json &m) { return m.contains(key) && m[key].is_string() && music::json_sv(json_at(m, key)) == value; });
+}
+
+Json enter_spelled(const Json &at, Json pitches, const char *duration = "1/4") {
+    return json_obj({{"op", "enter_notes"}, {"at", at}, {"duration", duration}, {"pitches", loia::move(pitches)}});
+}
+
+Json selector(int measure, const char *offset = nullptr) {
+    Json out = json_obj({{"measure", measure}});
+    if (offset) music::json_set(out, "offset", offset);
+    return out;
+}
+
+Json with(Json object, const char *key, Json value) {
+    music::json_set(object, key, loia::move(value));
+    return object;
+}
+
+Json marking(const char *type, const char *where, Json ref) {
+    return json_obj({{"op", "add_marking"}, {"type", type}, {where, loia::move(ref)}});
+}
+
+} // namespace
+
+TEST("EditCodec/CompactSelectorsPitchesAndPartsDecodeToEngineTypes") {
+    music::api::ValueCatalogue catalogue;
+    catalogue.properties["visible"] = engrave::ValueKind::BOOL;
+    const auto decode = [&](const Json &op) -> engrave::Op {
+        auto batch = decode_ops(music::json_array({op}), catalogue);
+        if (!batch) {
+            CHECK(false, "{}: {}", music::dump_json(op), batch.error().message);
+            return {};
+        }
+        return loia::move(batch->ops[0]);
+    };
+
+    // Selector ordinals are 1-based, and staff, voice and offset record whether the caller gave them.
+    const auto set = loia::get<engrave::SetPitch>(
+        decode(json_obj({{"op", "set_pitch"},
+                         {"note", json_obj({{"measure", 2}, {"offset", "1/4"}, {"staff", 2}, {"voice", 3}, {"note", 2}})},
+                         {"pitch", "Eb4"},
+                         {"pitch_mode", "written"}})));
+    const auto &note = loia::get<engrave::ElementAt>(set.note);
+    CHECK(note.at.measure.index == 1);
+    CHECK(note.at.staff == 1);
+    CHECK(note.at.voice == 2);
+    CHECK(note.at.offset.num == 1);
+    CHECK(note.at.offset.den == 4);
+    CHECK(note.staff_explicit);
+    CHECK(note.offset_explicit);
+    CHECK(note.voice_explicit);
+    REQUIRE(note.note_index.has_value());
+    CHECK(*note.note_index == 1);
+    CHECK(!note.pitch.has_value());
+    CHECK(!note.type.has_value());
+    CHECK(!note.index.has_value());
+    REQUIRE(set.spelled.has_value());
+    CHECK((set.spelled->step == engrave::StepName::E));
+    CHECK(set.spelled->alter == -1);
+    CHECK(set.spelled->octave == 4);
+    CHECK(!set.tpc.has_value());
+    CHECK((set.pitch_mode == engrave::PitchDomain::Written));
+    const auto midi = loia::get<engrave::SetPitch>(decode(json_obj({{"op", "set_pitch"}, {"note", "A_A"}, {"pitch", 61}, {"tpc", 21}})));
+    CHECK(midi.pitch == 61);
+    CHECK(!midi.spelled.has_value());
+    REQUIRE(midi.tpc.has_value());
+    CHECK(*midi.tpc == 21);
+    CHECK((midi.pitch_mode == engrave::PitchDomain::Concert));
+
+    const auto removed = loia::get<engrave::Remove>(
+        decode(json_obj({{"op", "remove"}, {"target", json_obj({{"measure", 1}, {"type", "lyric"}, {"index", 2}})}})));
+    const auto &target = loia::get<engrave::ElementAt>(removed.target);
+    CHECK(target.at.measure.index == 0);
+    CHECK(target.at.staff == 0);
+    CHECK(target.at.voice == 0);
+    CHECK(target.at.offset.num == 0);
+    CHECK(!target.staff_explicit);
+    CHECK(!target.offset_explicit);
+    CHECK(!target.voice_explicit);
+    REQUIRE((target.type.has_value() && target.index.has_value()));
+    CHECK(*target.type == "lyric");
+    CHECK(*target.index == 1);
+
+    const auto tie =
+        loia::get<engrave::AddTie>(decode(json_obj({{"op", "add_tie"},
+                                                    {"note", json_obj({{"measure", 1}, {"pitch", "C#5"}})},
+                                                    {"end_note", json_obj({{"measure", 1}, {"offset", "1/4"}, {"pitch", 61}})}})));
+    const auto &tied = loia::get<engrave::ElementAt>(tie.note);
+    REQUIRE((tied.pitch.has_value() && tied.pitch->spelled.has_value()));
+    CHECK((tied.pitch->spelled->step == engrave::StepName::C));
+    CHECK(tied.pitch->spelled->alter == 1);
+    CHECK(tied.pitch->spelled->octave == 5);
+    REQUIRE(tie.end_note.has_value());
+    const auto &tie_end = loia::get<engrave::ElementAt>(*tie.end_note);
+    REQUIRE(tie_end.pitch.has_value());
+    CHECK(tie_end.pitch->pitch == 61);
+    CHECK(!tie_end.pitch->spelled.has_value());
+    CHECK(tie_end.offset_explicit);
+
+    CHECK(loia::holds_alternative<engrave::ElementAt>(
+        loia::get<engrave::SetDuration>(decode(json_obj({{"op", "set_duration"}, {"chord_rest", selector(3)}, {"duration", "1/2"}})))
+            .chord_rest));
+    const auto tuplet = loia::get<engrave::AddTuplet>(
+        decode(json_obj({{"op", "add_tuplet"}, {"first", selector(1)}, {"last", selector(1, "1/4")}, {"actual", 3}, {"normal", 2}})));
+    CHECK(loia::get<engrave::ElementAt>(tuplet.first).at.offset.num == 0);
+    CHECK(loia::get<engrave::ElementAt>(tuplet.last).at.offset.den == 4);
+    const auto property = loia::get<engrave::SetProperty>(decode(json_obj(
+        {{"op", "set_property"}, {"target", with(selector(1), "type", "articulation")}, {"property", "visible"}, {"value", false}})));
+    CHECK(*loia::get<engrave::ElementAt>(property.target).type == "articulation");
+    CHECK(loia::holds_alternative<engrave::ElementAt>(
+        loia::get<engrave::ResetProperty>(decode(json_obj({{"op", "reset_property"}, {"target", selector(1)}, {"property", "visible"}})))
+            .target));
+
+    // A bare number in a part field is a 1-based part.
+    CHECK(
+        loia::get<engrave::PartIndex>(loia::get<engrave::RemovePart>(decode(json_obj({{"op", "remove_part"}, {"part", 2}}))).part).index ==
+        1);
+    CHECK(loia::get<engrave::PartIndex>(loia::get<engrave::AddStaff>(decode(json_obj({{"op", "add_staff"}, {"part", 1}}))).part).index ==
+          0);
+    const auto inserted = loia::get<engrave::AddPart>(decode(json_obj({{"op", "add_part"}, {"instrument_id", "violin"}, {"before", 3}})));
+    REQUIRE(inserted.before.has_value());
+    CHECK(loia::get<engrave::PartIndex>(*inserted.before).index == 2);
+    const auto excerpts =
+        loia::get<engrave::GenerateExcerpts>(decode(json_obj({{"op", "generate_excerpts"}, {"parts", music::json_array({2, "A_A"})}})));
+    REQUIRE(excerpts.parts.size() == 2u);
+    CHECK(loia::get<engrave::PartIndex>(excerpts.parts[0]).index == 1);
+    CHECK(loia::holds_alternative<engrave::ElementId>(excerpts.parts[1]));
+
+    // Entered pitches are spelled strings or {pitch, tpc?}; drum keys are numbers or phrase tokens.
+    const auto entered = loia::get<engrave::EnterNotes>(decode(
+        with(enter_spelled(pos(1), music::json_array({"Eb4", "C###4", json_obj({{"pitch", 60}, {"tpc", 14}})})), "pitch_mode", "written")));
+    REQUIRE(entered.pitches.size() == 3u);
+    REQUIRE((entered.pitches[0].spelled.has_value() && entered.pitches[1].spelled.has_value()));
+    CHECK((entered.pitches[0].spelled->step == engrave::StepName::E));
+    CHECK(entered.pitches[0].spelled->alter == -1);
+    CHECK(entered.pitches[1].spelled->alter == 3);
+    CHECK(entered.pitches[2].pitch == 60);
+    CHECK(!entered.pitches[2].spelled.has_value());
+    REQUIRE(entered.pitches[2].tpc.has_value());
+    CHECK(*entered.pitches[2].tpc == 14);
+    CHECK((entered.pitch_mode == engrave::PitchDomain::Written));
+    CHECK((loia::get<engrave::EnterNotes>(decode(enter_at(pos(1), 60))).pitch_mode == engrave::PitchDomain::Concert));
+    const auto grace = loia::get<engrave::AddGraceChord>(decode(json_obj({{"op", "add_grace_chord"},
+                                                                          {"principal", selector(1)},
+                                                                          {"kind", "acciac"},
+                                                                          {"duration", "1/8"},
+                                                                          {"pitches", music::json_array({"A-1"})},
+                                                                          {"pitch_mode", "written"}})));
+    CHECK(loia::holds_alternative<engrave::ElementAt>(grace.principal));
+    REQUIRE((grace.grace.pitches.size() == 1u && grace.grace.pitches[0].spelled.has_value()));
+    CHECK(grace.grace.pitches[0].spelled->octave == -1);
+    CHECK((grace.pitch_mode == engrave::PitchDomain::Written));
+    const auto drums = loia::get<engrave::EnterDrums>(
+        decode(json_obj({{"op", "enter_drums"}, {"at", pos(1)}, {"duration", "1/4"}, {"keys", music::json_array({36, "d42", "d0"})}})));
+    REQUIRE(drums.keys.size() == 3u);
+    CHECK(drums.keys[0].key == 36);
+    CHECK(drums.keys[1].key == 42);
+    CHECK(drums.keys[2].key == 0);
+
+    // Lyric options exist only when a lyric field is given, and verses count from 1 on the wire.
+    const auto plain =
+        loia::get<engrave::AddText>(decode(json_obj({{"op", "add_text"}, {"at", pos(1)}, {"style", "staff"}, {"text", "hello"}})));
+    CHECK(!plain.lyric.has_value());
+    const auto lyric = loia::get<engrave::AddText>(decode(json_obj({{"op", "add_text"},
+                                                                    {"at", pos(1)},
+                                                                    {"style", "lyric"},
+                                                                    {"text", "la"},
+                                                                    {"verse", 2},
+                                                                    {"syllabic", "begin"},
+                                                                    {"melisma", "1/4"}})));
+    REQUIRE((lyric.lyric.has_value() && lyric.lyric->verse.has_value() && lyric.lyric->syllabic.has_value() &&
+             lyric.lyric->melisma.has_value()));
+    CHECK(*lyric.lyric->verse == 1);
+    CHECK(*lyric.lyric->syllabic == "begin");
+    CHECK(lyric.lyric->melisma->den == 4);
+
+    const auto sung = loia::get<engrave::AddMarking>(
+        decode(json_obj({{"op", "add_marking"},
+                         {"type", "lyric"},
+                         {"anchor", selector(2, "1/2")},
+                         {"text", "la"},
+                         {"verse", 3},
+                         {"syllabic", "end"},
+                         {"melisma", "3/8"},
+                         {"props", music::json_array({json_obj({{"name", "visible"}, {"value", false}})})}})));
+    CHECK(sung.type == "lyric");
+    REQUIRE(sung.anchor.has_value());
+    const auto &sung_at = loia::get<engrave::ElementAt>(*sung.anchor);
+    CHECK(sung_at.at.measure.index == 1);
+    CHECK(sung_at.offset_explicit);
+    CHECK(!sung_at.staff_explicit);
+    CHECK(!sung.start.has_value());
+    CHECK(!sung.end.has_value());
+    REQUIRE((sung.text.has_value() && sung.verse.has_value() && sung.syllabic.has_value() && sung.melisma.has_value()));
+    CHECK(*sung.text == "la");
+    CHECK(*sung.verse == 2);
+    CHECK(*sung.syllabic == "end");
+    CHECK(sung.melisma->num == 3);
+    REQUIRE(sung.props.size() == 1u);
+    CHECK(sung.props[0].first == "visible");
+    // Only anchor and end take a bare bar number: an end barline and a line that reaches a bar's end.
+    const auto barline = loia::get<engrave::AddMarking>(decode(with(marking("barline", "anchor", 3), "subtype", "double")));
+    CHECK(loia::get<engrave::MeasureIndex>(*barline.anchor).index == 2);
+    CHECK(*barline.subtype == "double");
+    const auto hairpin = loia::get<engrave::AddMarking>(decode(with(marking("crescendo", "start", pos(1)), "end", 2)));
+    CHECK(loia::get<engrave::ElementAt>(*hairpin.start).staff_explicit);
+    CHECK(loia::get<engrave::MeasureIndex>(*hairpin.end).index == 1);
+    const auto gliss = loia::get<engrave::AddMarking>(
+        decode(with(with(marking("glissando", "start", with(selector(1), "note", 2)), "end", with(selector(1, "1/4"), "pitch", "G4")),
+                    "text", "gliss.")));
+    CHECK(*loia::get<engrave::ElementAt>(*gliss.start).note_index == 1);
+    CHECK((loia::get<engrave::ElementAt>(*gliss.end).pitch->spelled->step == engrave::StepName::G));
+    CHECK(*gliss.text == "gliss.");
+    const auto clef = loia::get<engrave::AddMarking>(decode(with(marking("clef", "anchor", selector(2)), "clef", "F")));
+    REQUIRE(clef.clef.has_value());
+    CHECK(*clef.clef == "F");
+    CHECK(!clef.value.has_value());
+    // The last verse the engine keeps is 64 on the wire.
+    const auto last_verse =
+        loia::get<engrave::AddMarking>(decode(with(with(marking("lyric", "anchor", selector(1)), "text", "la"), "verse", 64)));
+    REQUIRE(last_verse.verse.has_value());
+    CHECK(*last_verse.verse == 63);
+    const auto ornament = loia::get<engrave::AddMarking>(decode(json_obj({{"op", "add_marking"},
+                                                                          {"type", "articulation"},
+                                                                          {"anchor", "A_A"},
+                                                                          {"symbol", "trill"},
+                                                                          {"ornament", true},
+                                                                          {"kind", "x"},
+                                                                          {"value", "y"}})));
+    CHECK(loia::holds_alternative<engrave::ElementId>(*ornament.anchor));
+    CHECK(*ornament.symbol == "trill");
+    CHECK(*ornament.ornament);
+    CHECK(*ornament.kind == "x");
+    CHECK(*ornament.value == "y");
+}
+
+TEST("EditCodec/SelectorPitchAndMarkingErrorsNameTheirField") {
+    const Json a = "A_A";
+    const auto remove = [](Json target) { return json_obj({{"op", "remove"}, {"target", loia::move(target)}}); };
+    const auto set_pitch = [&](Json pitch) { return json_obj({{"op", "set_pitch"}, {"note", a}, {"pitch", loia::move(pitch)}}); };
+    const auto pitches = [](Json list) { return enter_spelled(pos(1), loia::move(list)); };
+    const auto keys = [](Json list) {
+        return json_obj({{"op", "enter_drums"}, {"at", pos(1)}, {"duration", "1/4"}, {"keys", loia::move(list)}});
+    };
+    const loia::Pair<Json, loia::StrView> cases[] = {
+        {remove(with(with(selector(1), "note", 1), "pitch", 60)), "ops[0].target.pitch: conflicting note selectors"},
+        {remove(with(selector(1), "extra", true)), "ops[0].target.extra: unknown field"},
+        {remove(selector(0)), "ops[0].target.measure:"},
+        {remove(json_obj({{"offset", "0"}})), "ops[0].target.measure: missing field"},
+        {remove(with(selector(1), "note", 0)), "ops[0].target.note:"},
+        {remove(with(with(selector(1), "type", "lyric"), "index", 0)), "ops[0].target.index:"},
+        {remove(with(selector(1), "voice", 5)), "ops[0].target.voice:"},
+        {remove(with(selector(1), "offset", "1/0")), "ops[0].target.offset:"},
+        {remove(with(selector(1), "pitch", "d36")), "ops[0].target.pitch: invalid pitch"},
+        {remove(with(selector(1), "pitch", 128)), "ops[0].target.pitch: invalid pitch"},
+        {remove(with(selector(1), "pitch", true)), "ops[0].target.pitch:"},
+        {with(set_pitch("Eb4"), "tpc", 9), "ops[0].pitch: conflicting spelling"},
+        {set_pitch("H4"), "ops[0].pitch: invalid pitch"},
+        {set_pitch("Eb"), "ops[0].pitch: invalid octave"},
+        {set_pitch("Ebbbb4"), "ops[0].pitch: invalid pitch"},
+        {set_pitch(128), "ops[0].pitch:"},
+        {set_pitch(nullptr), "ops[0].pitch: wrong type"},
+        {with(set_pitch(60), "pitch_mode", "sounding"), "ops[0].pitch_mode: invalid choice"},
+        {pitches(music::json_array({"C4", "d36"})), "ops[0].pitches[1]: drum key not accepted"},
+        {pitches(music::json_array({60})), "ops[0].pitches[0]: wrong type"},
+        {pitches(music::json_array({"C11"})), "ops[0].pitches[0]: invalid pitch"},
+        {pitches(music::json_array({json_obj({{"pitch", 60}, {"tpc", 41}})})), "ops[0].pitches[0].tpc:"},
+        {keys(music::json_array({"36"})), "ops[0].keys[0]: invalid drum key"},
+        {keys(music::json_array({"d128"})), "ops[0].keys[0]: invalid drum key"},
+        {keys(music::json_array({36, 128})), "ops[0].keys[1]:"},
+        {keys(music::json_array({json_obj({{"pitch", 36}})})), "ops[0].keys[0]: wrong type"},
+        {json_obj({{"op", "add_text"}, {"at", pos(1)}, {"style", "lyric"}, {"text", "la"}, {"verse", 0}}), "ops[0].verse:"},
+        {json_obj({{"op", "add_text"}, {"at", pos(1)}, {"style", "lyric"}, {"text", "la"}, {"verse", 65}}), "ops[0].verse:"},
+        {json_obj({{"op", "remove_part"}, {"part", 0}}), "ops[0].part:"},
+        {json_obj({{"op", "remove_part"}, {"part", selector(1)}}), "ops[0].part"},
+        {json_obj({{"op", "generate_excerpts"}, {"parts", music::json_array({1, 0})}}), "ops[0].parts[1]:"},
+        {json_obj({{"op", "set_key_sig"}, {"measure", 1}, {"staff", selector(1)}, {"key", 0}}), "ops[0].staff"},
+        {json_obj({{"op", "add"}, {"anchor", 1}, {"type", "Fermata"}}), "ops[0].anchor"},
+        {with(marking("hairpin", "start", 1), "end", 2), "ops[0].start"},
+        {marking("barline", "anchor", 0), "ops[0].anchor:"},
+        {with(marking("lyric", "anchor", selector(1)), "verse", 0), "ops[0].verse:"},
+        {with(marking("lyric", "anchor", selector(1)), "verse", 65), "ops[0].verse:"},
+        {with(marking("lyric", "anchor", selector(1)), "verse", 2147483647), "ops[0].verse:"},
+        {with(marking("clef", "anchor", selector(1)), "clef", 1), "ops[0].clef:"},
+        {with(marking("lyric", "anchor", selector(1)), "melisma", "1/0"), "ops[0].melisma:"},
+        {with(marking("mf", "anchor", selector(1)), "ornament", 1), "ops[0].ornament:"},
+        {with(marking("mf", "anchor", selector(1)), "note", 1), "ops[0].note: unknown field"},
+        {json_obj({{"op", "add_marking"}, {"anchor", selector(1)}}), "ops[0].type: missing field"},
+    };
+    for (const auto &[op, field] : cases) {
+        const auto decoded = decode_ops(music::json_array({op}));
+        REQUIRE(!decoded, "{}", music::dump_json(op));
+        CHECK(decoded.error().message.starts_with(field), "{} => {}", music::dump_json(op), decoded.error().message);
+    }
+    const auto drum = decode_ops(music::json_array({pitches(music::json_array({"d36"}))}));
+    REQUIRE(!drum);
+    CHECK(drum.error().message.contains("enter_drums"), "{}", drum.error().message);
+}
+
+TEST("EditCodec/DecodeAddMarkingIsReusableOutsideABatch") {
+    music::api::ValueCatalogue catalogue;
+    catalogue.properties["visible"] = engrave::ValueKind::BOOL;
+    const auto decoded =
+        music::api::decode_add_marking(json_obj({{"type", "lyric"},
+                                                 {"anchor", json_obj({{"measure", 2}, {"staff", 2}})},
+                                                 {"text", "la"},
+                                                 {"verse", 1},
+                                                 {"props", music::json_array({json_obj({{"name", "visible"}, {"value", false}})})}}),
+                                       "markings[0]", catalogue);
+    REQUIRE(decoded, "{}", decoded.error().message);
+    CHECK(decoded->type == "lyric");
+    const auto &anchor = loia::get<engrave::ElementAt>(*decoded->anchor);
+    CHECK(anchor.at.measure.index == 1);
+    CHECK(anchor.at.staff == 1);
+    CHECK(anchor.staff_explicit);
+    CHECK(*decoded->verse == 0);
+    CHECK(decoded->props.size() == 1u);
+    const auto line =
+        music::api::decode_add_marking(json_obj({{"type", "pedal"}, {"start", json_obj({{"measure", 1}})}, {"end", 2}}), "markings[1]");
+    REQUIRE(line, "{}", line.error().message);
+    CHECK(loia::get<engrave::MeasureIndex>(*line->end).index == 1);
+
+    const loia::Pair<Json, loia::StrView> refused[] = {
+        {json_obj({{"type", "lyric"}, {"anchor", json_obj({{"measure", 1}})}, {"verse", 0}}), "markings[2].verse:"},
+        {json_obj({{"type", "lyric"}, {"anchor", json_obj({{"measure", 1}})}, {"verse", 65}}), "markings[2].verse:"},
+        {json_obj({{"op", "add_marking"}, {"type", "mf"}, {"anchor", json_obj({{"measure", 1}})}}), "markings[2].op: unknown field"},
+        {json_obj({{"anchor", json_obj({{"measure", 1}})}}), "markings[2].type: missing field"},
+        {json_obj({{"type", "mf"}, {"anchor", json_obj({{"from_op", 0}, {"item", 0}})}}), "markings[2].anchor: OpRef"},
+        {json_obj({{"type", "mf"}, {"anchor", json_obj({{"measure", 1}, {"pitch", "x"}})}}), "markings[2].anchor.pitch: invalid pitch"},
+        {json_obj({{"type", "mf"}, {"props", music::json_array({json_obj({{"name", "absent"}, {"value", 1}})})}}),
+         "markings[2].props[0].name:"},
+        {Json("mf"), "markings[2]: wrong type"},
+    };
+    for (const auto &[marking, field] : refused) {
+        const auto failed = music::api::decode_add_marking(marking, "markings[2]", catalogue);
+        REQUIRE(!failed, "{}", music::dump_json(marking));
+        CHECK(failed.error().message.starts_with(field), "{} => {}", music::dump_json(marking), failed.error().message);
+    }
+    // In a batch the same object may name an earlier operation's item.
+    const auto earlier = music::api::decode_add_marking(json_obj({{"type", "mf"}, {"anchor", json_obj({{"from_op", 0}, {"item", 0}})}}),
+                                                        "ops[1]", catalogue, 1);
+    REQUIRE(earlier, "{}", earlier.error().message);
+    CHECK(loia::holds_alternative<engrave::OpRef>(*earlier->anchor));
+}
+
+TEST("HostApiTest/ScoreEditSpelledPitchesAndSelectorsEditLiveNotes") {
+    HostApiTest fx;
+    auto &api = fx.session();
+    const auto doc = short_score(api, 2);
+    ok(api, "score_edit",
+       edit_ops(doc,
+                {enter_spelled(pos(1), music::json_array({"C4", "E4", "G4"})), enter_spelled(pos(1, "1/4"), music::json_array({"Eb4"})),
+                 enter_spelled(pos(1, "1/2"), music::json_array({"D4"})), enter_spelled(pos(1, "3/4"), music::json_array({"D4"}))}));
+    const Json range = json_obj({{"document", doc}, {"count", 1}});
+    auto window = api.read_music(range);
+    REQUIRE(json_at(window, "ok") == true, "{}", music::dump_json(window));
+    CHECK(chord_spelling(json_at(window, "measures")[0], "0") == "C4 E4 G4");
+    CHECK(chord_spelling(json_at(window, "measures")[0], "1/4") == "Eb4");
+
+    // A chord note by number or by pitch, the only note of a chord, and chords by their onset.
+    ok(api, "score_edit",
+       edit_ops(doc, {json_obj({{"op", "set_pitch"}, {"note", with(selector(1), "note", 2)}, {"pitch", "F4"}}),
+                      json_obj({{"op", "set_pitch"}, {"note", with(selector(1), "pitch", "G4")}, {"pitch", 69}}),
+                      json_obj({{"op", "set_pitch"}, {"note", selector(1, "1/4")}, {"pitch", "F#4"}}),
+                      json_obj({{"op", "set_duration"}, {"chord_rest", selector(1, "3/4")}, {"duration", "1/8"}}),
+                      json_obj({{"op", "add_tie"}, {"note", selector(1, "1/2")}}),
+                      json_obj({{"op", "add_grace_chord"},
+                                {"principal", selector(1, "1/4")},
+                                {"kind", "acciac"},
+                                {"duration", "1/8"},
+                                {"pitches", music::json_array({"G4"})}})}));
+    window = api.read_music(range);
+    REQUIRE(json_at(window, "ok") == true, "{}", music::dump_json(window));
+    {
+        const auto bar = json_at(window, "measures")[0];
+        CHECK(chord_spelling(bar, "0") == "C4 F4 A4");
+        CHECK(chord_spelling(bar, "1/4") == "F#4");
+        const auto *graced = event_at(bar, "1/4");
+        REQUIRE(graced != nullptr);
+        REQUIRE(graced->contains("grace_before"), "{}", music::dump_json(*graced));
+        CHECK(json_at(json_at(json_at(*graced, "grace_before")[0], "notes")[0], "concert") == "G4");
+        const auto *tied = event_at(bar, "1/2");
+        REQUIRE(tied != nullptr);
+        CHECK(json_at(json_at(*tied, "notes")[0], "outgoing") == true, "{}", music::dump_json(*tied));
+        const auto *shortened = event_at(bar, "3/4");
+        REQUIRE(shortened != nullptr);
+        CHECK(json_at(*shortened, "duration") == "1/8");
+    }
+
+    // A selector that cannot name one note is refused when its operation runs, and nothing changes.
+    const auto revision = json_at(window, "revision");
+    const Json unresolved[] = {
+        selector(1),                        // three notes
+        with(selector(1), "pitch", "E4"),   // no such pitch
+        with(selector(1), "pitch", "Gbb4"), // F4 is not spelled this way
+        with(selector(1), "note", 4),       // past the chord
+        selector(2),                        // a rest
+        selector(1, "1/8"),                 // no onset
+    };
+    for (const auto &note : unresolved) {
+        const auto failed = json_at(
+            error(api, "score_edit", edit_ops(doc, {json_obj({{"op", "set_pitch"}, {"note", note}, {"pitch", "B4"}})}), "EditRejected"),
+            "error");
+        CHECK(json_at(failed, "op_index") == 0, "{}", music::dump_json(note));
+        CHECK(json_at(failed, "revision") == revision, "{}", music::dump_json(note));
+    }
+    // A position names no note, and a note selector names no chord.
+    error(api, "score_edit",
+          edit_ops(doc, {json_obj({{"op", "set_duration"}, {"chord_rest", with(selector(1), "note", 1)}, {"duration", "1/8"}})}),
+          "InvalidArgument");
+    error(api, "score_edit",
+          edit_ops(doc, {json_obj({{"op", "add"}, {"anchor", with(selector(1), "type", "lyric")}, {"type", "Fermata"}})}),
+          "InvalidArgument");
+
+    ok(api, "score_edit",
+       edit_ops(doc, {json_obj({{"op", "remove"}, {"target", with(selector(1), "pitch", "F4")}}),
+                      json_obj({{"op", "remove"}, {"target", selector(1, "1/4")}})}));
+    window = api.read_music(range);
+    REQUIRE(json_at(window, "ok") == true, "{}", music::dump_json(window));
+    const auto bar = json_at(window, "measures")[0];
+    CHECK(chord_spelling(bar, "0") == "C4 A4");
+    const auto *emptied = event_at(bar, "1/4");
+    REQUIRE(emptied != nullptr);
+    CHECK(emptied->contains("rest"), "{}", music::dump_json(*emptied));
+}
+
+TEST("HostApiTest/ScoreEditPartNumbersDrumKeysAndWrittenPitches") {
+    HostApiTest fx;
+    auto &api = fx.session();
+    const auto doc = short_score(api, 1);
+    const auto instrument = [&](loia::StrView query, auto &&wanted) -> loia::String {
+        const auto found = ok(api, "runtime_info", json_obj({{"scope", "instruments"}, {"query", query}}));
+        for (const auto &i : found["instruments"].elements()) {
+            if (wanted(i)) return music::json_string(json_at(i, "id"));
+        }
+        return {};
+    };
+    const auto clarinet = instrument("clarinet", [](const Json &i) {
+        return json_at(i, "uses_drumset") == false && json_at(json_at(i, "transpose"), "chromatic") == -2 && json_at(i, "staff_count") == 1;
+    });
+    const auto kit = instrument("drum", [](const Json &i) {
+        if (json_at(i, "uses_drumset") != true) return false;
+        const auto drums = i["drums"].elements();
+        const auto has = [&](int key) {
+            return loia::count_if(drums.begin(), drums.end(), [&](const Json &d) { return json_at(d, "key") == key; }) == 1u;
+        };
+        return has(36) && has(42);
+    });
+    REQUIRE((!clarinet.empty() && !kit.empty()), "clarinet '{}', kit '{}'", clarinet, kit);
+
+    // Part numbers follow the batch: the clarinet becomes part 1, so the template's part is part 2 when it gains a staff.
+    ok(api, "score_edit",
+       edit_ops(doc, {json_obj({{"op", "add_part"}, {"instrument_id", clarinet}, {"before", 1}}),
+                      json_obj({{"op", "add_part"}, {"instrument_id", kit}}), json_obj({{"op", "add_staff"}, {"part", 2}})}));
+    auto outline = json_at(ok(api, "score_outline", json_obj({{"document", doc}})), "outline");
+    {
+        const auto parts = outline["parts"].elements();
+        REQUIRE(parts.size() == 3u, "{}", music::dump_json(outline));
+        CHECK(json_at(parts[0], "instrument_id") == clarinet);
+        CHECK(json_at(parts[2], "instrument_id") == kit);
+        int staff = 0;
+        for (loia::usize p = 0; p < parts.size(); ++p) {
+            CHECK(json_at(parts[p], "part") == static_cast<int>(p) + 1);
+            for (const auto &s : parts[p]["staves"].elements()) {
+                CHECK(json_at(s, "part") == static_cast<int>(p) + 1);
+                CHECK(json_at(s, "staff") == ++staff);
+            }
+        }
+        CHECK(json_at(parts[1], "staves").size() == 2u);
+        CHECK(staff == 4);
+    }
+
+    // Written D4 on a B-flat clarinet sounds C4; the same spelling in concert pitch stays D4.
+    ok(api, "score_edit",
+       edit_ops(
+           doc,
+           {with(enter_spelled(pos(1), music::json_array({"D4"})), "pitch_mode", "written"),
+            with(enter_spelled(pos(1, "1/4"), music::json_array({"D4"})), "pitch_mode", "concert"),
+            json_obj({{"op", "set_pitch"}, {"note", selector(1, "1/4")}, {"pitch", "F#4"}, {"pitch_mode", "written"}}),
+            json_obj({{"op", "enter_drums"}, {"at", pos(1, "0", 4)}, {"duration", "1/4"}, {"keys", music::json_array({"d36", 42})}})}));
+    const auto window = api.read_music(json_obj({{"document", doc}, {"count", 1}}));
+    REQUIRE(json_at(window, "ok") == true, "{}", music::dump_json(window));
+    const auto bar = json_at(window, "measures")[0];
+    const auto *written = event_at(bar, "0");
+    REQUIRE((written != nullptr && written->contains("notes")), "{}", music::dump_json(window));
+    CHECK(json_at(json_at(*written, "notes")[0], "written") == "D4");
+    CHECK(json_at(json_at(*written, "notes")[0], "concert") == "C4");
+    const auto *respelled = event_at(bar, "1/4");
+    REQUIRE((respelled != nullptr && respelled->contains("notes")), "{}", music::dump_json(window));
+    CHECK(json_at(json_at(*respelled, "notes")[0], "written") == "F#4");
+    CHECK(json_at(json_at(*respelled, "notes")[0], "concert") == "E4");
+    const auto *hit = event_at(bar, "0", 4);
+    REQUIRE((hit != nullptr && hit->contains("notes")), "{}", music::dump_json(window));
+    const auto struck = (*hit)["notes"].elements();
+    REQUIRE(struck.size() == 2u);
+    static constexpr int kit_keys[] = {36, 42};
+    for (const int key : kit_keys) {
+        CHECK(loia::count_if(struck.begin(), struck.end(),
+                             [&](const Json &n) { return n.contains("drum") && json_at(n, "drum") == key; }) == 1u,
+              "{}", key);
+    }
+
+    const auto missing =
+        json_at(error(api, "score_edit", edit_ops(doc, {json_obj({{"op", "remove_part"}, {"part", 4}})}), "EditRejected"), "error");
+    CHECK(json_at(missing, "op_index") == 0);
+    ok(api, "score_edit",
+       edit_ops(doc, {json_obj({{"op", "generate_excerpts"}, {"parts", music::json_array({1, 3})}}),
+                      json_obj({{"op", "remove_part"}, {"part", 2}})}));
+    outline = json_at(ok(api, "score_outline", json_obj({{"document", doc}})), "outline");
+    REQUIRE(json_at(outline, "parts").size() == 2u, "{}", music::dump_json(outline));
+    CHECK(json_at(json_at(outline, "parts")[0], "instrument_id") == clarinet);
+    CHECK(json_at(json_at(outline, "parts")[1], "instrument_id") == kit);
+    CHECK(json_at(json_at(outline, "parts")[1], "part") == 2);
+    CHECK(json_at(outline, "excerpts").size() == 2u);
+}
+
+TEST("HostApiTest/ScoreEditAddMarkingCoversPointsLinesAndBarlines") {
+    HostApiTest fx;
+    auto &api = fx.session();
+    const auto doc = short_score(api, 2);
+    const Json a = selector(1), b = selector(1, "1/4"), c = selector(1, "1/2"), d = selector(1, "3/4");
+    const Json e = selector(2), f = selector(2, "1/4"), g = selector(2, "1/2");
+    ok(api, "score_edit",
+       edit_ops(doc, {enter_spelled(pos(1), music::json_array({"C4", "E4", "G4"})), enter_spelled(pos(1, "1/4"), music::json_array({"D4"})),
+                      enter_spelled(pos(1, "1/2"), music::json_array({"E4"})), enter_spelled(pos(1, "3/4"), music::json_array({"F4"})),
+                      enter_spelled(pos(2), music::json_array({"G4"})), enter_spelled(pos(2, "1/4"), music::json_array({"A4"})),
+                      enter_spelled(pos(2, "1/2"), music::json_array({"B4"}), "1/2")}));
+    auto request = edit_ops(
+        doc, {marking("mf", "anchor", a),
+              with(marking("dynamic", "anchor", b), "value", "p"),
+              marking("staccato", "anchor", a),
+              with(with(marking("articulation", "anchor", b), "symbol", "trill"), "ornament", true),
+              with(marking("fermata", "anchor", c), "symbol", "long"),
+              with(marking("harmony", "anchor", a), "text", "Cm7"),
+              with(marking("expression", "anchor", b), "text", "dolce"),
+              with(with(marking("text", "anchor", c), "kind", "rehearsal_mark"), "text", "A"),
+              with(with(with(marking("lyric", "anchor", a), "text", "hel"), "verse", 1), "syllabic", "begin"),
+              with(with(marking("lyric", "anchor", a), "text", "two"), "verse", 2),
+              json_obj({{"op", "add_text"}, {"at", pos(1, "1/4")}, {"style", "lyric"}, {"text", "lo"}, {"verse", 1}, {"syllabic", "end"}}),
+              with(marking("arpeggio", "anchor", a), "subtype", "up"),
+              with(marking("tremolo", "anchor", b), "subtype", "r16"),
+              with(with(marking("tremolo", "start", c), "end", d), "subtype", "c16"),
+              with(marking("clef", "anchor", f), "value", "F"),
+              with(marking("barline", "anchor", 1), "subtype", "double"),
+              with(marking("barline", "anchor", selector(2, "1/2")), "subtype", "dashed"),
+              with(marking("slur", "start", a), "end", b),
+              with(marking("crescendo", "start", a), "end", 1),
+              with(with(marking("glissando", "start", with(selector(1), "pitch", "G4")), "end", b), "subtype", "wavy"),
+              with(with(marking("trill", "start", e), "end", f), "subtype", "downprall"),
+              with(with(marking("ottava", "start", f), "end", g), "subtype", "8vb"),
+              with(marking("pedal", "start", e), "end", 2),
+              with(with(marking("text_line", "start", c), "end", d), "text", "rit.")});
+    music::json_set(request, "detail", true);
+    const auto marked = ok(api, "score_edit", request);
+    REQUIRE(json_at(marked, "ok") == true, "{}", music::dump_json(marked));
+    for (const auto &result : marked["ops"].elements()) CHECK(!json_at(result, "created").empty());
+
+    auto window = api.read_music(json_obj({{"document", doc}, {"count", 2}}));
+    REQUIRE(json_at(window, "ok") == true, "{}", music::dump_json(window));
+    const auto expect_marks = [&]<loia::usize N>(int measure, const loia::Pair<loia::StrView, loia::StrView>(&wanted)[N]) {
+        const auto bar = json_at(window, "measures")[static_cast<loia::usize>(measure - 1)];
+        for (const auto &[key, value] : wanted) {
+            CHECK(count_marks(bar, key, value) == 1u, "bar {} {}={}: {}", measure, key, value, music::dump_json(window));
+        }
+    };
+    const loia::Pair<loia::StrView, loia::StrView> first_marks[] = {
+        {"value", "mf"},
+        {"value", "p"},
+        {"symbol", "articStaccatoAbove"},
+        {"symbol", "ornamentTrill"},
+        {"symbol", "fermataLongAbove"},
+        {"text", "Cm7"},
+        {"text", "dolce"},
+        {"text", "A"},
+        {"text", "hel"},
+        {"text", "two"},
+        {"text", "lo"},
+        {"subtype", "up"},
+        {"subtype", "r16"},
+        {"subtype", "c16"},
+        {"subtype", "double"},
+        {"kind", "rehearsal_mark"},
+        {"kind", "expression"},
+        {"syllabic", "end"},
+    };
+    const loia::Pair<loia::StrView, loia::StrView> second_marks[] = {{"clef", "F"}, {"subtype", "dashed"}};
+    expect_marks(1, first_marks);
+    expect_marks(2, second_marks);
+    const auto line = [&](loia::StrView type) -> const Json * {
+        for (const auto &s : window["spanners"].elements()) {
+            if (json_at(s, "type") == type) return &s;
+        }
+        return nullptr;
+    };
+    static constexpr loia::StrView line_types[] = {"Slur", "HairPin", "Glissando", "Trill", "Ottava", "Pedal", "TextLine"};
+    for (const auto type : line_types) REQUIRE(line(type) != nullptr, "{}: {}", type, music::dump_json(json_at(window, "spanners")));
+    CHECK(json_at(window, "spanners").size() == 7u, "{}", music::dump_json(json_at(window, "spanners")));
+    // A bar number as the end reaches the end of that bar.
+    CHECK(json_at(json_at(*line("HairPin"), "end"), "measure") == 2);
+    CHECK(json_at(json_at(*line("HairPin"), "end"), "offset") == "0");
+    CHECK(json_at(json_at(*line("Pedal"), "end"), "measure") == 2);
+    CHECK(json_at(json_at(*line("Pedal"), "end"), "offset") == "1/1");
+    CHECK(json_at(*line("Ottava"), "subtype") == "8vb");
+    CHECK(json_at(*line("Trill"), "subtype") == "downprall");
+    CHECK(json_at(*line("Glissando"), "subtype") == "wavy");
+
+    // What a window shows is addressed by type, and by index where an onset carries several.
+    const auto revision = json_at(window, "revision");
+    const auto ambiguous =
+        json_at(error(api, "score_edit", edit_ops(doc, {json_obj({{"op", "remove"}, {"target", with(selector(1), "type", "lyric")}})}),
+                      "EditRejected"),
+                "error");
+    CHECK(music::json_sv(json_at(ambiguous, "message")).contains("index"), "{}", music::dump_json(ambiguous));
+    CHECK(json_at(ambiguous, "revision") == revision);
+    const auto lyric_text = [&](int index) {
+        const auto read = ok(api, "score_query",
+                             json_obj({{"document", doc},
+                                       {"mode", "properties"},
+                                       {"target", with(with(selector(1), "type", "lyric"), "index", index)},
+                                       {"props", music::json_array({"text"})}}));
+        return music::json_string(json_at(json_at(read, "properties")[0], "value"));
+    };
+    CHECK(lyric_text(1) == "hel");
+    CHECK(lyric_text(2) == "two");
+    const auto top = ok(api, "score_query",
+                        json_obj({{"document", doc},
+                                  {"mode", "properties"},
+                                  {"target", with(selector(1), "note", 3)},
+                                  {"props", music::json_array({"pitch"})}}));
+    CHECK(json_at(json_at(top, "properties")[0], "value") == 67);
+    const auto by_pitch = ok(api, "score_query",
+                             json_obj({{"document", doc},
+                                       {"mode", "properties"},
+                                       {"target", json_obj({{"measure", 1}, {"offset", "1/4"}, {"staff", 1}, {"voice", 1}, {"pitch", 62}})},
+                                       {"props", music::json_array({"pitch"})}}));
+    CHECK(json_at(json_at(by_pitch, "properties")[0], "value") == 62);
+    const loia::Pair<Json, loia::StrView> bad_targets[] = {
+        {selector(0), "target.measure:"},
+        {with(with(selector(1), "note", 1), "pitch", 60), "target.pitch: conflicting note selectors"},
+        {with(selector(1), "pitch", "x"), "target.pitch: invalid pitch"},
+        {with(selector(1), "extra", 1), "target.extra: unknown field"},
+        {Json(1), "target: wrong type"},
+    };
+    for (const auto &[target, field] : bad_targets) {
+        const auto failed =
+            json_at(error(api, "score_query", json_obj({{"document", doc}, {"mode", "properties"}, {"target", target}}), "InvalidArgument"),
+                    "error");
+        CHECK(music::json_sv(json_at(failed, "message")).starts_with(field), "{}", music::dump_json(failed));
+    }
+    const auto past_chord =
+        call(api, "score_query", json_obj({{"document", doc}, {"mode", "properties"}, {"target", with(selector(1), "note", 9)}}));
+    CHECK(json_at(past_chord, "ok") == false, "{}", music::dump_json(past_chord));
+
+    ok(api, "score_edit",
+       edit_ops(doc, {json_obj({{"op", "remove"}, {"target", with(with(selector(1), "type", "lyric"), "index", 2)}}),
+                      json_obj({{"op", "remove"}, {"target", with(selector(1, "1/4"), "type", "dynamic")}}),
+                      json_obj({{"op", "remove"}, {"target", with(selector(1, "1/2"), "type", "fermata")}}),
+                      json_obj({{"op", "remove"}, {"target", with(selector(1), "type", "slur")}}),
+                      json_obj({{"op", "set_property"},
+                                {"target", with(selector(1), "type", "articulation")},
+                                {"property", "visible"},
+                                {"value", false}})}));
+    window = api.read_music(json_obj({{"document", doc}, {"count", 2}}));
+    REQUIRE(json_at(window, "ok") == true, "{}", music::dump_json(window));
+    const auto bar = json_at(window, "measures")[0];
+    CHECK(count_marks(bar, "text", "two") == 0u);
+    CHECK(count_marks(bar, "text", "hel") == 1u);
+    CHECK(count_marks(bar, "value", "p") == 0u);
+    CHECK(count_marks(bar, "value", "mf") == 1u);
+    CHECK(count_marks(bar, "symbol", "fermataLongAbove") == 0u);
+    CHECK(line("Slur") == nullptr);
+    CHECK(json_at(window, "spanners").size() == 6u);
+    const auto hidden = ok(api, "score_query",
+                           json_obj({{"document", doc},
+                                     {"mode", "properties"},
+                                     {"target", with(selector(1), "type", "articulation")},
+                                     {"props", music::json_array({"visible"})}}));
+    CHECK(json_at(json_at(hidden, "properties")[0], "value") == false);
+
+    // Each family refuses the endpoint form of the other.
+    const Json refused[] = {
+        with(marking("mf", "start", a), "end", b), marking("slur", "anchor", a),
+        marking("tremolo", "anchor", a),           with(marking("barline", "anchor", 1), "subtype", "end-repeat"),
+        marking("nonsense", "anchor", a),
+    };
+    for (const auto &op : refused) {
+        const auto failed = json_at(error(api, "score_edit", edit_ops(doc, {op}), "InvalidArgument"), "error");
+        CHECK(json_at(failed, "op_index") == 0, "{}", music::dump_json(op));
+    }
+}
+
+namespace {
+
+loia::StrView message_of(const Json &failed) { return music::json_sv(json_at(json_at(failed, "error"), "message")); }
+
+Json revision_of(HostApi &api, const Json &doc) { return json_at(ok(api, "score_outline", json_obj({{"document", doc}})), "revision"); }
+
+struct NamedProp {
+    const char *name;
+    Json value;
+};
+
+template <loia::usize N>
+Json named_props(const NamedProp (&props)[N]) {
+    loia::JsonArray out;
+    for (const auto &prop : props) out.push_back(json_obj({{"name", prop.name}, {"value", prop.value}}));
+    return Json(loia::move(out));
+}
+
+// One op is refused with `code` and a message holding `needle`, and the revision does not move.
+void refuse(HostApi &api, const Json &doc, const Json &op, loia::StrView code, loia::StrView needle) {
+    const auto before = revision_of(api, doc);
+    const auto failed = error(api, "score_edit", edit_ops(doc, {op}), code);
+    CHECK(message_of(failed).contains(needle), "{} => {}", music::dump_json(op), music::dump_json(failed));
+    CHECK(revision_of(api, doc) == before, "{}", music::dump_json(op));
+}
+
+// The markings of a read_music bar of one type at one offset, in listing order.
+loia::Vec<Json> marks_of(loia::JsonRef bar, loia::StrView type, loia::StrView offset) {
+    loia::Vec<Json> out;
+    if (!bar.contains("markings")) return out;
+    for (const auto &mark : bar["markings"].elements()) {
+        if (json_at(mark, "type") == type && json_at(mark, "offset") == offset) out.push_back(mark);
+    }
+    return out;
+}
+
+} // namespace
+
+TEST("HostApiTest/ScoreEditRefusesGraceAnchorsAndOutOfRangeMarkingValues") {
+    HostApiTest fx;
+    auto &api = fx.session();
+    const auto doc = short_score(api, 2);
+    ok(api, "score_write_phrase",
+       json_obj({{"document", doc},
+                 {"lanes", music::json_array({json_obj({{"measure", 1}, {"content", "acciac(D5) [C4 E4] D4 E4 F4 | G4 A4 r:h"}})})}}));
+    const auto window = ok(api, "score_read_music", json_obj({{"document", doc}, {"count", 1}, {"include_ids", true}}));
+    const auto *graced = event_at(json_at(window, "measures")[0], "0");
+    REQUIRE((graced != nullptr && graced->contains("grace_before")), "{}", music::dump_json(window));
+    const Json grace = json_at(json_at(*graced, "grace_before")[0], "id");
+    const Json a = selector(1), b = selector(1, "1/4"), c = selector(1, "1/2"), d = selector(1, "3/4");
+
+    // A lyric, arpeggio or tremolo belongs to a principal chord; a grace chord refuses each without a crash.
+    refuse(api, doc, with(marking("lyric", "anchor", grace), "text", "la"), "EditRejected", "grace chord");
+    refuse(api, doc, marking("arpeggio", "anchor", grace), "EditRejected", "grace chord");
+    refuse(api, doc, with(marking("tremolo", "anchor", grace), "subtype", "r32"), "EditRejected", "grace chord");
+    refuse(api, doc, json_obj({{"op", "add"}, {"anchor", grace}, {"type", "Arpeggio"}}), "EditRejected", "grace chord");
+    refuse(api, doc, json_obj({{"op", "add"}, {"anchor", grace}, {"type", "TremoloSingleChord"}}), "EditRejected", "grace chord");
+
+    // An arpeggio spans at least its own voice.
+    constexpr loia::StrView no_span = "arpeggioSpan must be at least one track";
+    refuse(api, doc, with(marking("arpeggio", "anchor", a), "props", named_props({{"arpeggioSpan", 0}})), "InvalidArgument", no_span);
+    refuse(api, doc, json_obj({{"op", "add"}, {"anchor", a}, {"type", "Arpeggio"}, {"props", named_props({{"arpeggioSpan", 0}})}}),
+           "InvalidArgument", no_span);
+    ok(api, "score_edit",
+       edit_ops(doc, {marking("arpeggio", "anchor", a), with(marking("ottava", "start", a), "end", b),
+                      with(with(marking("lyric", "anchor", a), "text", "la"), "verse", 64)}));
+    const auto set_property = [](Json target, const char *name, Json value) {
+        return json_obj({{"op", "set_property"}, {"target", loia::move(target)}, {"property", name}, {"value", loia::move(value)}});
+    };
+    refuse(api, doc, set_property(with(a, "type", "arpeggio"), "arpeggioSpan", 0), "InvalidArgument", no_span);
+    // An enumerated property refuses a number outside its values, on a live element and on one being created.
+    refuse(api, doc, set_property(with(a, "type", "ottava"), "OTTAVA_TYPE", 100), "InvalidArgument", "invalid OTTAVA_TYPE");
+    refuse(api, doc,
+           json_obj({{"op", "add_spanner"}, {"type", "Ottava"}, {"start", c}, {"end", d}, {"props", named_props({{"OTTAVA_TYPE", 100}})}}),
+           "InvalidArgument", "invalid OTTAVA_TYPE");
+    const auto ottava = ok(api, "score_query",
+                           json_obj({{"document", doc},
+                                     {"mode", "properties"},
+                                     {"target", with(a, "type", "ottava")},
+                                     {"props", music::json_array({"OTTAVA_TYPE"})}}));
+    CHECK(json_at(json_at(ottava, "properties")[0], "value") == 0, "{}", music::dump_json(ottava));
+
+    // Verses stop at 64 in the wire decoder and in the engine's own property.
+    refuse(api, doc, with(with(marking("lyric", "anchor", b), "text", "la"), "verse", 65), "InvalidArgument", "ops[0].verse:");
+    refuse(api, doc, json_obj({{"op", "add_text"}, {"at", pos(1, "1/4")}, {"style", "lyric"}, {"text", "la"}, {"verse", 65}}),
+           "InvalidArgument", "ops[0].verse:");
+    refuse(api, doc, with(with(marking("lyric", "anchor", b), "text", "la"), "props", named_props({{"no", 64}})), "InvalidArgument",
+           "invalid no for Lyrics");
+    refuse(api, doc, set_property(with(a, "type", "lyric"), "no", 64), "InvalidArgument", "invalid no for Lyrics");
+    const auto last = ok(
+        api, "score_query",
+        json_obj({{"document", doc}, {"mode", "properties"}, {"target", with(a, "type", "lyric")}, {"props", music::json_array({"no"})}}));
+    CHECK(json_at(json_at(last, "properties")[0], "value") == 63);
+
+    // An anchored marking stays on the chords it names: props cannot move it to another voice. The engine refuses
+    // voice, and track is no catalogue property at all.
+    const auto paired = with(with(marking("tremolo", "start", c), "end", d), "subtype", "c8");
+    const Json anchored[] = {paired, marking("mf", "anchor", a), with(marking("hairpin", "start", a), "end", b),
+                             marking("staccato", "anchor", a)};
+    for (const auto &op : anchored) {
+        refuse(api, doc, with(op, "props", named_props({{"voice", 1}})), "InvalidArgument", "cannot set 'voice' in props");
+        refuse(api, doc, with(op, "props", named_props({{"track", 1}})), "InvalidArgument", "ops[0].props[0].name:");
+    }
+    ok(api, "score_edit", edit_ops(doc, {paired}));
+    const auto after = ok(api, "score_read_music", json_obj({{"document", doc}, {"count", 1}}));
+    CHECK(count_marks(json_at(after, "measures")[0], "subtype", "c8") == 1u, "{}", music::dump_json(after));
+}
+
+TEST("HostApiTest/ScoreEditAddMarkingChecksFieldsBarlinePropsAndLyricVerses") {
+    HostApiTest fx;
+    auto &api = fx.session();
+    const auto doc = short_score(api, 4);
+    const Json a = selector(1), b = selector(1, "1/4");
+    ok(api, "score_edit",
+       edit_ops(doc, {enter_spelled(pos(1), music::json_array({"C4"})), enter_spelled(pos(1, "1/4"), music::json_array({"D4"})),
+                      enter_spelled(pos(2), music::json_array({"E4"}))}));
+
+    // Each type takes only its own fields, and shorthand cannot be given the field it already implies.
+    const loia::Pair<Json, loia::StrView> inapplicable[] = {
+        {with(marking("barline", "anchor", 4), "value", "final"), "barline uses 'subtype', not 'value'"},
+        {with(marking("mf", "anchor", a), "value", "pp"), "'mf' already implies 'value'"},
+        {with(marking("staccato", "anchor", a), "symbol", "accent"), "'staccato' already implies 'symbol'"},
+        {with(with(marking("crescendo", "start", a), "end", b), "subtype", "diminuendo"), "'crescendo' already implies 'subtype'"},
+        {with(with(marking("rehearsal_mark", "anchor", a), "kind", "staff_text"), "text", "A"), "'rehearsal_mark' already implies 'kind'"},
+        {with(with(marking("slur", "start", a), "end", b), "subtype", "up"), "unexpected field 'subtype' for slur"},
+        {with(with(marking("pedal", "start", a), "end", b), "text", "Ped."), "unexpected field 'text' for pedal"},
+        {with(with(marking("accent", "anchor", a), "text", "x"), "verse", 1), "unexpected field 'text' for articulation"},
+        {with(marking("fermata", "anchor", a), "ornament", false), "unexpected field 'ornament' for fermata"},
+        {with(with(marking("text", "anchor", a), "text", "x"), "syllabic", "end"), "unexpected field 'syllabic' for text"},
+        {with(with(marking("dynamic", "anchor", a), "value", "p"), "clef", "F"), "unexpected field 'clef' for dynamic"},
+        {with(with(marking("text_line", "anchor", a), "start", a), "end", b), "text_line uses 'start' and 'end', not 'anchor'"},
+        {with(with(marking("lyric", "anchor", a), "start", b), "text", "la"), "lyric uses 'anchor', not 'start'"},
+        {with(with(marking("clef", "anchor", a), "clef", "F"), "value", "F"), "exactly one of 'clef', 'value' or 'subtype'"},
+        {marking("clef", "anchor", a), "exactly one of 'clef', 'value' or 'subtype'"},
+    };
+    for (const auto &[op, needle] : inapplicable) refuse(api, doc, op, "InvalidArgument", needle);
+
+    // A clef names its type in clef; one at a bar boundary is anchored at the start of the bar it applies to.
+    // A window lists that clef where it is drawn, at the end of the bar before.
+    ok(api, "score_edit", edit_ops(doc, {with(marking("clef", "anchor", selector(2)), "clef", "F")}));
+    auto window = ok(api, "score_read_music", json_obj({{"document", doc}, {"count", 4}}));
+    {
+        const auto clefs = marks_of(json_at(window, "measures")[0], "clef", "1/1");
+        REQUIRE(clefs.size() == 1u, "{}", music::dump_json(window));
+        CHECK(json_at(clefs[0], "clef") == "F");
+        CHECK(!json_at(window, "measures")[1].contains("markings"), "{}", music::dump_json(window));
+        CHECK(music::json_sv(json_at(window, "summary")).contains("s1 @1/1 clef(F)"), "{}", music::json_sv(json_at(window, "summary")));
+        const auto listed = ok(api, "score_query",
+                               json_obj({{"document", doc},
+                                         {"mode", "properties"},
+                                         {"target", with(selector(1, "1/1"), "type", "clef")},
+                                         {"props", music::json_array({"visible"})}}));
+        CHECK(json_at(json_at(listed, "properties")[0], "value") == true, "{}", music::dump_json(listed));
+    }
+
+    // A barline's type is given once, and a plain barline leaves the bar's repeats alone.
+    ok(api, "score_edit",
+       edit_ops(doc, {json_obj({{"op", "set_repeat_barlines"}, {"measure", 3}, {"start", true}, {"end", true}, {"count", 3}})}));
+    refuse(api, doc, with(marking("barline", "anchor", 1), "props", named_props({{"BARLINE_TYPE", "double"}, {"BARLINE_TYPE", "normal"}})),
+           "InvalidArgument", "duplicate");
+    refuse(api, doc, with(marking("barline", "anchor", 3), "props", named_props({{"BARLINE_TYPE", "end-repeat"}})), "InvalidArgument",
+           "repeat");
+    refuse(api, doc, with(marking("barline", "anchor", 3), "subtype", "start-repeat"), "InvalidArgument", "repeat");
+    ok(api, "score_edit",
+       edit_ops(doc, {with(with(marking("barline", "anchor", 3), "subtype", "double"), "props", named_props({{"BARLINE_TYPE", "end"}})),
+                      with(marking("barline", "anchor", 4), "subtype", "final")}));
+    window = ok(api, "score_read_music", json_obj({{"document", doc}, {"count", 4}}));
+    const auto summary = music::json_sv(json_at(window, "summary"));
+    CHECK(summary.contains("Bar 3 len=1/1 |:"), "{}", summary);
+    CHECK(summary.contains(":|x3"), "{}", summary);
+    CHECK(count_marks(json_at(window, "measures")[3], "subtype", "end") == 1u, "{}", music::dump_json(window));
+
+    // Without a verse a lyric takes the lowest verse its chord has free, whichever style names it.
+    ok(api, "score_edit",
+       edit_ops(doc, {with(with(marking("lyric", "anchor", b), "text", "three"), "verse", 3),
+                      with(with(marking("lyric", "anchor", b), "text", "one"), "verse", 1),
+                      json_obj({{"op", "add_text"}, {"at", pos(1, "1/4")}, {"style", "lyric"}, {"text", "two"}}),
+                      json_obj({{"op", "add_text"}, {"at", pos(1, "1/4")}, {"style", "lyric"}, {"text", "four"}}),
+                      with(marking("lyric", "anchor", b), "text", "five")}));
+    refuse(api, doc, with(with(marking("lyric", "anchor", b), "text", "again"), "verse", 2), "EditRejected", "occupied");
+    window = ok(api, "score_read_music", json_obj({{"document", doc}, {"count", 1}}));
+    const auto lyrics = marks_of(json_at(window, "measures")[0], "lyric", "1/4");
+    static constexpr loia::StrView words[] = {"one", "two", "three", "four", "five"};
+    REQUIRE(lyrics.size() == 5u, "{}", music::dump_json(window));
+    for (int i = 0; i < 5; ++i) {
+        CHECK(json_at(lyrics[i], "verse") == i + 1, "{}", music::dump_json(window));
+        CHECK(json_at(lyrics[i], "text") == words[i], "{}", music::dump_json(window));
+    }
+}
+
+TEST("HostApiTest/SetPitchReadsWrittenSelectorsAndNamesTheNotesOfAChord") {
+    HostApiTest fx;
+    auto &api = fx.session();
+    constexpr loia::StrView clarinet_score = R"(<museScore version="4.70"><Score><Division>480</Division>
+<Part id="1"><Staff/><trackName>Clarinet</trackName><Instrument id="clarinet"><longName>Clarinet</longName>
+<transposeDiatonic>-1</transposeDiatonic><transposeChromatic>-2</transposeChromatic></Instrument></Part>
+<Staff id="1">
+<Measure><voice><TimeSig><sigN>4</sigN><sigD>4</sigD></TimeSig><Rest><durationType>measure</durationType></Rest></voice></Measure>
+</Staff></Score></museScore>)";
+    const auto doc = json_at(ok(api, "score_open", json_obj({{"data", b64(clarinet_score)}, {"format", "mscx"}})), "document");
+    ok(api, "score_edit",
+       edit_ops(doc, {with(enter_spelled(pos(1), music::json_array({"C5"})), "pitch_mode", "written"),
+                      enter_spelled(pos(1, "1/4"), music::json_array({"Bb3", "G4"}))}));
+    const auto set_pitch = [](Json note, Json pitch) {
+        return json_obj({{"op", "set_pitch"}, {"note", loia::move(note)}, {"pitch", loia::move(pitch)}});
+    };
+
+    // Written C5 sounds Bb4, so the concert reading of the same selector finds no note.
+    refuse(api, doc, set_pitch(with(selector(1), "pitch", "C5"), "E5"), "EditRejected", "no note with the selected pitch");
+    ok(api, "score_edit", edit_ops(doc, {with(set_pitch(with(selector(1), "pitch", "C5"), "E5"), "pitch_mode", "written")}));
+    auto window = ok(api, "score_read_music", json_obj({{"document", doc}, {"count", 1}}));
+    {
+        const auto *moved = event_at(json_at(window, "measures")[0], "0");
+        REQUIRE((moved != nullptr && moved->contains("notes")), "{}", music::dump_json(window));
+        CHECK(json_at(json_at(*moved, "notes")[0], "written") == "E5");
+        CHECK(json_at(json_at(*moved, "notes")[0], "concert") == "D5");
+    }
+    // A MIDI selector is the sounding pitch in either mode.
+    ok(api, "score_edit", edit_ops(doc, {with(set_pitch(with(selector(1), "pitch", 74), "F5"), "pitch_mode", "written")}));
+    window = ok(api, "score_read_music", json_obj({{"document", doc}, {"count", 1}}));
+    CHECK(chord_spelling(json_at(window, "measures")[0], "0") == "Eb5", "{}", music::dump_json(window));
+
+    // A chord of several notes needs note or pitch, and the refusal lists what it holds.
+    const auto before = revision_of(api, doc);
+    const auto ambiguous = error(api, "score_edit", edit_ops(doc, {set_pitch(selector(1, "1/4"), 61)}), "EditRejected");
+    const auto message = message_of(ambiguous);
+    CHECK(message.contains("note (1-based)"), "{}", message);
+    CHECK(message.contains("pitch"), "{}", message);
+    CHECK(message.contains("[Bb3, G4]"), "{}", message);
+    CHECK(!message.contains("note_index"), "{}", message);
+    CHECK(revision_of(api, doc) == before);
+    refuse(api, doc, set_pitch(with(selector(1, "1/4"), "note", 3), 61), "EditRejected", "note (1-based) must be in 1..2");
+    ok(api, "score_edit",
+       edit_ops(doc, {set_pitch(with(selector(1, "1/4"), "note", 1), "A3"), set_pitch(with(selector(1, "1/4"), "pitch", "G4"), "F4")}));
+    window = ok(api, "score_read_music", json_obj({{"document", doc}, {"count", 1}}));
+    CHECK(chord_spelling(json_at(window, "measures")[0], "1/4") == "A3 F4", "{}", music::dump_json(window));
+}
+
+TEST("HostApiTest/MeasureEndSelectorsNameOnlyBoundaryElements") {
+    HostApiTest fx;
+    auto &api = fx.session();
+    const auto doc = short_score(api, 2);
+    ok(api, "score_edit",
+       edit_ops(doc, {enter_spelled(pos(2), music::json_array({"G4"})), enter_spelled(pos(2, "1/4"), music::json_array({"A4"})),
+                      with(marking("hairpin", "start", selector(2)), "end", selector(2, "1/4")),
+                      with(marking("barline", "anchor", 1), "subtype", "double")}));
+    const auto hairpins = [&] {
+        const auto window = ok(api, "score_read_music", json_obj({{"document", doc}, {"count", 2}}));
+        const auto lines = window["spanners"].elements();
+        return loia::count_if(lines.begin(), lines.end(), [](const Json &s) { return json_at(s, "type") == "HairPin"; });
+    };
+    const auto remove = [](Json target) { return json_obj({{"op", "remove"}, {"target", loia::move(target)}}); };
+    const Json bar_end = selector(1, "1/1");
+
+    // The end of bar 1 is not the start of bar 2: only a barline or clef lives on the boundary.
+    refuse(api, doc, remove(with(bar_end, "type", "hairpin")), "EditRejected", "offset is outside the measure");
+    refuse(api, doc, remove(bar_end), "EditRejected", "offset is outside the measure");
+    refuse(api, doc, remove(with(bar_end, "type", "dynamic")), "EditRejected", "offset is outside the measure");
+    CHECK(hairpins() == 1u);
+    const auto read_type = [&](Json target) {
+        const auto read = ok(api, "score_query",
+                             json_obj({{"document", doc},
+                                       {"mode", "properties"},
+                                       {"target", loia::move(target)},
+                                       {"props", music::json_array({"BARLINE_TYPE"})}}));
+        return json_at(json_at(read, "properties")[0], "value");
+    };
+    CHECK(read_type(with(bar_end, "type", "barline")) == "double");
+    CHECK(read_type(with(selector(1), "type", "barline")) == "double");
+
+    ok(api, "score_edit", edit_ops(doc, {remove(with(selector(2), "type", "hairpin"))}));
+    CHECK(hairpins() == 0u);
 }
 
 TEST("HostApiTest/ScoreEditOrdinalsFollowStructuralStepsInTheBatch") {

@@ -52,7 +52,7 @@ MuseScore 的乐谱也要能被 Agent 打开并继续编辑。读取器接受 Mu
 - 打开 MSCZ/MSCX、MusicXML/MXL、MIDI、Guitar Pro（GP1–GP7/GPX/PTB）与 MNX。
 - 从引擎模板创建乐谱。
 - 读取大纲，按小节窗口读回乐谱内容（`score_read_music`），查询元素/属性/页数/音轨（`score_query`），并查询模板、乐器、元素类型、样式与编辑操作目录（`runtime_info`）。
-- 使用紧凑记谱语法写入乐句（`score_write_phrase`），或执行编辑批次（28 种操作）并校验严格版本号（`score_edit`）。编辑批次默认原子执行（传 `atomic: false` 可改为前缀提交）。需要回滚时使用命名检查点。
+- 使用紧凑记谱语法写入乐句（`score_write_phrase`），或执行编辑批次（29 种操作）并校验严格版本号（`score_edit`）。编辑批次默认原子执行（传 `atomic: false` 可改为前缀提交）。需要回滚时使用命名检查点。
 - 从**内存中的实时文档**直接导出乐谱文件、PDF/PNG/SVG 矢量与栅格页面、合成音频
   （WAV/FLAC/Opus/MP3）与排版位置数据，并保证持久化发布。
 - 运行时热加载字体、替换 SoundFont（`runtime_configure`）。
@@ -94,22 +94,22 @@ build/release/engrave-mcp.exe --resources .runtime/assets `
 
 ## 工具
 
-| 工具                 | 作用                                                                                                                  |
-| -------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `score_open`         | 从 `path` 或 base64 `data` 打开（可带 `format`、`filename_hint`、`strict_ids`）。                                     |
-| `score_create`       | 从 `template_id` 或 `template_path` 创建（可带 `title`、`subtitle`、`composer`、`lyricist`）。                        |
-| `score_close`        | 关闭文档并释放内存。                                                                                                  |
-| `score_outline`      | 标题/元数据、声部、小节、拍号调号、页数、版本号。                                                                     |
-| `score_read_music`   | 按小节窗口读回结构化音乐内容与小节对齐摘要（`measure`、`count`、可选 `staves`、`voices`、`excerpt`、`include_ids`）。 |
-| `score_write_phrase` | 按小节/谱表/声部轨道用紧凑记谱语法写入乐句（`lanes`，每条轨道可设 `pitch_mode`；可选 `expected_revision`）。          |
-| `score_query`        | `mode`：`elements`、`properties`、`page_count` 或 `audio_tracks`。                                                    |
-| `score_edit`         | 执行最多 1,024 条 `ops`（默认原子提交，传 `atomic: false` 为前缀提交），可带 `expected_revision`。                    |
-| `score_export`       | 将指定 `format`（`mscz`、`pdf`、`png`、`svg`、`wav`、`flac`、`opus`、`mp3`、位置数据等）导出到 `path`。               |
-| `runtime_info`       | 查询能力、配额与目录（`scope`：`overview`、`templates`、`instruments`、`types`、`type`、`styles`、`ops`）。           |
-| `runtime_configure`  | 运行时热加载字体（`add_font`）和/或替换有序 `soundfonts` 列表。                                                       |
-| `checkpoint`         | 保存文档的命名内存快照。                                                                                              |
-| `restore_checkpoint` | 恢复命名快照，并清除中毒状态。                                                                                        |
-| `drop_checkpoint`    | 删除命名快照。                                                                                                        |
+| 工具                 | 作用                                                                                                                           |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `score_open`         | 从 `path` 或 base64 `data` 打开（可带 `format`、`filename_hint`、`strict_ids`）。                                              |
+| `score_create`       | 从 `template_id` 或 `template_path` 创建（可带 `title`、`subtitle`、`composer`、`lyricist`）。                                 |
+| `score_close`        | 关闭文档并释放内存。                                                                                                           |
+| `score_outline`      | 标题/元数据、声部、小节、拍号调号、页数、版本号。                                                                              |
+| `score_read_music`   | 按小节窗口读回结构化音乐内容与小节对齐摘要（`measure`、`count`、可选 `staves`、`voices`、`excerpt`、`include_ids`）。          |
+| `score_write_phrase` | 按小节/谱表/声部轨道用紧凑记谱语法写入乐句（`lanes`，可选伴随 `markings`、每条轨道可设 `pitch_mode` 与 `expected_revision`）。 |
+| `score_query`        | `mode`：`elements`、`properties`、`page_count` 或 `audio_tracks`。                                                             |
+| `score_edit`         | 执行最多 1,024 条 `ops`（默认原子提交，传 `atomic: false` 为前缀提交），可带 `expected_revision`。                             |
+| `score_export`       | 将指定 `format`（`mscz`、`pdf`、`png`、`svg`、`wav`、`flac`、`opus`、`mp3`、位置数据等）导出到 `path`。                        |
+| `runtime_info`       | 查询能力、配额与目录（`scope`：`overview`、`templates`、`instruments`、`types`、`type`、`styles`、`ops`）。                    |
+| `runtime_configure`  | 运行时热加载字体（`add_font`）和/或替换有序 `soundfonts` 列表。                                                                |
+| `checkpoint`         | 保存文档的命名内存快照。                                                                                                       |
+| `restore_checkpoint` | 恢复命名快照，并清除中毒状态。                                                                                                 |
+| `drop_checkpoint`    | 删除命名快照。                                                                                                                 |
 
 成功结果带 `ok: true`；失败结果带 `ok: false` 与
 `error: {code, message, ...}`，并设置 MCP 的 `isError` 标志。生成的工具 schema 见 [engrave_mcp/tools.json](engrave_mcp/tools.json)。

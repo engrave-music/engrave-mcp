@@ -577,6 +577,10 @@ def main() -> int:
         assert "score_write_phrase" in reply["result"]["instructions"]
         for term in ("content string", "C###4", "acciac(D5)", "after16", "3:2", "|"):
             assert term in reply["result"]["instructions"], term
+        # The grace defaults continue the grace sentence; the note on companion markings follows them.
+        grace_rules = "an optional duration suffix. Numbered kinds default to and require"
+        assert grace_rules in reply["result"]["instructions"]
+        assert "up to 1/4. Pass companion markings" in reply["result"]["instructions"]
         if requested == negotiated:
             _check_legacy_music(exe, output_path.parent / f"{output_path.stem}.{requested}", requested)
 

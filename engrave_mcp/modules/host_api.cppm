@@ -299,6 +299,11 @@ namespace api {
 
 // Leaves Batch::scope unset; score_edit applies its top-level excerpt.
 Result<engrave::Batch> decode_batch(loia::Span<const Json> ops, const ValueCatalogue &catalogue = {});
+// One marking object: score_edit's add_marking without its "op" key. `path` prefixes diagnostics; verse is
+// 1-based and anchor, start and end take the score_edit selectors. {from_op,item} may only name one of the
+// `op_index` operations before it, so the default accepts none.
+Result<engrave::AddMarking> decode_add_marking(const Json &marking, loia::StrView path, const ValueCatalogue &catalogue = {},
+                                               usize op_index = 0);
 Result<engrave::Ref> decode_ref(const Json &);
 Result<u64> decode_revision(const Json &);
 
@@ -323,7 +328,8 @@ HostError api_error(const engrave::Error &);
 Json music_result(const engrave::MusicWindow &, bool ids);
 
 // Decoding records zero-based bar indices. Bind their EIDs before passing the phrase to the engine.
-Result<engrave::Phrase> decode_phrase(loia::Span<const Json> lanes, engrave::ScoreSel score);
+Result<engrave::Phrase> decode_phrase(loia::Span<const Json> lanes, engrave::ScoreSel score, loia::Span<const Json> markings = {},
+                                      const ValueCatalogue &catalogue = {});
 Result<void> resolve_phrase_measures(engrave::Phrase &phrase, loia::Span<const engrave::ElementId> ids);
 
 namespace detail {
@@ -334,8 +340,22 @@ loia::String path_text(loia::StrView value);
 engrave::Query query_from_wire(QueryFilterWire &&wire);
 engrave::SegmentAddress segment_from_wire(SegmentAddressWire &&wire);
 engrave::Address address_from_wire(AddressWire &&wire);
-engrave::Ref query_target_from_wire(QueryTargetWire &&wire);
 engrave::RelativePosition relative_from_wire(const RelativePositionWire &wire);
+
+// Why a pitch or drum token is refused, worded for "<path>: <reason>; expected <expected>".
+struct TokenError {
+    loia::StrView reason;
+    loia::StrView expected;
+};
+
+// A letter from A to G, up to three # or b, and an octave from -2 to 10: Eb4, C###4, A-1.
+loia::Expected<engrave::SpelledPitch, TokenError> parse_spelled_pitch(loia::StrView token);
+// "d" and a canonical decimal drum key from 0 to 127: d36.
+loia::Expected<i32, TokenError> parse_drum_key(loia::StrView token);
+// A MIDI number from 0 to 127, or a spelled pitch that the engine resolves at the note's position.
+loia::Expected<engrave::Pitch, TokenError> pitch_from_wire(const PitchWire &wire);
+// Converts the 1-based ordinals and records which of staff and offset the caller gave. Only the pitch can fail.
+loia::Expected<engrave::ElementAt, TokenError> element_at_from_wire(ElementAtWire &&wire);
 
 Result<args_wire::ScoreOpenArgs> decode_score_open(const Json &j);
 Result<args_wire::ScoreCreateArgs> decode_score_create(const Json &j);

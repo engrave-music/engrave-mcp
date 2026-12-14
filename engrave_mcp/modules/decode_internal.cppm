@@ -44,6 +44,50 @@ struct JsonCodec<engrave::ElementId> {
     static inline Json write_dom(const engrave::ElementId &id) { return Json(engrave::to_string(id)); }
 };
 
+// A string is an EID, an object with "kind" an address, and any other object a compact selector.
+template <>
+struct JsonCodec<music::api::detail::QueryTargetWire> {
+    static constexpr auto json_kind_mask = JsonKindMask::String | JsonKindMask::Object;
+
+    static inline bool read_dom(JsonRef ref, music::api::detail::QueryTargetWire &out, JsonDecodeError &err) {
+        using namespace music::api::detail;
+        if (ref.is_string()) {
+            engrave::ElementId id;
+            if (!JsonCodec<engrave::ElementId>::read_dom(ref, id, err)) return false;
+            out.ref = id;
+            return true;
+        }
+        if (!ref.is_object()) {
+            err.code = JsonErrorCode::ConstraintViolated;
+            err.detail.assign("wrong type; expected an EID, selector or address");
+            return false;
+        }
+        if (ref.contains("kind")) {
+            auto address = from_json_dom<AddressWire>(ref);
+            if (!address) {
+                err = loia::move(address.error());
+                return false;
+            }
+            out.ref = address_from_wire(loia::move(*address));
+            return true;
+        }
+        auto wire = from_json_dom<ElementAtWire>(ref);
+        if (!wire) {
+            err = loia::move(wire.error());
+            return false;
+        }
+        auto selector = element_at_from_wire(loia::move(*wire));
+        if (!selector) {
+            err.code = JsonErrorCode::ConstraintViolated;
+            err.path.assign("pitch");
+            err.detail = loia::format("{}; expected {}", selector.error().reason, selector.error().expected);
+            return false;
+        }
+        out.ref = loia::move(*selector);
+        return true;
+    }
+};
+
 template <>
 struct JsonCodec<engrave::Value> {
     static inline Json write_dom(const engrave::Value &v) { return music::api::encode(v); }
@@ -80,7 +124,17 @@ loia::String edit_element(loia::StrView path, usize i);
 Result<i32> edit_integer(loia::JsonRef j, loia::StrView path, loia::Pair<i32, i32> range);
 Result<engrave::SegmentAddress> edit_segment(loia::JsonRef j, loia::StrView path);
 Result<engrave::RelativePosition> edit_relative(loia::JsonRef j, loia::StrView path);
+// A compact selector {measure, offset?, staff?, voice?, note?|pitch?, type?, index?} with 1-based ordinals.
+Result<engrave::ElementAt> edit_element_at(loia::JsonRef j, loia::StrView path);
+// An EID, a segment address or {from_op,item}.
 Result<engrave::Ref> edit_ref(loia::JsonRef j, loia::StrView path, usize before);
+// A MIDI number or a spelled pitch such as Eb4.
+Result<engrave::Pitch> edit_pitch(loia::JsonRef j, loia::StrView path);
+// A note to enter: a spelled pitch such as Eb4, or {pitch, tpc?}.
+Result<engrave::Pitch> edit_entry_pitch(loia::JsonRef j, loia::StrView path);
+// A MIDI number or a phrase drum key such as d36.
+Result<engrave::DrumKey> edit_drum_key(loia::JsonRef j, loia::StrView path);
+Result<engrave::PitchDomain> edit_pitch_mode(loia::JsonRef j, loia::StrView path);
 Result<engrave::Ref> edit_ref_operand(loia::JsonRef j, OpFieldKind kind, loia::StrView path, usize before);
 Result<loia::String> edit_text(loia::JsonRef j, loia::StrView path, OpFieldKind kind);
 Result<engrave::Value> edit_property_value(loia::JsonRef object, loia::StrView descriptor, loia::StrView at,
@@ -142,7 +196,7 @@ Result<void> decode_edit_field(loia::JsonRef op, loia::JsonRef value, const OpFi
         return {};
     } else if constexpr (loia::SameAs<T, engrave::Fraction> || loia::SameAs<T, loia::Optional<engrave::Fraction>>) {
         return assign(decode_as<engrave::Fraction>(value, path));
-    } else if constexpr (loia::SameAs<T, loia::String>) {
+    } else if constexpr (loia::SameAs<T, loia::String> || loia::SameAs<T, loia::Optional<loia::String>>) {
         return assign(edit_text(value, path, spec.kind));
     } else if constexpr (loia::SameAs<T, engrave::GraceKind>) {
         const auto token = value.try_str();
@@ -156,22 +210,29 @@ Result<void> decode_edit_field(loia::JsonRef op, loia::JsonRef value, const OpFi
         target = *flag;
         return {};
     } else if constexpr (loia::SameAs<T, i32> || loia::SameAs<T, loia::Optional<i32>>) {
-        return assign(edit_integer(value, path, op_int_range(spec.kind)));
+        auto n = edit_integer(value, path, op_int_range(spec.kind));
+        if (!n) return loia::Unexpected(loia::move(n.error()));
+        // A verse is numbered from 1 on the wire and from 0 in the engine.
+        target = spec.kind == OpFieldKind::VERSE ? *n - 1 : *n;
+        return {};
+    } else if constexpr (loia::SameAs<T, engrave::SetPitch>) {
+        auto pitch = edit_pitch(value, path);
+        if (!pitch) return loia::Unexpected(loia::move(pitch.error()));
+        if (pitch->spelled && op.contains("tpc")) {
+            return loia::Unexpected(field_error(path, "conflicting spelling", "a MIDI number with tpc, or a spelled pitch without it"));
+        }
+        target.pitch = pitch->pitch;
+        target.spelled = pitch->spelled;
+        return {};
+    } else if constexpr (loia::SameAs<T, engrave::PitchDomain>) {
+        return assign(edit_pitch_mode(value, path));
     } else if constexpr (loia::SameAs<T, loia::Vec<engrave::Pitch>>) {
-        return assign(edit_list<engrave::Pitch>(value, path, [](loia::JsonRef note, loia::StrView at) -> Result<engrave::Pitch> {
-            auto wire = decode_as<MidiNoteWire>(note, at);
-            if (!wire) return loia::Unexpected(loia::move(wire.error()));
-            return engrave::Pitch{wire->pitch, wire->tpc};
-        }));
+        return assign(edit_list<engrave::Pitch>(value, path, edit_entry_pitch));
     } else if constexpr (loia::SameAs<T, loia::Vec<engrave::DrumKey>>) {
-        return assign(edit_list<engrave::DrumKey>(value, path, [&](loia::JsonRef key, loia::StrView at) -> Result<engrave::DrumKey> {
-            auto n = edit_integer(key, at, op_int_range(spec.kind));
-            if (!n) return loia::Unexpected(loia::move(n.error()));
-            return engrave::DrumKey{*n};
-        }));
+        return assign(edit_list<engrave::DrumKey>(value, path, edit_drum_key));
     } else if constexpr (loia::SameAs<T, loia::Vec<engrave::Ref>>) {
-        return assign(
-            edit_list<engrave::Ref>(value, path, [&](loia::JsonRef part, loia::StrView at) { return edit_ref(part, at, ctx.index); }));
+        return assign(edit_list<engrave::Ref>(
+            value, path, [&](loia::JsonRef part, loia::StrView at) { return edit_ref_operand(part, spec.kind, at, ctx.index); }));
     } else if constexpr (loia::SameAs<T, loia::Vec<i32>>) {
         return assign(
             edit_list<i32>(value, path, [&](loia::JsonRef n, loia::StrView at) { return edit_integer(n, at, op_int_range(spec.kind)); }));
@@ -198,9 +259,9 @@ Result<void> decode_bound_field(loia::JsonRef op_json, loia::JsonRef value, cons
 }
 
 // Missing fields are reported first; then each member is decoded in key order, so the first
-// unknown or invalid key names the error.
+// unknown or invalid key names the error. A tagged object carries the "op" key that selected OpT.
 template <class OpT>
-Result<engrave::Op> decode_typed_op(loia::JsonRef j, const EditDecodeContext &ctx) {
+Result<OpT> decode_op_fields(loia::JsonRef j, const EditDecodeContext &ctx, bool tagged = true) {
     for (const OpFieldSpec &field : op_fields_storage<OpT>) {
         if (field.required && !j.contains(field.name)) {
             return loia::Unexpected(field_error(edit_child(ctx.path, field.name), "missing field", "a value"));
@@ -209,7 +270,7 @@ Result<engrave::Op> decode_typed_op(loia::JsonRef j, const EditDecodeContext &ct
     OpT op{};
     for (const auto &[key, value] : j.members()) {
         const loia::StrView name = key.view();
-        if (name == "op") continue;
+        if (tagged && name == "op") continue;
         const auto path = edit_child(ctx.path, name);
         bool known = false;
         Result<void> status{};
@@ -224,7 +285,14 @@ Result<engrave::Op> decode_typed_op(loia::JsonRef j, const EditDecodeContext &ct
         if (!known) return loia::Unexpected(field_error(path, "unknown field", "a supported parameter"));
         if (!status) return loia::Unexpected(loia::move(status.error()));
     }
-    return engrave::Op{loia::move(op)};
+    return op;
+}
+
+template <class OpT>
+Result<engrave::Op> decode_typed_op(loia::JsonRef j, const EditDecodeContext &ctx) {
+    auto op = decode_op_fields<OpT>(j, ctx);
+    if (!op) return loia::Unexpected(loia::move(op.error()));
+    return engrave::Op{loia::move(*op)};
 }
 
 template <usize Offset, usize... I>

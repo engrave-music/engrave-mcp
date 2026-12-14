@@ -107,13 +107,19 @@ loia::String server_instructions() {
     instructions += api::phrase_grammar;
     instructions += " ";
     instructions += api::phrase_grace_defaults;
+    instructions += " ";
+    instructions += api::phrase_markings_note;
     instructions += " Echo the last revision as expected_revision to guard writes and reads. Phrase writes and default score_edit "
                     "batches are atomic. Save a named checkpoint before experimenting and use restore_checkpoint to return to it. "
                     "Use runtime_info with scope ops for detailed edit operations or instruments to find instrument IDs. "
                     "score_edit numbers resolve against the live score as each op runs, so a later op sees bars and staves an "
                     "earlier one inserted. Address a position as {measure, staff?, voice?, offset?}; set top-level excerpt to "
                     "scope a whole batch to one excerpt. score_read_music lists dynamics, articulations, lyrics, text and other "
-                    "markings on each bar's marks: line. Request include_ids on a music window when an edit needs an element ID. "
+                    "markings on each bar's marks: line. Add them with score_write_phrase markings or the score_edit add_marking op, and "
+                    "change or remove what a "
+                    "window shows by naming it as {measure, offset?, staff?, voice?, note?|pitch?, type?, index?}: note or pitch "
+                    "picks a chord note, type and index pick an attached marking. Request include_ids on a music window only "
+                    "when an edit needs an element ID. "
                     "Export the finished document with score_export by supplying format and path. Use mscz for an editable score. "
                     "Close the document when finished.";
     return instructions;

@@ -9,6 +9,7 @@ import engrave_mcp.types;
 import loia.containers.seq;
 import loia.core;
 import loia.json;
+import loia.mem;
 import loia.sys;
 import loia.test;
 import loia.text;
@@ -42,9 +43,9 @@ TEST("Phrase/CompactEntryAtPickupBoundary") {
     CHECK(tuplet.actual == 3);
     CHECK(tuplet.normal == 2);
     REQUIRE(tuplet.members.size() == 3u);
-    REQUIRE(tuplet.members[0].notes.size() == 2u);
-    CHECK(loia::get<engrave::DrumKey>(tuplet.members[0].notes[1].pitch).key == 42);
-    CHECK(tuplet.members[1].notes.empty());
+    REQUIRE(loia::get<engrave::PhraseEvent>(tuplet.members[0]).notes.size() == 2u);
+    CHECK(loia::get<engrave::DrumKey>(loia::get<engrave::PhraseEvent>(tuplet.members[0]).notes[1].pitch).key == 42);
+    CHECK(loia::get<engrave::PhraseEvent>(tuplet.members[1]).notes.empty());
 }
 
 TEST("Phrase/BadTokensIdentifyTheirLaneAndExpectedSyntax") {
@@ -76,6 +77,30 @@ TEST("Phrase/BadTokensIdentifyTheirLaneAndExpectedSyntax") {
     rejects("acciac(D5~) C4", "item 0, token '~'", "no tie on a grace note or chord");
     rejects("acciac([D5 E5]~) C4", "item 0, token '~'", "no tie on a grace note or chord");
     rejects("acciac(D5:e~) C4", "item 0, token '~'", "no tie on a grace note or chord");
+    rejects("~r", "item 0, token '~'", "rests cannot be tied");
+    rejects("~r:q", "item 0, token '~'", "rests cannot be tied");
+    rejects("acciac(~D5) C4", "item 0, token '~'", "no tie on a grace note or chord");
+    rejects("acciac(~[D5 E5]) C4", "item 0, token '~'", "no tie on a grace note or chord");
+    rejects("acciac([~D5 E5]) C4", "item 0, token '~'", "no tie on a grace note or chord");
+    rejects("3:2(A4:e @1/4 G4:e)", "item 0, member 1, token '@'", "offset jumps (@...) are only allowed outside tuplets");
+    rejects("[C4 @1/4 E4]", "item 0, token '@'", "offset jumps (@...) are only allowed between top-level items");
+    rejects("acciac(@1/4 D5) C4", "item 0, token '@'", "offset jumps (@...) are only allowed between top-level items");
+    rejects("@-1/4 C4", "item 0, token '-1/4'", "a nonnegative fraction");
+    rejects("@1/0 C4", "item 0, token '1/0'", "a nonnegative fraction");
+    rejects("C4(elapsed=0)", "item 0, token 'elapsed=0'", "elapsed=<positive fraction>");
+    rejects("C4(elapsed=-1/4)", "item 0, token 'elapsed=-1/4'", "elapsed=<positive fraction>");
+    rejects("C4(elapsed=1/0)", "item 0, token 'elapsed=1/0'", "elapsed=<positive fraction>");
+    rejects("C4(foo=1/4)", "item 0, token 'foo=1/4'", "elapsed=<positive fraction>");
+    rejects("C4(elapsed=1/4", "item 0, end of content", "expected ')'");
+    rejects("repeat(1):1/1", "item 0, token 'repeat('",
+            "measure repeats (repeat(n)) cannot be written in score_write_phrase; enter the repeated notes directly");
+    rejects("3:2(repeat(2):1/8)", "item 0, member 0, token 'repeat('",
+            "measure repeats (repeat(n)) cannot be written in score_write_phrase; enter the repeated notes directly");
+    rejects("s1v1 C4:1/4", "item 0, token 's1v1'", "voice prefix belongs on the lane's staff and voice fields, not inside content");
+    rejects(":|", "item 0, token ':|'", "repeat barlines use score_edit set_repeat_barlines, not phrase content");
+    rejects("C4:1/4 :|", "item 1, token ':|'", "repeat barlines use score_edit set_repeat_barlines, not phrase content");
+    rejects("C4 :|x3", "item 1, token ':|'", "repeat barlines use score_edit set_repeat_barlines, not phrase content");
+    rejects("3:2(3:2(3:2(3:2(3:2(3:2(3:2(3:2(3:2(C4:64)))))))))", "item 0, member 0, token '3'", "at most 8 nested tuplet levels");
     rejects(loia::String("C4 ") + loia::String("\0oops", 5), "item 1, token '\\u0000oops'",
             "expected a spelled pitch such as Eb4, drum d36, or rest r");
 
@@ -97,6 +122,75 @@ TEST("Phrase/BadTokensIdentifyTheirLaneAndExpectedSyntax") {
     const auto oversized = decode(loia::String::repeated(' ', 65535) + "C4");
     REQUIRE(!oversized);
     CHECK(oversized.error().message.contains("65536 Unicode characters"));
+}
+
+TEST("Phrase/DefaultDurationKeepsAFollowingLeadingTieSeparate") {
+    using namespace engrave;
+    const auto items_of = [](loia::StrView content) -> loia::Vec<PhraseItem> {
+        const auto lanes = music::json_array({json_obj({{"measure", 1}, {"content", content}})});
+        auto phrase = music::api::decode_phrase(lanes.elements(), {});
+        if (!phrase) {
+            CHECK(false, "{}: {}", content, phrase.error().message.c_str());
+            return {};
+        }
+        return loia::move(phrase->lanes.front().items);
+    };
+    const auto event = [](const PhraseItem &item) -> const PhraseEvent & { return loia::get<PhraseEvent>(item); };
+    const auto quarter = [](const PhraseEvent &e) { return e.written_duration == (Fraction{1, 4}); };
+
+    // The whitespace before "~" belongs to the next event: it is that event's incoming tie, not this one's outgoing tie.
+    {
+        const auto items = items_of("[C4 E4] ~C4 r:h");
+        REQUIRE(items.size() == 3u);
+        REQUIRE((event(items[0]).notes.size() == 2u && event(items[1]).notes.size() == 1u));
+        CHECK((quarter(event(items[0])) && quarter(event(items[1]))));
+        CHECK(!event(items[0]).notes[0].tie_to_next);
+        CHECK(!event(items[0]).notes[1].tie_to_next);
+        CHECK(event(items[1]).notes[0].tie_from_prev);
+        CHECK(!event(items[1]).notes[0].tie_to_next);
+        CHECK(event(items[2]).notes.empty());
+    }
+    {
+        const auto items = items_of("[C4 E4 G4] ~[C4 E4] r:h");
+        REQUIRE(items.size() == 3u);
+        REQUIRE((event(items[0]).notes.size() == 3u && event(items[1]).notes.size() == 2u));
+        for (const auto &note : event(items[0]).notes) CHECK(!note.tie_to_next);
+        for (const auto &note : event(items[1]).notes) CHECK((note.tie_from_prev && !note.tie_to_next));
+    }
+    {
+        const auto items = items_of("r ~C4");
+        REQUIRE(items.size() == 2u);
+        CHECK((event(items[0]).notes.empty() && quarter(event(items[0]))));
+        REQUIRE(event(items[1]).notes.size() == 1u);
+        CHECK(event(items[1]).notes[0].tie_from_prev);
+    }
+    {
+        const auto items = items_of("C4 ~C4\t~[C4 E4]\n~C4:h");
+        REQUIRE(items.size() == 4u);
+        CHECK(!event(items[0]).notes[0].tie_to_next);
+        for (loia::usize i = 1; i < items.size(); ++i) {
+            for (const auto &note : event(items[i]).notes) CHECK((note.tie_from_prev && !note.tie_to_next), "{}", i);
+        }
+    }
+    // A duration suffix may still stand apart from its note, and an adjacent "~" is still an outgoing tie.
+    {
+        const auto items = items_of("C4 :h D4~ [E4 G4]~ ~F4 :e");
+        REQUIRE(items.size() == 4u);
+        CHECK(event(items[0]).written_duration == (Fraction{1, 2}));
+        CHECK(!event(items[0]).notes[0].tie_to_next);
+        CHECK((event(items[1]).notes[0].tie_to_next && quarter(event(items[1]))));
+        CHECK((event(items[2]).notes[0].tie_to_next && event(items[2]).notes[1].tie_to_next));
+        CHECK(event(items[3]).notes[0].tie_from_prev);
+        CHECK(event(items[3]).written_duration == (Fraction{1, 8}));
+    }
+    {
+        const auto items = items_of("C4 (elapsed=1/4) acciac(D5) E4 after8(F4) | G4");
+        REQUIRE(items.size() == 4u);
+        CHECK(event(items[0]).expected_elapsed.has_value());
+        CHECK(event(items[1]).before.size() == 1u);
+        CHECK(event(items[1]).after.size() == 1u);
+        CHECK(loia::holds_alternative<BarCheck>(items[2]));
+    }
 }
 
 TEST("Phrase/AllGraceDefaultsAndDurationSuffixes") {
@@ -307,9 +401,15 @@ TEST("MusicWindow/NestedGroupsGapsAndNotation") {
     CHECK(json_at(result, "excerpt") == to_string(excerpt));
     const auto summary = music::json_sv(json_at(result, "summary"));
     CHECK(summary.starts_with(loia::format("Excerpt {}\nBar 1 len=1/1 |:", to_string(excerpt))));
-    CHECK(summary.contains("time(s1)=4/4@0 key(s1)=-2@0 tempo=96bpm@1/4"));
+    CHECK(summary.contains("time(s1)=4/4@0 key(s1)=-2@0 tempo=96bpm@1/4 :|x3"));
     CHECK(summary.contains("s1v1 @1/8 3:2(acciac(D5:1/8) E4~:1/8 after16(D5:1/16) 5:3([d36 d42]:1/8)) "
-                           "@1/2 repeat(2):1/4 :|x3"));
+                           "@1/2 repeat(2):1/4"));
+    CHECK(!summary.contains("repeat(2):1/4 :|x3"));
+    const auto &sig_changes = json_at(json_at(result, "measures")[0], "signature_changes");
+    CHECK(json_at(sig_changes[0], "offset") == "0");
+    CHECK(json_at(sig_changes[1], "offset") == "0");
+    CHECK(json_at(sig_changes[2], "offset") == "1/4");
+    CHECK(json_at(sig_changes[2], "tick") == "1/4");
     CHECK(summary.contains(
         "\nSpanners: Slur 1@1/8(s1v1)-1@1/1(s1v1) \xc2\xb7 HairPin(crescendo) 1@1/8(s1v1)-1@1/1(s1v1) text=\"poco a poco\"\n"
         "Voltas: Volta 1@1/8(s1v1)-1@1/1(s1v1) endings=[1,2] closed \xc2\xb7 Volta 1@1/1(s1v1)-1@1/1(s1v1) endings=[3] open"));
@@ -514,4 +614,348 @@ TEST("MusicWindow/SummaryRepairsInvalidUtf8BeforeItsCap") {
             CHECK(summary.ends_with("\n... [truncated]"));
         }
     }
+}
+
+TEST("Phrase/IncomingTiesOffsetSeeksElapsedAndNestedTuplets") {
+    using namespace engrave;
+    const auto lanes = music::parse_json(
+        R"dsl([{"measure":1,"content":"@1/8 ~C4~:1/8 [~C4 E4~]:1/8 ~[C4 E4]~:1/8 after16(D5:1/16)(elapsed=1/16) [C4 ~E4]:1/8 | @1/4 3:2(A4:e 5:3([d36 d42]:e r:e(elapsed=1/24)) G4:e)"}])dsl");
+    REQUIRE(lanes);
+    const auto phrase = music::api::decode_phrase(lanes->elements(), {});
+    REQUIRE(phrase, "{}", phrase.error().message.c_str());
+    const auto &items = phrase->lanes[0].items;
+    REQUIRE(items.size() == 8u);
+    CHECK(loia::get<OffsetSeek>(items[0]).offset == (Fraction{1, 8}));
+    const auto &first = loia::get<PhraseEvent>(items[1]);
+    REQUIRE(first.notes.size() == 1u);
+    CHECK(first.notes[0].tie_from_prev);
+    CHECK(first.notes[0].tie_to_next);
+    const auto &selective = loia::get<PhraseEvent>(items[2]);
+    REQUIRE(selective.notes.size() == 2u);
+    CHECK(selective.notes[0].tie_from_prev);
+    CHECK(!selective.notes[0].tie_to_next);
+    CHECK(!selective.notes[1].tie_from_prev);
+    CHECK(selective.notes[1].tie_to_next);
+    const auto &full_chord = loia::get<PhraseEvent>(items[3]);
+    REQUIRE(full_chord.notes.size() == 2u);
+    CHECK(full_chord.notes[0].tie_from_prev);
+    CHECK(full_chord.notes[1].tie_from_prev);
+    CHECK(full_chord.notes[0].tie_to_next);
+    CHECK(full_chord.notes[1].tie_to_next);
+    REQUIRE(full_chord.expected_elapsed.has_value());
+    CHECK(*full_chord.expected_elapsed == (Fraction{1, 16}));
+    const auto &second_incoming = loia::get<PhraseEvent>(items[4]);
+    REQUIRE(second_incoming.notes.size() == 2u);
+    CHECK(!second_incoming.notes[0].tie_from_prev);
+    CHECK(!second_incoming.notes[0].tie_to_next);
+    CHECK(second_incoming.notes[1].tie_from_prev);
+    CHECK(!second_incoming.notes[1].tie_to_next);
+    CHECK(loia::holds_alternative<BarCheck>(items[5]));
+    CHECK(loia::get<OffsetSeek>(items[6]).offset == (Fraction{1, 4}));
+    const auto &outer = loia::get<TupletGroup>(items[7]);
+    CHECK(outer.actual == 3);
+    CHECK(outer.normal == 2);
+    REQUIRE(outer.members.size() == 3u);
+    const auto &inner = *loia::get<loia::Arc<const TupletGroup>>(outer.members[1]);
+    CHECK(inner.actual == 5);
+    CHECK(inner.normal == 3);
+    REQUIRE(inner.members.size() == 2u);
+    const auto &inner_rest = loia::get<PhraseEvent>(inner.members[1]);
+    CHECK(inner_rest.notes.empty());
+    REQUIRE(inner_rest.expected_elapsed.has_value());
+    CHECK(*inner_rest.expected_elapsed == (Fraction{1, 24}));
+}
+
+TEST("MusicWindow/StaffSummaryTransposeAndSecondBarSignatureOffset") {
+    using namespace engrave;
+    const MeasureInfo bar2{ElementId{0, 2}, 1, {1, 1}, {1, 1}};
+    const MusicWindow window{
+        .staves = loia::Vec<StaffContext>::of(StaffContext{0, "Clarinet", "clarinet", {4, 4}, 2, Transposition{-1, -2}, false, "G"},
+                                              StaffContext{1, "Enharmonic", "piano", {4, 4}, 0, Transposition{1, 0}, false, "G"},
+                                              StaffContext{2, "Piano", "piano", {4, 4}, 0, Transposition{0, 0}, false, "F"}),
+        .measures = loia::Vec<MeasureMusic>::of(MeasureMusic{
+            bar2, false, false, 2, loia::Vec<SignatureInfo>::of(SignatureInfo{"Tempo", {5, 4}, -1, {}, 0, 108, "Piu mosso"}), {}, {}}),
+    };
+    const auto result = music::api::music_result(window, false);
+    const auto summary = music::json_sv(json_at(result, "summary"));
+    CHECK(summary.contains("Staff 1 Clarinet clef=G time=4/4 key=2 transpose=-2\n"), "{}", summary);
+    CHECK(summary.contains("Staff 2 Enharmonic clef=G time=4/4 key=0 transpose=1/0\n"), "{}", summary);
+    CHECK(summary.contains("Staff 3 Piano clef=F time=4/4 key=0\n"), "{}", summary);
+    const auto &sig = json_at(json_at(result, "measures")[0], "signature_changes")[0];
+    CHECK(json_at(sig, "tick") == "5/4");
+    CHECK(json_at(sig, "offset") == "1/4");
+}
+
+TEST("HostApiTest/SummaryToPhraseRoundTripTiesOffsetsNestedTupletsAndElapsed") {
+    HostApiTest fx;
+    auto &api = fx.session();
+    auto voice_line = [](loia::StrView summary, loia::StrView prefix) -> loia::String {
+        for (loia::usize pos = 0; pos < summary.size();) {
+            const auto end = summary.find('\n', pos).value_or(summary.size());
+            const auto line = summary.substr(pos, end - pos);
+            if (line.starts_with(prefix)) return loia::String(line.substr(prefix.size()));
+            pos = end + 1;
+        }
+        return {};
+    };
+
+    // 1. Cross-bar & intra-bar incoming ties: rewriting bar 2 alone restores tie from bar 1.
+    const auto doc = short_score(api, 2);
+    ok(api, "score_write_phrase",
+       json_obj({{"document", doc},
+                 {"lanes", music::json_array({json_obj({{"measure", 1}, {"content", "C4:h. [C4~ E4]:q | [~C4~ E4]:q ~C4:q D4:h"}})})}}));
+    const auto bar2_before = ok(api, "score_read_music", json_obj({{"document", doc}, {"measure", 2}, {"count", 1}}));
+    const auto bar2_line = voice_line(music::json_sv(json_at(bar2_before, "summary")), "  s1v1 ");
+    REQUIRE(bar2_line == "[~C4~ E4]:1/4 ~C4:1/4 D4:1/2", "{}", bar2_line.c_str());
+
+    // Rewrite bar 2 alone using the exact summary text from score_read_music.
+    ok(api, "score_write_phrase",
+       json_obj({{"document", doc}, {"lanes", music::json_array({json_obj({{"measure", 2}, {"content", bar2_line}})})}}));
+    const auto bar2_after = ok(api, "score_read_music", json_obj({{"document", doc}, {"measure", 2}, {"count", 1}}));
+    CHECK(json_at(bar2_after, "summary") == json_at(bar2_before, "summary"));
+    const auto &b2_events = json_at(json_at(json_at(bar2_after, "measures")[0], "voices")[0], "events");
+    CHECK(json_at(b2_events[0]["notes"][0], "incoming") == true);
+    CHECK(json_at(b2_events[0]["notes"][0], "outgoing") == true);
+    CHECK(json_at(b2_events[1]["notes"][0], "incoming") == true);
+
+    // 2. @<offset> skips over gaps without overwriting existing voice content and round-trips <location> gaps.
+    ok(api, "score_write_phrase",
+       json_obj(
+           {{"document", doc},
+            {"lanes", music::json_array({json_obj({{"measure", 1}, {"staff", 1}, {"voice", 1}, {"content", "C4:q D4:q E4:q F4:q"}}),
+                                         json_obj({{"measure", 1}, {"staff", 1}, {"voice", 2}, {"content", "E3:q F3:q A3:q B3:q"}})})}}));
+    ok(api, "score_write_phrase",
+       json_obj(
+           {{"document", doc},
+            {"lanes", music::json_array({json_obj({{"measure", 1}, {"staff", 1}, {"voice", 2}, {"content", "@1/4 G3:q @3/4 C4:q"}})})}}));
+    const auto mv_patched = ok(api, "score_read_music", json_obj({{"document", doc}, {"measure", 1}, {"count", 1}}));
+    CHECK(voice_line(music::json_sv(json_at(mv_patched, "summary")), "  s1v2 ") == "E3:1/4 G3:1/4 A3:1/4 C4:1/4");
+
+    constexpr loia::StrView gap_mscx = R"(<museScore version="4.70"><Score><Division>480</Division>
+<Part id="1"><Staff/><trackName>Piano</trackName><Instrument id="piano"/></Part>
+<Staff id="1"><Measure><voice><TimeSig><sigN>4</sigN><sigD>4</sigD></TimeSig>
+<Chord><durationType>whole</durationType><Note><pitch>72</pitch><tpc>14</tpc></Note></Chord></voice>
+<voice><location><fractions>1/4</fractions></location>
+<Chord><durationType>quarter</durationType><Note><pitch>55</pitch><tpc>15</tpc></Note></Chord>
+<location><fractions>1/4</fractions></location>
+<Chord><durationType>quarter</durationType><Note><pitch>57</pitch><tpc>17</tpc></Note></Chord></voice></Measure></Staff></Score></museScore>)";
+    const auto gap_doc = json_at(ok(api, "score_open", json_obj({{"data", b64(gap_mscx)}, {"format", "mscx"}})), "document");
+    const auto gap_read = ok(api, "score_read_music", json_obj({{"document", gap_doc}, {"count", 1}}));
+    const auto gap_v2 = voice_line(music::json_sv(json_at(gap_read, "summary")), "  s1v2 ");
+    REQUIRE(gap_v2 == "@1/4 G3:1/4 @3/4 A3:1/4", "{}", gap_v2.c_str());
+    const auto gap_copy = short_score(api, 1);
+    ok(api, "score_write_phrase",
+       json_obj({{"document", gap_copy}, {"lanes", music::json_array({json_obj({{"measure", 1}, {"voice", 2}, {"content", gap_v2}})})}}));
+    const auto gap_copy_read = ok(api, "score_read_music", json_obj({{"document", gap_copy}, {"count", 1}}));
+    CHECK(voice_line(music::json_sv(json_at(gap_copy_read, "summary")), "  s1v2 ") == "r:1/4 G3:1/4 r:1/4 A3:1/4");
+
+    // 3. Recursive nested tuplets round-trip cleanly.
+    const auto tup_doc = short_score(api, 1);
+    ok(api, "score_write_phrase",
+       json_obj({{"document", tup_doc},
+                 {"lanes", music::json_array({json_obj({{"measure", 1}, {"content", "3:2(C4:q 3:2(D4:e E4:e F4:e) G4:q) A4:h"}})})}}));
+    const auto tup_before = ok(api, "score_read_music", json_obj({{"document", tup_doc}, {"count", 1}}));
+    const auto tup_line = voice_line(music::json_sv(json_at(tup_before, "summary")), "  s1v1 ");
+    REQUIRE(tup_line == "3:2(C4:1/4 3:2(D4:1/8 E4:1/8 F4:1/8) G4:1/4) A4:1/2", "{}", tup_line.c_str());
+    REQUIRE(json_at(tup_before, "tuplets").size() == 2u);
+    const auto tup_copy = short_score(api, 1);
+    ok(api, "score_write_phrase",
+       json_obj({{"document", tup_copy}, {"lanes", music::json_array({json_obj({{"measure", 1}, {"content", tup_line}})})}}));
+    const auto tup_after = ok(api, "score_read_music", json_obj({{"document", tup_copy}, {"count", 1}}));
+    CHECK(json_at(tup_after, "summary") == json_at(tup_before, "summary"));
+    CHECK(json_at(tup_after, "tuplets").size() == 2u);
+
+    // 4. Time-stretched (elapsed=<frac>) passes when matching and rejects on mismatch.
+    constexpr loia::StrView stretched_mscx = R"(<museScore version="4.70"><Score><Division>480</Division>
+<Part id="1"><Staff/><Staff/><trackName>Piano</trackName><Instrument id="piano"/></Part>
+<Staff id="1"><Measure><voice><TimeSig><sigN>4</sigN><sigD>4</sigD></TimeSig>
+<Rest><durationType>measure</durationType></Rest></voice></Measure></Staff>
+<Staff id="2"><Measure><voice><TimeSig><sigN>8</sigN><sigD>4</sigD><stretchN>2</stretchN><stretchD>1</stretchD></TimeSig>
+<Rest><durationType>measure</durationType></Rest></voice></Measure></Staff>
+</Score></museScore>)";
+    const auto stretch_doc = json_at(ok(api, "score_open", json_obj({{"data", b64(stretched_mscx)}, {"format", "mscx"}})), "document");
+    ok(api, "score_write_phrase",
+       json_obj({{"document", stretch_doc},
+                 {"lanes",
+                  music::json_array({json_obj({{"measure", 1}, {"staff", 2}, {"content", "C4:1/1(elapsed=1/2) D4:1/1(elapsed=1/2)"}})})}}));
+    const auto stretch_read = ok(api, "score_read_music", json_obj({{"document", stretch_doc}, {"staves", music::json_array({2})}}));
+    const auto s2_line = voice_line(music::json_sv(json_at(stretch_read, "summary")), "  s2v1 ");
+    REQUIRE(s2_line == "C4:1/1(elapsed=1/2) D4:1/1(elapsed=1/2)", "{}", s2_line.c_str());
+    // Round-trip exact readback string.
+    ok(api, "score_write_phrase",
+       json_obj(
+           {{"document", stretch_doc}, {"lanes", music::json_array({json_obj({{"measure", 1}, {"staff", 2}, {"content", s2_line}})})}}));
+    const auto rev_before = json_at(ok(api, "score_outline", json_obj({{"document", stretch_doc}})), "revision");
+    const auto bad_elapsed =
+        error(api, "score_write_phrase",
+              json_obj({{"document", stretch_doc},
+                        {"lanes", music::json_array({json_obj({{"measure", 1}, {"staff", 2}, {"content", "E4:1/1(elapsed=1/4)"}})})}}),
+              "InvalidArgument");
+    CHECK(music::json_sv(json_at(json_at(bad_elapsed, "error"), "message")).contains("expected_elapsed"));
+    CHECK(json_at(ok(api, "score_outline", json_obj({{"document", stretch_doc}})), "revision") == rev_before);
+}
+
+TEST("HostApiTest/PhraseCompanionMarkingsAndAtomicRollback") {
+    HostApiTest fx;
+    auto &api = fx.session();
+    const auto doc = short_score(api, 2);
+    const auto markings = music::json_array({
+        json_obj({{"type", "dynamic"},
+                  {"anchor", pos(1)},
+                  {"value", "mf"},
+                  {"props", music::json_array({json_obj({{"name", "visible"}, {"value", false}})})}}),
+        json_obj({{"type", "staccato"}, {"anchor", pos(1)}}),
+        json_obj({{"type", "articulation"}, {"anchor", pos(1, "1/4")}, {"symbol", "ornamentMordent"}, {"ornament", true}}),
+        json_obj({{"type", "text"}, {"anchor", pos(1)}, {"kind", "rehearsal_mark"}, {"text", "A"}}),
+        json_obj({{"type", "lyric"}, {"anchor", pos(1)}, {"verse", 1}, {"syllabic", "begin"}, {"melisma", "1/4"}, {"text", "glo"}}),
+        json_obj({{"type", "lyric"}, {"anchor", pos(1, "1/2")}, {"verse", 1}, {"syllabic", "end"}, {"text", "ry"}}),
+        json_obj({{"type", "lyric"}, {"anchor", pos(1)}, {"verse", 2}, {"text", "light"}}),
+        json_obj({{"type", "arpeggio"}, {"anchor", pos(1, "1/2")}, {"subtype", "up"}}),
+        json_obj({{"type", "tremolo"}, {"anchor", pos(1, "3/4")}, {"subtype", "r16"}}),
+        json_obj({{"type", "tremolo"}, {"start", pos(2)}, {"end", pos(2, "1/2")}, {"subtype", "c16"}}),
+        json_obj({{"type", "slur"}, {"start", pos(1)}, {"end", pos(1, "1/2")}}),
+        json_obj({{"type", "hairpin"}, {"subtype", "crescendo"}, {"start", pos(1)}, {"end", 1}}),
+        json_obj({{"type", "glissando"}, {"subtype", "wavy"}, {"start", pos(1, "3/4")}, {"end", pos(2)}}),
+        json_obj({{"type", "barline"}, {"anchor", 1}, {"subtype", "double"}}),
+    });
+    const auto written =
+        ok(api, "score_write_phrase",
+           json_obj({{"document", doc},
+                     {"lanes", music::json_array({json_obj({{"measure", 1}, {"content", "C4:q D4:q [E4 G4]:q F4:q | G4:h A4:h"}})})},
+                     {"markings", markings}}));
+    const auto rev = json_at(written, "revision");
+
+    const auto window = ok(api, "score_read_music", json_obj({{"document", doc}, {"count", 2}, {"include_ids", true}}));
+    const auto summary = music::json_sv(json_at(window, "summary"));
+    static constexpr const char *expected_parts[] = {
+        "rehearsal_mark \"A\"",
+        "inst(s1) @0 mf#",
+        "s1v1 @0 artic(articStaccatoAbove)",
+        "s1v1 @1/4 ornament(ornamentMordent)",
+        "s1v1 @0 lyric[1] \"glo\" begin melisma=1/4",
+        "s1v1 @1/2 lyric[1] \"ry\" end",
+        "s1v1 @0 lyric[2] \"light\"",
+        "s1v1 @1/2 arpeggio(up)",
+        "s1v1 @3/4 tremolo(r16)",
+        "s1 @1/1 barline(double)",
+        "s1v1 @0 tremolo(c16)-2@1/2(s1v1)",
+        "Slur#",
+        "HairPin(crescendo)#",
+        "Glissando(wavy)#",
+    };
+    for (const auto *part : expected_parts) {
+        CHECK(summary.contains(part), "{}\n{}", part, summary);
+    }
+
+    // Verify ValueCatalogue-backed props on the dynamic took effect.
+    const auto bar1_marks = window["measures"][0]["markings"].elements();
+    const auto mf = loia::find_if(bar1_marks.begin(), bar1_marks.end(),
+                                  [](const Json &m) { return json_at(m, "type") == "dynamic" && json_at(m, "value") == "mf"; });
+    REQUIRE(mf != bar1_marks.end());
+    const auto prop_read = ok(
+        api, "score_query",
+        json_obj({{"document", doc}, {"mode", "properties"}, {"target", json_at(*mf, "id")}, {"props", music::json_array({"visible"})}}));
+    CHECK(json_at(prop_read["properties"][0], "value") == false);
+
+    // Decode-time marking errors report markings[i] and leave the score untouched.
+    const auto bad_op_key =
+        error(api, "score_write_phrase",
+              json_obj({{"document", doc},
+                        {"lanes", music::json_array({json_obj({{"measure", 1}, {"content", "A4:w"}})})},
+                        {"markings", music::json_array({json_obj({{"op", "add_marking"}, {"type", "mf"}, {"anchor", pos(1)}})})}}),
+              "InvalidArgument");
+    CHECK(music::json_sv(json_at(json_at(bad_op_key, "error"), "message")).starts_with("markings[0].op:"));
+
+    const auto bad_from_op = error(
+        api, "score_write_phrase",
+        json_obj({{"document", doc},
+                  {"lanes", music::json_array({json_obj({{"measure", 1}, {"content", "A4:w"}})})},
+                  {"markings", music::json_array({json_obj({{"type", "mf"}, {"anchor", json_obj({{"from_op", 0}, {"item", 0}})}})})}}),
+        "InvalidArgument");
+    CHECK(music::json_sv(json_at(json_at(bad_from_op, "error"), "message")).starts_with("markings[0].anchor:"));
+
+    // Engine-time marking failure rolls back both lanes and earlier markings atomically.
+    const auto rollback = error(api, "score_write_phrase",
+                                json_obj({{"document", doc},
+                                          {"lanes", music::json_array({json_obj({{"measure", 1}, {"content", "B4:w"}})})},
+                                          {"markings", music::json_array({json_obj({{"type", "arpeggio"}, {"anchor", pos(1)}}),
+                                                                          json_obj({{"type", "arpeggio"}, {"anchor", pos(1)}})})}}),
+                                "EditRejected");
+    CHECK(!json_at(rollback, "error").contains("op_index"));
+    // The engine names the failing marking by its index in the markings array, whichever check refuses it.
+    CHECK(music::json_sv(json_at(json_at(rollback, "error"), "message")).starts_with("markings[1]: "), "{}", music::dump_json(rollback));
+    const auto preflight =
+        error(api, "score_write_phrase",
+              json_obj({{"document", doc},
+                        {"lanes", music::json_array({json_obj({{"measure", 1}, {"content", "B4:w"}})})},
+                        {"markings", music::json_array({json_obj({{"type", "staccato"}, {"anchor", pos(1)}}),
+                                                        json_obj({{"type", "slur"}, {"start", pos(1)}, {"end", pos(2)}}),
+                                                        json_obj({{"type", "mf"}, {"anchor", pos(1)}, {"value", "pp"}})})}}),
+              "InvalidArgument");
+    CHECK(music::json_sv(json_at(json_at(preflight, "error"), "message")).starts_with("markings[2]: 'mf' already implies 'value'"), "{}",
+          music::dump_json(preflight));
+    CHECK(!json_at(preflight, "error").contains("op_index"));
+    const auto after = ok(api, "score_read_music", json_obj({{"document", doc}, {"count", 2}}));
+    CHECK(json_at(after, "revision") == rev);
+    CHECK(after["measures"][0]["voices"][0]["events"][0]["notes"][0]["concert"].str_or() == "C4");
+}
+
+TEST("HostApiTest/PhraseDefaultDurationLeadingTiesAndBoundaryTies") {
+    HostApiTest fx;
+    auto &api = fx.session();
+    const auto doc = short_score(api, 3);
+    const auto write = [&](int measure, loia::StrView content, const char *offset = nullptr) {
+        Json lane = json_obj({{"measure", measure}, {"content", content}});
+        if (offset) music::json_set(lane, "offset", offset);
+        return json_obj({{"document", doc}, {"lanes", music::json_array({lane})}});
+    };
+    const auto voice_line = [&](int measure) -> loia::String {
+        const auto read = ok(api, "score_read_music", json_obj({{"document", doc}, {"measure", measure}, {"count", 1}}));
+        const auto summary = music::json_sv(json_at(read, "summary"));
+        constexpr loia::StrView prefix = "  s1v1 ";
+        for (loia::usize at = 0; at < summary.size();) {
+            const auto end = summary.find('\n', at).value_or(summary.size());
+            const auto line = summary.substr(at, end - at);
+            if (line.starts_with(prefix)) return loia::String(line.substr(prefix.size()));
+            at = end + 1;
+        }
+        return {};
+    };
+    const auto revision = [&] { return json_at(ok(api, "score_outline", json_obj({{"document", doc}})), "revision"); };
+    const auto refused = [&](const Json &request, loia::StrView needle) {
+        const auto before = revision();
+        const auto failed = error(api, "score_write_phrase", request, "InvalidArgument");
+        const auto message = music::json_sv(json_at(json_at(failed, "error"), "message"));
+        CHECK(message.contains(needle), "{}", music::dump_json(failed));
+        CHECK(revision() == before);
+    };
+
+    // A leading tie after a default-duration event ties into the next event; only the shared pitches are tied.
+    ok(api, "score_write_phrase", write(1, "[C4 E4] ~C4 r:h"));
+    CHECK(voice_line(1) == "[C4~ E4]:1/4 ~C4:1/4 r:1/2", "{}", voice_line(1).c_str());
+    ok(api, "score_write_phrase", write(1, "[C4 E4 G4] ~[C4 E4] r:h"));
+    CHECK(voice_line(1) == "[C4~ E4~ G4]:1/4 [~C4 ~E4]:1/4 r:1/2", "{}", voice_line(1).c_str());
+
+    // "r ~C4" parses, and the rest breaks the tie whether or not the previous bar ends on the same pitch.
+    constexpr loia::StrView after_rest = "lane 0, item 1: the preceding event lacks the tied pitch";
+    refused(write(2, "r ~C4"), after_rest);
+    ok(api, "score_write_phrase", write(1, "r:h. C4"));
+    refused(write(2, "r ~C4"), after_rest);
+    CHECK(voice_line(2) == "r:1/1", "{}", voice_line(2).c_str());
+    // With no event before it in the lane, the tie needs a note in the score that ends where it starts.
+    refused(write(2, "~D4"), "lane 0, item 0: tie_from_prev needs a contiguous preceding note of the same pitch");
+    refused(write(2, "~C4", "1/4"), "lane 0, item 0: tie_from_prev needs a contiguous preceding note of the same pitch");
+    // Without the rest the same tie reaches back into bar 1.
+    ok(api, "score_write_phrase", write(2, "~C4 r r:h"));
+    CHECK(voice_line(1) == "r:3/4 C4~:1/4", "{}", voice_line(1).c_str());
+    CHECK(voice_line(2) == "~C4:1/4 r:1/4 r:1/2", "{}", voice_line(2).c_str());
+
+    // An outgoing tie on a lane's last event reaches the chord the score already holds after it.
+    ok(api, "score_write_phrase", write(3, "[G4 B4]:h r:h"));
+    refused(write(2, "E4~", "3/4"), "lane 0, item 0: the next chord has no note of the same pitch");
+    ok(api, "score_write_phrase", write(2, "G4~", "3/4"));
+    CHECK(voice_line(2) == "~C4:1/4 r:1/4 r:1/4 G4~:1/4", "{}", voice_line(2).c_str());
+    CHECK(voice_line(3) == "[~G4 B4]:1/2 r:1/2", "{}", voice_line(3).c_str());
+    // After a rest there is no chord to tie into.
+    refused(write(3, "B4~", "1/4"), "lane 0, item 0: a tie needs a next contiguous chord on the same track");
 }

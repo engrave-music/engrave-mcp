@@ -16,27 +16,36 @@ using loia::StrView;
 
 namespace {
 
-// A bare number is a 1-based bar or staff that the engine resolves when the operation runs.
+// A bare number is a 1-based bar, staff or part that the engine resolves when the operation runs.
+template <class Index>
+Result<engrave::Ref> number(JsonRef j, StrView path) {
+    auto n = edit_integer(j, path, {1, max_i32});
+    if (!n) return loia::Unexpected(loia::move(n.error()));
+    return engrave::Ref{Index{*n - 1}};
+}
+
 template <class Index>
 Result<engrave::Ref> ordinal(JsonRef j, StrView path, usize before) {
-    if (j.is_number()) {
-        auto n = edit_integer(j, path, {1, max_i32});
-        if (!n) return loia::Unexpected(loia::move(n.error()));
-        return engrave::Ref{Index{*n - 1}};
-    }
+    if (j.is_number()) return number<Index>(j, path);
     if (j.is_object() && j.contains("kind")) {
         return loia::Unexpected(field_error(path, "address not accepted", "a 1-based number, EID or {from_op,item}"));
     }
     return edit_ref(j, path, before);
 }
 
-Result<engrave::Ref> anchor(JsonRef j, StrView path, usize before) {
+// An object is a segment address when it has "kind", an earlier op's item when it has "from_op", and otherwise a
+// compact selector, which the engine resolves against the live score when the operation runs.
+Result<engrave::Ref> selector(JsonRef j, StrView path, usize before) {
     if (j.is_object() && !j.contains("kind") && !j.contains("from_op")) {
-        auto position = edit_relative(j, path);
-        if (!position) return loia::Unexpected(loia::move(position.error()));
-        return engrave::Ref{*position};
+        auto at = edit_element_at(j, path);
+        if (!at) return loia::Unexpected(loia::move(at.error()));
+        return engrave::Ref{loia::move(*at)};
     }
     return edit_ref(j, path, before);
+}
+
+loia::Unexpected<HostError> token_error(StrView path, const TokenError &error) {
+    return loia::Unexpected(field_error(path, error.reason, error.expected));
 }
 
 } // namespace
@@ -69,6 +78,63 @@ Result<engrave::RelativePosition> edit_relative(JsonRef j, StrView path) {
     return relative_from_wire(*wire);
 }
 
+Result<engrave::ElementAt> edit_element_at(JsonRef j, StrView path) {
+    auto wire = decode_as<ElementAtWire>(j, path);
+    if (!wire) return loia::Unexpected(loia::move(wire.error()));
+    auto at = element_at_from_wire(loia::move(*wire));
+    if (!at) return token_error(edit_child(path, "pitch"), at.error());
+    return loia::move(*at);
+}
+
+Result<engrave::Pitch> edit_pitch(JsonRef j, StrView path) {
+    if (j.is_number()) {
+        auto midi = edit_integer(j, path, op_int_range(OpFieldKind::PITCH));
+        if (!midi) return loia::Unexpected(loia::move(midi.error()));
+        return engrave::Pitch{*midi};
+    }
+    const auto token = j.try_str();
+    if (!token) return loia::Unexpected(field_error(path, "wrong type", "a MIDI number from 0 to 127 or a spelled pitch such as Eb4"));
+    auto spelled = parse_spelled_pitch(*token);
+    if (!spelled) return token_error(path, spelled.error());
+    return engrave::Pitch{.spelled = *spelled};
+}
+
+Result<engrave::Pitch> edit_entry_pitch(JsonRef j, StrView path) {
+    if (const auto token = j.try_str()) {
+        if (token->starts_with('d')) {
+            return loia::Unexpected(
+                field_error(path, "drum key not accepted", "a spelled pitch such as Eb4; enter drum keys with enter_drums"));
+        }
+        auto spelled = parse_spelled_pitch(*token);
+        if (!spelled) return token_error(path, spelled.error());
+        return engrave::Pitch{.spelled = *spelled};
+    }
+    if (!j.is_object()) return loia::Unexpected(field_error(path, "wrong type", "a spelled pitch such as Eb4 or {pitch, tpc?}"));
+    auto wire = decode_as<MidiNoteWire>(j, path);
+    if (!wire) return loia::Unexpected(loia::move(wire.error()));
+    return engrave::Pitch{wire->pitch, wire->tpc};
+}
+
+Result<engrave::DrumKey> edit_drum_key(JsonRef j, StrView path) {
+    if (j.is_number()) {
+        auto key = edit_integer(j, path, op_int_range(OpFieldKind::DRUM_KEY_LIST));
+        if (!key) return loia::Unexpected(loia::move(key.error()));
+        return engrave::DrumKey{*key};
+    }
+    const auto token = j.try_str();
+    if (!token) return loia::Unexpected(field_error(path, "wrong type", "a MIDI number from 0 to 127 or a drum key such as d36"));
+    auto key = parse_drum_key(*token);
+    if (!key) return token_error(path, key.error());
+    return engrave::DrumKey{*key};
+}
+
+Result<engrave::PitchDomain> edit_pitch_mode(JsonRef j, StrView path) {
+    const auto token = j.try_str();
+    const auto mode = token ? json_enum_find<args_wire::PitchModeWire>(*token) : loia::nullopt;
+    if (!mode) return loia::Unexpected(field_error(path, "invalid choice", "concert or written"));
+    return *mode == args_wire::PitchModeWire::WRITTEN ? engrave::PitchDomain::Written : engrave::PitchDomain::Concert;
+}
+
 Result<engrave::Ref> edit_ref(JsonRef j, StrView path, usize before) {
     if (j.is_string()) {
         auto id = decode_as<engrave::ElementId>(j, path);
@@ -94,7 +160,15 @@ Result<engrave::Ref> edit_ref_operand(JsonRef j, OpFieldKind kind, StrView path,
     switch (kind) {
         case OpFieldKind::MEASURE_REF: return ordinal<engrave::MeasureIndex>(j, path, before);
         case OpFieldKind::STAFF_REF: return ordinal<engrave::StaffIndex>(j, path, before);
-        case OpFieldKind::ANCHOR: return anchor(j, path, before);
+        // A part keeps the plain reference forms, so an address reports its own kind.
+        case OpFieldKind::PART_REF:
+        case OpFieldKind::PART_REF_LIST: return j.is_number() ? number<engrave::PartIndex>(j, path) : edit_ref(j, path, before);
+        case OpFieldKind::ANCHOR_OR_MEASURE: return j.is_number() ? number<engrave::MeasureIndex>(j, path) : selector(j, path, before);
+        // The engine decides which selector keys each operand admits.
+        case OpFieldKind::EDIT_REF:
+        case OpFieldKind::NOTE_REF:
+        case OpFieldKind::CHORD_REF:
+        case OpFieldKind::ANCHOR: return selector(j, path, before);
         default: return edit_ref(j, path, before);
     }
 }

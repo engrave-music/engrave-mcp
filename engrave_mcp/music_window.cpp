@@ -343,8 +343,14 @@ Json music_result(const engrave::MusicWindow &w, bool ids) {
     HashMap<loia::String, int> tuplets;
     for (const auto &s : w.staves) {
         const auto clef = s.clef.empty() ? loia::String{} : " clef=" + s.clef;
-        summary.append(loia::format("Staff {} {}{} time={} key={}\n", s.staff + 1, escape_text(s.part_name), clef,
-                                    format_fraction(s.time_sig, false), s.key));
+        loia::String transpose_str;
+        if (s.transpose.chromatic != 0) {
+            transpose_str = loia::format(" transpose={}", s.transpose.chromatic);
+        } else if (s.transpose.diatonic != 0) {
+            transpose_str = loia::format(" transpose={}/{}", s.transpose.diatonic, s.transpose.chromatic);
+        }
+        summary.append(loia::format("Staff {} {}{} time={} key={}{}\n", s.staff + 1, escape_text(s.part_name), clef,
+                                    format_fraction(s.time_sig, false), s.key, transpose_str));
         loia::JsonObject staff = loia::JsonObject::sorted();
         staff.set("staff", s.staff + 1);
         staff.set("part_name", s.part_name);
@@ -387,15 +393,16 @@ Json music_result(const engrave::MusicWindow &w, bool ids) {
         loia::JsonArray sig_changes_arr;
         sig_changes_arr.reserve(m.signature_changes.size());
         for (const auto &s : m.signature_changes) {
+            const auto offset = format_fraction(add(s.tick, {-m.measure.tick.num, m.measure.tick.den}));
             loia::JsonObject j = loia::JsonObject::sorted();
             j.set("type", s.type);
             j.set("tick", format_fraction(s.tick));
+            j.set("offset", offset);
             j.set("staff", detail::one_based(s.staff));
             j.set("key", s.key);
             j.set("bpm", s.bpm);
             j.set("text", s.text);
             if (ids && s.id) j.set("id", to_string(*s.id));
-            const auto offset = format_fraction(add(s.tick, {-m.measure.tick.num, m.measure.tick.den}));
             const auto tag = id_tag(s.id, ids);
             if (s.timesig) {
                 const auto ts = format_fraction(*s.timesig, false);
@@ -410,10 +417,9 @@ Json music_result(const engrave::MusicWindow &w, bool ids) {
             sig_changes_arr.emplace_back(loia::move(j));
         }
         bar.set("signature_changes", Json(loia::move(sig_changes_arr)));
-        // The repeat end closes the last voice line, or the Bar line when no voice is selected, never the marks line.
-        const auto repeat_end =
-            !m.repeat_end ? loia::String{} : (m.repeat_count > 2 ? loia::format(" :|x{}", m.repeat_count) : loia::String(" :|"));
-        if (m.voices.empty()) summary.append(repeat_end);
+        if (m.repeat_end) {
+            summary.append(m.repeat_count > 2 ? loia::format(" :|x{}", m.repeat_count) : loia::String(" :|"));
+        }
         if (!m.markings.empty()) {
             loia::JsonArray markings_arr;
             markings_arr.reserve(m.markings.size());
@@ -501,7 +507,6 @@ Json music_result(const engrave::MusicWindow &w, bool ids) {
             voices_arr.emplace_back(loia::move(voice_obj));
         }
         bar.set("voices", Json(loia::move(voices_arr)));
-        if (!m.voices.empty()) summary.append(repeat_end);
         summary.append("\n");
         measures_arr.emplace_back(loia::move(bar));
     }

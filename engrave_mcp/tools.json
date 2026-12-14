@@ -200,6 +200,11 @@
               "maxLength": 32,
               "type": "string"
             },
+            "from_offset": {
+              "description": "Bar-local offset bound, applied in every bar; not with ticks.",
+              "maxLength": 42,
+              "type": "string"
+            },
             "from_tick": {
               "description": "Exact whole-note fraction, e.g. 3/8.",
               "maxLength": 42,
@@ -237,6 +242,11 @@
               "maxLength": 32,
               "type": "string"
             },
+            "to_offset": {
+              "description": "Bar-local offset bound, applied in every bar; not with ticks.",
+              "maxLength": 42,
+              "type": "string"
+            },
             "to_tick": {
               "description": "Exact whole-note fraction, e.g. 3/8.",
               "maxLength": 42,
@@ -271,7 +281,7 @@
               "type": "object"
             }
           ],
-          "description": "Persistent EID or layout address."
+          "description": "EID, {measure,...} selector or layout address."
         }
       },
       "required": [
@@ -350,7 +360,7 @@
       "openWorldHint": false,
       "readOnlyHint": false
     },
-    "description": "Apply a batch atomically by default. Use runtime_info scope ops for operation shapes. excerpt scopes the batch to one excerpt. Bar, staff and voice numbers are 1-based and resolve when their op runs. A position is a compact {measure,staff?,voice?,offset?} with a bar-local offset, or a segment address with a score-wide tick; {from_op,item} names an item an earlier op created.",
+    "description": "Apply a batch atomically by default. Use runtime_info scope ops for operation shapes and add_marking vocabulary. excerpt scopes the batch to one excerpt. Bar, staff, voice, part and note numbers are 1-based and resolve when their op runs. A position is a compact {measure,staff?,voice?,offset?} with a bar-local offset, or a segment address with a score-wide tick. An element operand also takes a selector {measure,staff?,voice?,offset?,note?|pitch?,type?,index?}: the chord or rest at that onset, one of its notes, or the index-th attached element of a type. {from_op,item} names an item an earlier op created.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -384,6 +394,11 @@
               },
               "anchor": {
                 "anyOf": [
+                  {
+                    "maximum": 2147483647,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
                   {
                     "maxLength": 32,
                     "type": "string"
@@ -479,7 +494,7 @@
                     "type": "object"
                   }
                 ],
-                "description": "Position, EID or {from_op,item}."
+                "description": "Position, EID or {from_op,item}. add_marking barline: bar number."
               },
               "at": {
                 "anyOf": [
@@ -588,7 +603,7 @@
                     "type": "object"
                   }
                 ],
-                "description": "insert_measures: as measure. add_part: part EID or {from_op,item}."
+                "description": "insert_measures: as measure. add_part: as part."
               },
               "chord_rest": {
                 "anyOf": [
@@ -600,7 +615,7 @@
                     "type": "object"
                   }
                 ],
-                "description": "EID, segment address or {from_op,item}."
+                "description": "EID, {measure,...} selector, segment address or {from_op,item}."
               },
               "clef": {
                 "maxLength": 4096,
@@ -625,6 +640,157 @@
                   {
                     "type": "boolean"
                   },
+                  {
+                    "maximum": 2147483647,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  {
+                    "maxLength": 32,
+                    "type": "string"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "measure": {
+                        "maximum": 2147483647,
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "note": {
+                        "maximum": 2147483647,
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "offset": {
+                        "maxLength": 42,
+                        "type": "string"
+                      },
+                      "pitch": {
+                        "anyOf": [
+                          {
+                            "maximum": 127,
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          {
+                            "maxLength": 6,
+                            "type": "string"
+                          }
+                        ]
+                      },
+                      "staff": {
+                        "maximum": 2147483647,
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "voice": {
+                        "maximum": 4,
+                        "minimum": 1,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "measure"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "kind": {
+                        "enum": [
+                          "segment"
+                        ],
+                        "type": "string"
+                      },
+                      "measure": {
+                        "maxLength": 32,
+                        "type": "string"
+                      },
+                      "segment_kind": {
+                        "maxLength": 128,
+                        "type": "string"
+                      },
+                      "staff": {
+                        "maximum": 2147483647,
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "tick": {
+                        "maxLength": 42,
+                        "type": "string"
+                      },
+                      "voice": {
+                        "maximum": 4,
+                        "minimum": 1,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "measure",
+                      "staff",
+                      "voice",
+                      "tick",
+                      "segment_kind"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "from_op": {
+                        "maximum": 1023,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "item": {
+                        "maximum": 65535,
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "from_op",
+                      "item"
+                    ],
+                    "type": "object"
+                  }
+                ],
+                "description": "set_repeat_barlines: flag. Lines: as start, or a bar number to reach that bar's end."
+              },
+              "end_note": {
+                "anyOf": [
+                  {
+                    "maxLength": 32,
+                    "type": "string"
+                  },
+                  {
+                    "type": "object"
+                  }
+                ],
+                "description": "EID, {measure,...} selector, segment address or {from_op,item}."
+              },
+              "endings": {
+                "items": {
+                  "maximum": 1024,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "event_end": {
+                "description": "Exact whole-note fraction, e.g. 3/8.",
+                "maxLength": 42,
+                "type": "string"
+              },
+              "excerpt": {
+                "maxLength": 32,
+                "type": "string"
+              },
+              "first": {
+                "anyOf": [
                   {
                     "maximum": 2147483647,
                     "minimum": 1,
@@ -725,112 +891,7 @@
                     "type": "object"
                   }
                 ],
-                "description": "set_repeat_barlines: flag. add_spanner: as anchor. add_spanner_to_bar_end: as measure."
-              },
-              "end_note": {
-                "anyOf": [
-                  {
-                    "maxLength": 32,
-                    "type": "string"
-                  },
-                  {
-                    "type": "object"
-                  }
-                ],
-                "description": "EID, segment address or {from_op,item}."
-              },
-              "endings": {
-                "items": {
-                  "maximum": 1024,
-                  "minimum": 1,
-                  "type": "integer"
-                },
-                "type": "array"
-              },
-              "event_end": {
-                "description": "Exact whole-note fraction, e.g. 3/8.",
-                "maxLength": 42,
-                "type": "string"
-              },
-              "excerpt": {
-                "maxLength": 32,
-                "type": "string"
-              },
-              "first": {
-                "anyOf": [
-                  {
-                    "maximum": 2147483647,
-                    "minimum": 1,
-                    "type": "integer"
-                  },
-                  {
-                    "maxLength": 32,
-                    "type": "string"
-                  },
-                  {
-                    "additionalProperties": false,
-                    "properties": {
-                      "kind": {
-                        "enum": [
-                          "segment"
-                        ],
-                        "type": "string"
-                      },
-                      "measure": {
-                        "maxLength": 32,
-                        "type": "string"
-                      },
-                      "segment_kind": {
-                        "maxLength": 128,
-                        "type": "string"
-                      },
-                      "staff": {
-                        "maximum": 2147483647,
-                        "minimum": 1,
-                        "type": "integer"
-                      },
-                      "tick": {
-                        "maxLength": 42,
-                        "type": "string"
-                      },
-                      "voice": {
-                        "maximum": 4,
-                        "minimum": 1,
-                        "type": "integer"
-                      }
-                    },
-                    "required": [
-                      "kind",
-                      "measure",
-                      "staff",
-                      "voice",
-                      "tick",
-                      "segment_kind"
-                    ],
-                    "type": "object"
-                  },
-                  {
-                    "additionalProperties": false,
-                    "properties": {
-                      "from_op": {
-                        "maximum": 1023,
-                        "minimum": 0,
-                        "type": "integer"
-                      },
-                      "item": {
-                        "maximum": 65535,
-                        "minimum": 0,
-                        "type": "integer"
-                      }
-                    },
-                    "required": [
-                      "from_op",
-                      "item"
-                    ],
-                    "type": "object"
-                  }
-                ],
-                "description": "remove_measures: as measure. add_tuplet: as target."
+                "description": "remove_measures: as measure. add_tuplet: chord or rest position, EID or {from_op,item}."
               },
               "first_measure": {
                 "anyOf": [
@@ -876,15 +937,24 @@
                 "type": "integer"
               },
               "keys": {
+                "description": "MIDI numbers or drum keys, e.g. d36.",
                 "items": {
-                  "maximum": 127,
-                  "minimum": 0,
-                  "type": "integer"
+                  "anyOf": [
+                    {
+                      "maximum": 127,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    {
+                      "maxLength": 6,
+                      "type": "string"
+                    }
+                  ]
                 },
                 "type": "array"
               },
               "kind": {
-                "description": "Measure kind (Measure|VBox|HBox|TBox|FBox), layout break (line|page|section|nobreak), or grace kind (acciac|appog|grace4|grace16|grace32|after8|after16|after32).",
+                "description": "Measure kind (Measure|VBox|HBox|TBox|FBox), layout break (line|page|section|nobreak), grace kind (acciac|appog|grace4|grace16|grace32|after8|after16|after32), or add_marking text kind.",
                 "maxLength": 4096,
                 "type": "string"
               },
@@ -898,6 +968,34 @@
                   {
                     "maxLength": 32,
                     "type": "string"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "measure": {
+                        "maximum": 2147483647,
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "offset": {
+                        "maxLength": 42,
+                        "type": "string"
+                      },
+                      "staff": {
+                        "maximum": 2147483647,
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "voice": {
+                        "maximum": 4,
+                        "minimum": 1,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "measure"
+                    ],
+                    "type": "object"
                   },
                   {
                     "additionalProperties": false,
@@ -962,7 +1060,7 @@
                     "type": "object"
                   }
                 ],
-                "description": "remove_measures: as measure. add_tuplet: as target."
+                "description": "remove_measures: as measure. add_tuplet: chord or rest position, EID or {from_op,item}."
               },
               "last_measure": {
                 "anyOf": [
@@ -1032,6 +1130,11 @@
                 ],
                 "description": "Bar number, measure EID or {from_op,item}."
               },
+              "melisma": {
+                "description": "Exact whole-note fraction, e.g. 3/8.",
+                "maxLength": 42,
+                "type": "string"
+              },
               "normal": {
                 "maximum": 1024,
                 "minimum": 1,
@@ -1047,7 +1150,7 @@
                     "type": "object"
                   }
                 ],
-                "description": "EID, segment address or {from_op,item}."
+                "description": "EID, {measure,...} selector, segment address or {from_op,item}."
               },
               "on": {
                 "type": "boolean"
@@ -1077,6 +1180,7 @@
                   "add_tuplet",
                   "add_text",
                   "add",
+                  "add_marking",
                   "add_spanner_to_bar_end",
                   "set_repeat_barlines",
                   "add_volta",
@@ -1085,8 +1189,16 @@
                 ],
                 "type": "string"
               },
+              "ornament": {
+                "type": "boolean"
+              },
               "part": {
                 "anyOf": [
+                  {
+                    "maximum": 2147483647,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
                   {
                     "maxLength": 32,
                     "type": "string"
@@ -1112,11 +1224,16 @@
                     "type": "object"
                   }
                 ],
-                "description": "Part EID or {from_op,item}."
+                "description": "Part number, part EID or {from_op,item}."
               },
               "parts": {
                 "items": {
                   "anyOf": [
+                    {
+                      "maximum": 2147483647,
+                      "minimum": 1,
+                      "type": "integer"
+                    },
                     {
                       "maxLength": 32,
                       "type": "string"
@@ -1142,34 +1259,59 @@
                       "type": "object"
                     }
                   ],
-                  "description": "Part EID or {from_op,item}."
+                  "description": "Part number, part EID or {from_op,item}."
                 },
                 "type": "array"
               },
               "pitch": {
-                "maximum": 127,
-                "minimum": 0,
-                "type": "integer"
+                "anyOf": [
+                  {
+                    "maximum": 127,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "maxLength": 6,
+                    "type": "string"
+                  }
+                ],
+                "description": "MIDI number or spelled pitch, e.g. Eb4."
+              },
+              "pitch_mode": {
+                "enum": [
+                  "concert",
+                  "written"
+                ],
+                "type": "string"
               },
               "pitches": {
+                "description": "Spelled pitches, e.g. Eb4, or {pitch,tpc?}.",
                 "items": {
-                  "additionalProperties": false,
-                  "properties": {
-                    "pitch": {
-                      "maximum": 127,
-                      "minimum": 0,
-                      "type": "integer"
+                  "anyOf": [
+                    {
+                      "maxLength": 6,
+                      "type": "string"
                     },
-                    "tpc": {
-                      "maximum": 40,
-                      "minimum": -8,
-                      "type": "integer"
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "pitch": {
+                          "maximum": 127,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "tpc": {
+                          "maximum": 40,
+                          "minimum": -8,
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "pitch"
+                      ],
+                      "type": "object"
                     }
-                  },
-                  "required": [
-                    "pitch"
-                  ],
-                  "type": "object"
+                  ]
                 },
                 "type": "array"
               },
@@ -1183,7 +1325,7 @@
                     "type": "object"
                   }
                 ],
-                "description": "EID, segment address or {from_op,item}."
+                "description": "EID, {measure,...} selector, segment address or {from_op,item}."
               },
               "property": {
                 "maxLength": 4096,
@@ -1288,9 +1430,27 @@
                         "minimum": 1,
                         "type": "integer"
                       },
+                      "note": {
+                        "maximum": 2147483647,
+                        "minimum": 1,
+                        "type": "integer"
+                      },
                       "offset": {
                         "maxLength": 42,
                         "type": "string"
+                      },
+                      "pitch": {
+                        "anyOf": [
+                          {
+                            "maximum": 127,
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          {
+                            "maxLength": 6,
+                            "type": "string"
+                          }
+                        ]
                       },
                       "staff": {
                         "maximum": 2147483647,
@@ -1371,9 +1531,21 @@
                     "type": "object"
                   }
                 ],
-                "description": "set_repeat_barlines: flag. Spanners: as anchor."
+                "description": "set_repeat_barlines: flag. Lines: as anchor; note or pitch picks a glissando note."
               },
               "style": {
+                "maxLength": 4096,
+                "type": "string"
+              },
+              "subtype": {
+                "maxLength": 4096,
+                "type": "string"
+              },
+              "syllabic": {
+                "maxLength": 4096,
+                "type": "string"
+              },
+              "symbol": {
                 "maxLength": 4096,
                 "type": "string"
               },
@@ -1387,7 +1559,7 @@
                     "type": "object"
                   }
                 ],
-                "description": "EID, segment address or {from_op,item}."
+                "description": "EID, {measure,...} selector, segment address or {from_op,item}."
               },
               "text": {
                 "maxLength": 65536,
@@ -1426,7 +1598,12 @@
                     "type": "null"
                   }
                 ],
-                "description": "Native JSON value for the property or style."
+                "description": "Native JSON value for the property or style. add_marking: token."
+              },
+              "verse": {
+                "maximum": 64,
+                "minimum": 1,
+                "type": "integer"
               }
             },
             "required": [
@@ -1780,7 +1957,7 @@
       "openWorldHint": false,
       "readOnlyHint": false
     },
-    "description": "Enter one or more musical lanes together in an atomic edit.",
+    "description": "Enter one or more musical lanes and optional markings together in an atomic edit.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -1802,7 +1979,7 @@
             "additionalProperties": false,
             "properties": {
               "content": {
-                "description": "Give each lane a whitespace-separated content string. Use Eb4, F#5 or C###4 for pitches (up to three # or b), d36 for a drum key (0 through 127), r for a rest, and [C4 E4 G4] for a chord. Use [C4~ E4] for selective ties and ~ after a note or chord for a full tie (rests and graces cannot be tied). Duration suffixes are :w :h :q :e :s :32 :64 (whole through 64th), with up to two dots (:q. or :h..), or positive fractions such as :3/8 whose reduced denominator is a power of two up to 1024 (use tuplets for triplets). Main events default to :q. Use | to check a measure boundary and 3:2(A4:e G4:e F4:e) for an actual:normal tuplet. Attach before-graces as acciac(D5) appog(E5) grace4(F5) grace16(G5) grace32(A5) before a main chord and after-graces as after8(D5) after16(E5) after32(F5) after it. Each grace accepts a single note or bracketed chord and an optional duration suffix. Numbered kinds default to and require the reciprocal of their number (1/4, 1/8, 1/16 or 1/32). The two unnumbered kinds default to 1/8 and accept any standard note value up to 1/4.",
+                "description": "Give each lane a whitespace-separated content string. Use Eb4, F#5 or C###4 for pitches (up to three # or b), d36 for a drum key (0 through 127), r for a rest, and [C4 E4 G4] for a chord. Use [C4~ E4] for selective outgoing ties, ~ after a note or chord for a full outgoing tie, and leading ~ (~C4, [~C4 E4], ~[C4 E4]) for incoming ties from the preceding event (rests and graces cannot be tied). Duration suffixes are :w :h :q :e :s :32 :64 (whole through 64th), with up to two dots (:q. or :h..), or positive fractions such as :3/8 whose reduced denominator is a power of two up to 1024 (use tuplets for triplets). Main events default to :q. Use | to check a measure boundary, @<fraction> (e.g. @1/4) to seek forward to a bar-local offset, and 3:2(A4:e G4:e F4:e) for an actual:normal tuplet (tuplets may nest). Append (elapsed=<fraction>) after an event to assert its elapsed duration. Attach before-graces as acciac(D5) appog(E5) grace4(F5) grace16(G5) grace32(A5) before a main chord and after-graces as after8(D5) after16(E5) after32(F5) after it. Each grace accepts a single note or bracketed chord and an optional duration suffix. Numbered kinds default to and require the reciprocal of their number (1/4, 1/8, 1/16 or 1/32). The two unnumbered kinds default to 1/8 and accept any standard note value up to 1/4. Pass companion markings in the top-level markings array to attach dynamics, articulations, lyrics, slurs and other markings atomically after lanes.",
                 "maxLength": 65536,
                 "type": "string"
               },
@@ -1841,6 +2018,150 @@
             "type": "object"
           },
           "minItems": 1,
+          "type": "array"
+        },
+        "markings": {
+          "description": "Optional add_marking objects (without op) applied atomically after lanes. Use {measure,staff?,voice?,offset?}, EID, or bar number (for barline or line end). See runtime_info scope ops for vocabulary.",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "anchor": {
+                "anyOf": [
+                  {
+                    "maximum": 2147483647,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  {
+                    "maxLength": 32,
+                    "type": "string"
+                  },
+                  {
+                    "type": "object"
+                  }
+                ]
+              },
+              "clef": {
+                "maxLength": 4096,
+                "type": "string"
+              },
+              "end": {
+                "anyOf": [
+                  {
+                    "maximum": 2147483647,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  {
+                    "maxLength": 32,
+                    "type": "string"
+                  },
+                  {
+                    "type": "object"
+                  }
+                ]
+              },
+              "kind": {
+                "maxLength": 4096,
+                "type": "string"
+              },
+              "melisma": {
+                "maxLength": 42,
+                "type": "string"
+              },
+              "ornament": {
+                "type": "boolean"
+              },
+              "props": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "name": {
+                      "maxLength": 4096,
+                      "type": "string"
+                    },
+                    "value": {
+                      "anyOf": [
+                        {
+                          "type": "boolean"
+                        },
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "items": {
+                            "type": "integer"
+                          },
+                          "type": "array"
+                        },
+                        {
+                          "type": "object"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "Native JSON value for the property or style."
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "start": {
+                "anyOf": [
+                  {
+                    "maxLength": 32,
+                    "type": "string"
+                  },
+                  {
+                    "type": "object"
+                  }
+                ]
+              },
+              "subtype": {
+                "maxLength": 4096,
+                "type": "string"
+              },
+              "syllabic": {
+                "maxLength": 4096,
+                "type": "string"
+              },
+              "symbol": {
+                "maxLength": 4096,
+                "type": "string"
+              },
+              "text": {
+                "maxLength": 65536,
+                "type": "string"
+              },
+              "type": {
+                "maxLength": 4096,
+                "type": "string"
+              },
+              "value": {
+                "maxLength": 4096,
+                "type": "string"
+              },
+              "verse": {
+                "maximum": 64,
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          "maxItems": 1024,
           "type": "array"
         }
       },

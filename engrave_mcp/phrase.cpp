@@ -6,6 +6,7 @@ import engrave_mcp.types;
 import loia.containers.seq;
 import loia.core;
 import loia.json;
+import loia.mem;
 import loia.text;
 
 namespace music::api {
@@ -47,8 +48,23 @@ struct Dsl {
         for (auto token = peek(); !token.empty(); token = peek()) {
             item_index = items.size();
             member_index.reset();
+            if (item_index == 0 && is_voice_prefix(token)) {
+                return fail_note(token, "voice prefix belongs on the lane's staff and voice fields, not inside content");
+            }
+            if (source.starts_with(":|")) {
+                return fail_note(":|", "repeat barlines use score_edit set_repeat_barlines, not phrase content");
+            }
+            if (token == "repeat" && followed_by(token, '(')) {
+                return fail_note("repeat(",
+                                 "measure repeats (repeat(n)) cannot be written in score_write_phrase; enter the repeated notes directly");
+            }
             if (take('|')) {
                 items.emplace_back(BarCheck{});
+            } else if (take('@')) {
+                const auto off_token = next();
+                const auto off = fraction(off_token);
+                if (!off) return fail(off_token, "invalid offset", "a nonnegative fraction such as 0 or 1/4");
+                items.emplace_back(OffsetSeek{*off});
             } else if (is_tuplet_count(token)) {
                 auto group = tuplet();
                 if (!group) return loia::Unexpected(loia::move(group.error()));
@@ -64,7 +80,8 @@ struct Dsl {
 
 private:
     static constexpr StrView whitespace = " \t\r\n";
-    static constexpr StrView punctuation = "[]():~|";
+    static constexpr StrView punctuation = "[]():~|@";
+    static constexpr int max_tuplet_depth = 8;
 
     StrView source;
     loia::String path;
@@ -73,7 +90,7 @@ private:
 
     static loia::String escape_token(StrView token) { return escape_text(utf8_abbrev(token, 32), '\''); }
 
-    loia::Unexpected<HostError> fail(StrView token, StrView reason, StrView expected) const {
+    loia::String format_where(StrView token) const {
         loia::String where = loia::format("item {}", item_index);
         if (member_index) loia::format_to(where, ", member {}", *member_index);
         if (token.empty()) {
@@ -81,14 +98,39 @@ private:
         } else {
             loia::format_to(where, ", token '{}'", escape_token(token));
         }
-        return loia::Unexpected(detail::invalid_error(loia::format("{} ({}): {}; expected {}", path, where, reason, expected)));
+        return where;
+    }
+
+    loia::Unexpected<HostError> fail(StrView token, StrView reason, StrView expected) const {
+        return loia::Unexpected(
+            detail::invalid_error(loia::format("{} ({}): {}; expected {}", path, format_where(token), reason, expected)));
+    }
+
+    loia::Unexpected<HostError> fail_note(StrView token, StrView note) const {
+        return loia::Unexpected(detail::invalid_error(loia::format("{} ({}): {}", path, format_where(token), note)));
     }
 
     StrView peek() {
         source.remove_prefix(source.find_first_not_of(whitespace).value_or(source.size()));
         if (source.empty()) return {};
         if (punctuation.contains(source.front())) return source.substr(0, 1);
-        return source.substr(0, source.find_first_of(" \t\r\n[]():~|").value_or(source.size()));
+        return source.substr(0, source.find_first_of(" \t\r\n[]():~|@").value_or(source.size()));
+    }
+
+    bool followed_by(StrView token, char c) const {
+        auto rest = source.substr(token.size());
+        rest.remove_prefix(rest.find_first_not_of(whitespace).value_or(rest.size()));
+        return !rest.empty() && rest.front() == c;
+    }
+
+    static bool is_voice_prefix(StrView token) {
+        if (!token.starts_with('s')) return false;
+        usize i = 1;
+        while (i < token.size() && token[i] >= '0' && token[i] <= '9') ++i;
+        if (i == 1 || i >= token.size() || token[i] != 'v') return false;
+        const usize v_start = ++i;
+        while (i < token.size() && token[i] >= '0' && token[i] <= '9') ++i;
+        return i > v_start && i == token.size();
     }
 
     StrView next() {
@@ -100,6 +142,12 @@ private:
     bool take(char c) {
         const auto token = peek();
         if (token.size() != 1 || token.front() != c) return false;
+        source.remove_prefix(1);
+        return true;
+    }
+
+    bool take_adjacent(char c) {
+        if (source.empty() || source.front() != c) return false;
         source.remove_prefix(1);
         return true;
     }
@@ -122,32 +170,28 @@ private:
 
     Result<EntryPitch> pitch(StrView token) const {
         if (token.starts_with('d')) {
-            const auto key = decimal(token.substr(1));
-            if (!key || *key < 0 || *key > 127) return fail(token, "invalid drum key", "a canonical decimal integer from d0 to d127");
+            const auto key = detail::parse_drum_key(token);
+            if (!key) return fail(token, key.error().reason, key.error().expected);
             return DrumKey{*key};
         }
         constexpr StrView names = "CDEFGAB";
-        const auto step = token.empty() ? loia::nullopt : names.find(token.front());
-        if (!step) return fail(token, "invalid pitch", "a spelled pitch such as Eb4, drum d36, or rest r");
-        auto spelling = token.substr(1);
-        int alter = 0;
-        if (spelling.starts_with('#') || spelling.starts_with('b')) {
-            const char accidental = spelling.front();
-            while (spelling.starts_with(accidental)) {
-                alter += accidental == '#' ? 1 : -1;
-                spelling.remove_prefix(1);
-            }
+        if (token.empty() || !names.contains(token.front())) {
+            return fail(token, "invalid pitch", "a spelled pitch such as Eb4, drum d36, or rest r");
         }
-        const auto octave = decimal(spelling);
-        if (!octave) return fail(token, "invalid octave", "a canonical decimal integer after the pitch letter and accidentals");
-        if (alter < -3 || alter > 3 || *octave < -2 || *octave > 10) {
-            return fail(token, "invalid pitch", "at most three sharps or flats and an octave from -2 to 10");
-        }
-        return SpelledPitch{static_cast<StepName>(*step), alter, *octave};
+        const auto spelled = detail::parse_spelled_pitch(token);
+        if (!spelled) return fail(token, spelled.error().reason, spelled.error().expected);
+        return *spelled;
     }
 
     Result<Fraction> duration(int default_denominator) {
-        if (!take(':')) return Fraction{1, default_denominator};
+        // Looking for the suffix skips whitespace; an event without one keeps it, so a following "~" stays a
+        // separate leading tie instead of becoming this event's adjacent trailing tie.
+        const auto before = source;
+        if (peek() != ":" || source.starts_with(":|")) {
+            source = before;
+            return Fraction{1, default_denominator};
+        }
+        source.remove_prefix(1);
         const auto token = next();
         auto name = token;
         int dots = 0;
@@ -176,13 +220,18 @@ private:
 
     Result<PhraseEvent> chord(int default_denominator, bool allow_tie = true) {
         PhraseEvent result;
+        const bool leading_tie = take('~');
+        if (leading_tie && !allow_tie) return fail("~", "invalid tie", "no tie on a grace note or chord");
         const bool bracket = take('[');
         do {
+            const bool member_incoming = bracket ? take('~') : false;
+            if (member_incoming && !allow_tie) return fail("~", "invalid tie", "no tie on a grace note or chord");
             const auto token = next();
             if (bracket && token.empty()) return fail(token, "unclosed chord", "a chord member or ']'");
+            if (token == "@") return fail(token, "invalid offset jump", "offset jumps (@...) are only allowed between top-level items");
             if (token == "r") {
                 if (bracket) return fail(token, "invalid chord member", "a spelled pitch or drum key");
-                if (take('~')) return fail("~", "invalid tie", "a note or chord; rests cannot be tied");
+                if (leading_tie || take_adjacent('~')) return fail("~", "invalid tie", "a note or chord; rests cannot be tied");
                 break;
             }
             auto member = pitch(token);
@@ -190,17 +239,17 @@ private:
             if (!result.notes.empty() && result.notes.front().pitch.index() != member->index()) {
                 return fail(token, "mixed chord", "all spelled pitches or all drum keys");
             }
-            const bool tied = take('~');
+            const bool tied = take_adjacent('~');
             if (tied && !allow_tie) return fail("~", "invalid tie", "no tie on a grace note or chord");
-            result.notes.push_back({*member, tied});
+            result.notes.push_back(PhraseNote{.pitch = *member, .tie_to_next = tied, .tie_from_prev = leading_tie || member_incoming});
         } while (bracket && !take(']'));
 
-        const bool chord_tie = bracket && take('~');
+        const bool chord_tie = bracket && take_adjacent('~');
         if (chord_tie && !allow_tie) return fail("~", "invalid tie", "no tie on a grace note or chord");
         auto written_duration = duration(default_denominator);
         if (!written_duration) return loia::Unexpected(loia::move(written_duration.error()));
         result.written_duration = *written_duration;
-        const bool trailing_tie = take('~');
+        const bool trailing_tie = take_adjacent('~');
         if (trailing_tie) {
             if (!allow_tie) return fail("~", "invalid tie", "no tie on a grace note or chord");
             if (result.notes.empty()) return fail("~", "invalid tie", "a note or chord; rests cannot be tied");
@@ -231,6 +280,14 @@ private:
     }
 
     Result<PhraseEvent> event() {
+        const auto head = peek();
+        if (source.starts_with(":|")) {
+            return fail_note(":|", "repeat barlines use score_edit set_repeat_barlines, not phrase content");
+        }
+        if (head == "repeat" && followed_by(head, '(')) {
+            return fail_note("repeat(",
+                             "measure repeats (repeat(n)) cannot be written in score_write_phrase; enter the repeated notes directly");
+        }
         auto before = graces(false);
         if (!before) return loia::Unexpected(loia::move(before.error()));
         auto result = chord(4);
@@ -239,10 +296,22 @@ private:
         auto after = graces(true);
         if (!after) return loia::Unexpected(loia::move(after.error()));
         result->after = loia::move(*after);
+        if (take('(')) {
+            const auto spec = next();
+            const auto value = spec.starts_with("elapsed=") ? fraction(spec.substr(8)) : loia::nullopt;
+            if (!value || !value->num) {
+                return fail(spec, "invalid elapsed annotation", "elapsed=<positive fraction> such as (elapsed=1/24)");
+            }
+            if (auto close = expect(')'); !close) return loia::Unexpected(loia::move(close.error()));
+            result->expected_elapsed = *value;
+        }
         return result;
     }
 
-    Result<TupletGroup> tuplet() {
+    Result<TupletGroup> tuplet(int depth = 1) {
+        if (depth > max_tuplet_depth) {
+            return fail(peek(), "tuplet nesting too deep", "at most 8 nested tuplet levels");
+        }
         auto actual = tuplet_count();
         if (!actual) return loia::Unexpected(loia::move(actual.error()));
         if (auto separator = expect(':'); !separator) return loia::Unexpected(loia::move(separator.error()));
@@ -250,17 +319,25 @@ private:
         if (!normal) return loia::Unexpected(loia::move(normal.error()));
         if (auto open = expect('('); !open) return loia::Unexpected(loia::move(open.error()));
         TupletGroup result{*actual, *normal, {}};
-        if (const auto token = peek(); token == ")") return fail(token, "empty tuplet", "a note, chord, or rest");
+        if (const auto token = peek(); token == ")") return fail(token, "empty tuplet", "a note, chord, or rest (or nested tuplet)");
+        const auto prev_member = member_index;
         while (!take(')')) {
             member_index = result.members.size();
             const auto token = peek();
             if (token.empty()) return fail(token, "unclosed tuplet", "')'");
-            if (is_tuplet_count(token) || token == "|") return fail(token, "invalid tuplet member", "a note, chord, or rest");
-            auto entry = event();
-            if (!entry) return loia::Unexpected(loia::move(entry.error()));
-            result.members.push_back(loia::move(*entry));
+            if (token == "|") return fail(token, "invalid tuplet member", "a note, chord, or rest (or nested tuplet)");
+            if (token == "@") return fail(token, "invalid offset jump", "offset jumps (@...) are only allowed outside tuplets");
+            if (is_tuplet_count(token)) {
+                auto inner = tuplet(depth + 1);
+                if (!inner) return loia::Unexpected(loia::move(inner.error()));
+                result.members.emplace_back(loia::make_arc<const TupletGroup>(loia::move(*inner)));
+            } else {
+                auto entry = event();
+                if (!entry) return loia::Unexpected(loia::move(entry.error()));
+                result.members.emplace_back(loia::move(*entry));
+            }
         }
-        member_index.reset();
+        member_index = prev_member;
         return result;
     }
 };
@@ -286,14 +363,24 @@ Result<PhraseLane> lane(const Json &j, const loia::String &path) {
 }
 } // namespace
 
-Result<engrave::Phrase> decode_phrase(loia::Span<const Json> lanes, engrave::ScoreSel score) {
-    engrave::Phrase phrase{score, {}};
+Result<engrave::Phrase> decode_phrase(loia::Span<const Json> lanes, engrave::ScoreSel score, loia::Span<const Json> markings,
+                                      const ValueCatalogue &catalogue) {
+    engrave::Phrase phrase{score, {}, {}};
     if (lanes.empty()) return reject("lanes", "at least one lane");
+    if (markings.size() > batch_max_ops) {
+        return loia::Unexpected(detail::invalid_error(loia::format("markings must be an array of at most {} markings", batch_max_ops)));
+    }
     phrase.lanes.reserve(lanes.size());
     for (usize i = 0; i < lanes.size(); ++i) {
         auto parsed = lane(lanes[i], loia::format("lanes[{}]", i));
         if (!parsed) return loia::Unexpected(loia::move(parsed.error()));
         phrase.lanes.push_back(loia::move(*parsed));
+    }
+    phrase.markings.reserve(markings.size());
+    for (usize i = 0; i < markings.size(); ++i) {
+        auto mark = decode_add_marking(markings[i], loia::format("markings[{}]", i), catalogue, 0);
+        if (!mark) return loia::Unexpected(loia::move(mark.error()));
+        phrase.markings.push_back(loia::move(*mark));
     }
     return phrase;
 }

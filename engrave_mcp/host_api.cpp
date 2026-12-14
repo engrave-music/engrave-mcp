@@ -235,13 +235,26 @@ Result<Json> run_checkpoint_op(loia::StrView name, engrave::Document &doc, const
 
 const char *default_op_field_doc(OpFieldKind kind) {
     switch (kind) {
-        case OpFieldKind::EDIT_REF: return "EID, segment address or {from_op,item}";
-        case OpFieldKind::PART_REF: return "part EID or {from_op,item}";
+        case OpFieldKind::EDIT_REF:
+            return "EID, selector {measure, offset?, staff?, voice?, note?|pitch?, type?, index?}, segment address or {from_op,item}. A "
+                   "selector is 1-based and names what is at that onset when the operation runs: the chord or rest, one of its notes by "
+                   "note number (lowest first) or pitch (MIDI or spelled), or the index-th attached element of a type (lyric, "
+                   "articulation, dynamic, slur, barline, ... or an engine type name)";
+        case OpFieldKind::NOTE_REF:
+            return "note EID, {measure, offset?, staff?, voice?, note?|pitch?} (1-based, resolved when the operation runs; note counts "
+                   "the chord's notes from the lowest, pitch is MIDI or spelled, and a single-note chord needs neither), segment "
+                   "address or {from_op,item}";
+        case OpFieldKind::CHORD_REF:
+            return "chord or rest EID, {measure, offset?, staff?, voice?} (1-based, resolved when the operation runs), segment address "
+                   "or {from_op,item}";
+        case OpFieldKind::PART_REF:
+            return "1-based part number, part EID or {from_op,item}; a number names the part when the operation runs";
         case OpFieldKind::MEASURE_REF:
             return "1-based bar number, measure EID or {from_op,item}; a number names the bar when the operation runs";
         case OpFieldKind::STAFF_REF:
             return "1-based staff number, staff EID or {from_op,item}; a number names the staff when the operation runs";
         case OpFieldKind::ANCHOR:
+        case OpFieldKind::ANCHOR_OR_MEASURE:
             return "{measure, offset?, staff?, voice?} (1-based, resolved when the operation runs), EID, segment address or "
                    "{from_op,item}";
         case OpFieldKind::AT_POS:
@@ -258,13 +271,15 @@ const char *default_op_field_doc(OpFieldKind kind) {
         case OpFieldKind::GRACE_KIND: return "acciac | appog | grace4 | grace16 | grace32 | after8 | after16 | after32";
         case OpFieldKind::BOOL: return "boolean";
         case OpFieldKind::KEY_INT: return "integer, -7 through 7";
-        case OpFieldKind::PITCH_INT: return "MIDI integer, 0 through 127";
+        case OpFieldKind::PITCH: return "MIDI integer, 0 through 127, or spelled pitch such as Eb4 (up to three # or b)";
+        case OpFieldKind::PITCH_MODE: return "concert | written; how a spelled pitch is read on a transposing staff. Defaults to concert";
         case OpFieldKind::TPC_INT: return "tonal pitch class integer, -8 through 40";
         case OpFieldKind::INT_1_1024: return "integer, 1 through 1024";
         case OpFieldKind::INT_2_1024: return "integer, 2 through 1024";
-        case OpFieldKind::PITCH_LIST: return "array of {pitch, tpc?}";
-        case OpFieldKind::DRUM_KEY_LIST: return "array of MIDI integer, 0 through 127";
-        case OpFieldKind::PART_REF_LIST: return "array of part EID or {from_op,item}";
+        case OpFieldKind::VERSE: return "verse number, 1 through 64";
+        case OpFieldKind::PITCH_LIST: return "array of spelled pitch such as Eb4, or {pitch, tpc?} with a MIDI pitch";
+        case OpFieldKind::DRUM_KEY_LIST: return "array of MIDI integer, 0 through 127, or drum key such as d36";
+        case OpFieldKind::PART_REF_LIST: return "array of 1-based part number, part EID or {from_op,item}";
         case OpFieldKind::INT_1_1024_LIST: return "array of integer, 1 through 1024";
         case OpFieldKind::PROP_VALUE:
         case OpFieldKind::STYLE_VALUE: return "native value of the named property or style";
@@ -285,10 +300,12 @@ Json operation_catalogue(loia::StrView requested) {
         }
         Json example = spec.example();
         json_set(example, "op", spec.name);
-        entries.push_back(json_obj({{"op", spec.name},
-                                    {"fields", Json(loia::move(fields))},
-                                    {"required", Json(loia::move(required))},
-                                    {"example", loia::move(example)}}));
+        Json entry = json_obj({{"op", spec.name},
+                               {"fields", Json(loia::move(fields))},
+                               {"required", Json(loia::move(required))},
+                               {"example", loia::move(example)}});
+        if (spec.doc) json_set(entry, "doc", spec.doc);
+        entries.push_back(loia::move(entry));
     }
     return Json(loia::move(entries));
 }
@@ -351,7 +368,7 @@ Result<Json> build_runtime_info(engrave::Engine &engine, const AssetFiles &text_
     fonts.reserve(text_fonts.size());
     for (const auto &font : text_fonts) fonts.emplace_back(detail::path_text(font->file));
     Json result = json_obj({{"ok", true},
-                            {"tool_revision", "3"},
+                            {"tool_revision", "4"},
                             {"capabilities", encode(caps)},
                             {"fonts", Json(loia::move(fonts))},
                             {"limits", json_obj({{"input_bytes", engrave::max_input_bytes},
@@ -589,7 +606,7 @@ Json HostApi::query(const Json &j) {
                 break;
             }
             case args_wire::QueryMode::PROPERTIES: {
-                const engrave::Ref target = detail::query_target_from_wire(loia::move(args.target).value());
+                const engrave::Ref target = loia::move(args.target).value().ref;
                 loia::Vec<loia::String> props;
                 if (args.props.has_value()) {
                     props.reserve(args.props.value().size());
@@ -641,7 +658,13 @@ Json HostApi::write_phrase(const Json &j, const loia::Atomic<bool> *cancelled) {
                 return document_error(HostErrorCode::CANCELLED, "phrase write cancelled before execution", args.document);
             }
             const auto score = opt_score(args.excerpt);
-            LOIA_TRY_LET(auto phrase, decode_phrase(args.lanes.elements, score));
+            const auto markings = args.markings ? args.markings->elements : loia::Span<const Json>{};
+            const ValueCatalogue empty_catalogue;
+            const ValueCatalogue *catalogue = &empty_catalogue;
+            if (!markings.empty()) {
+                LOIA_TRY_LET(catalogue, impl_->value_catalogue());
+            }
+            LOIA_TRY_LET(auto phrase, decode_phrase(args.lanes.elements, score, markings, *catalogue));
             LOIA_TRY_LET(auto ids, unwrap_doc(doc.measure_ids(score), args.document));
             LOIA_TRY(resolve_phrase_measures(phrase, ids));
             const CancelPoll cancel{cancelled};

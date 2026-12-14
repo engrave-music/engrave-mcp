@@ -39,6 +39,12 @@ Result<engrave::Op> decode_op(loia::JsonRef j, usize index, const ValueCatalogue
 
 } // namespace
 
+Result<engrave::AddMarking> decode_add_marking(const Json &marking, loia::StrView path, const ValueCatalogue &catalogue, usize op_index) {
+    const loia::JsonRef j(marking);
+    if (!j.is_object()) return loia::Unexpected(detail::field_error(path, "wrong type", "a marking object"));
+    return detail::decode_op_fields<engrave::AddMarking>(j, detail::EditDecodeContext{op_index, path, catalogue}, false);
+}
+
 Result<engrave::Batch> decode_batch(loia::Span<const Json> ops, const ValueCatalogue &catalogue) {
     if (ops.size() > batch_max_ops) {
         return loia::Unexpected(detail::invalid_error(loia::format("ops must be an array of at most {} operations", batch_max_ops)));
