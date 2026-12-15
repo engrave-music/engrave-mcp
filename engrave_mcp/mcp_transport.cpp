@@ -64,9 +64,9 @@ constexpr loia::StrView client_capabilities_key = "io.modelcontextprotocol/clien
 constexpr loia::StrView client_info_key = "io.modelcontextprotocol/clientInfo";
 constexpr loia::StrView log_level_key = "io.modelcontextprotocol/logLevel";
 
-enum class ServerState { UNINITIALIZED, INITIALIZED_PENDING, READY };
+enum struct ServerState { UNINITIALIZED, INITIALIZED_PENDING, READY };
 
-enum class WireStatus { OK, TOO_LARGE, BUDGET_FULL, FAILED };
+enum struct WireStatus { OK, TOO_LARGE, BUDGET_FULL, FAILED };
 
 // Lets tests shorten the live-export watchdog; production always uses fallback.
 loia::Duration test_hook_ms(loia::StrView name, i64 minimum, loia::Duration fallback) {
@@ -135,7 +135,7 @@ void add_cache_fields(Json &result) {
 }
 
 struct ReaderEvent {
-    enum class Kind { LINE, OVERSIZE, ERROR, EOF };
+    enum struct Kind { LINE, OVERSIZE, ERROR, EOF };
 
     Kind kind = Kind::LINE;
     loia::String data;

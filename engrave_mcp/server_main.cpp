@@ -16,7 +16,7 @@ namespace {
 
 constexpr const char *usage_text = "Usage: engrave-mcp [--soundfont FILE.sf2|FILE.sf3] [--resources DIR] [-h|--help] [-V|--version]";
 
-enum class EarlyExit { NONE, HELP, VERSION };
+enum struct EarlyExit { NONE, HELP, VERSION };
 
 struct CliOptions {
     loia::StrView soundfont;

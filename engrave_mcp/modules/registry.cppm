@@ -25,7 +25,7 @@ inline constexpr auto phrase_grammar =
 
 Json declared_tools();
 
-enum class HandlerId {
+enum struct HandlerId {
     OPEN,
     CREATE,
     CLOSE,

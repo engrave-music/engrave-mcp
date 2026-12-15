@@ -29,7 +29,7 @@ class RepoRulesTest(unittest.TestCase):
             (native / "good.h").write_text(
                 "#pragma once\n"
                 "#include <loia/string.h>\n"
-                "enum class Mode : unsigned char { A, B };\n"
+                "enum struct Mode : unsigned char { A, B };\n"
                 "template <class T, typename U>\n"
                 "struct Boxed {\n"
                 "    // class Foo virtual dynamic_cast<T>(p) typeid(T) (void)x std::vector<int>\n"
@@ -65,6 +65,19 @@ class RepoRulesTest(unittest.TestCase):
             "dynamic_cast.cpp": "struct A {}; void f(A *p) { auto *q = dynamic_cast<A *>(p); }\n",
             "typeid.cpp": "void f() { const auto &t = typeid(int); }\n",
             "custom_class.cpp": "class Widget { public: int x = 0; };\n",
+            "enum_class.cpp": "enum class Mode : unsigned char { A, B };\n",
+            "typedef_cpp.cpp": "typedef int MyInt;\n",
+            "null_macro.cpp": "int *p = NULL;\n",
+            "qt_type.cpp": "QString s;\n",
+            "qt_real.cpp": "qreal x = 1.0;\n",
+            "qt_abs.cpp": "auto y = qAbs(-1);\n",
+            "qt_floor.cpp": "auto y = qFloor(1.5);\n",
+            "qt_round.cpp": "auto y = qRound(1.5);\n",
+            "qt_fuzzy.cpp": "bool eq = qFuzzyCompare(1.0, 1.0);\n",
+            "legacy_uint.cpp": "uint n = 0;\n",
+            "legacy_uchar.cpp": "uchar b = 0;\n",
+            "legacy_ulong.cpp": "ulong n = 0;\n",
+            "legacy_ushort.cpp": "ushort n = 0;\n",
             "void_cast.cpp": "void f(int x) { (void)x; }\n",
             "spaceship.cpp": "struct K { int a; auto operator<=>(const K &) const = default; };\n",
             "banned_std.cpp": 'void f() { std::vector<int> v; std::string s; auto *p = std::getenv("X"); }\n',

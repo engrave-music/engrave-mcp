@@ -66,7 +66,12 @@ _VIRTUAL_RE = re.compile(r"\bvirtual\b")
 _RTTI_RE = re.compile(r"\b(dynamic_cast|typeid)\b")
 # Lambda specifiers can be followed by a body, trailing return type, or more specifiers.
 _MUTABLE_MEMBER_RE = re.compile(r"\bmutable\b(?!\s*(?:\{|->|\[\[|(?:noexcept|constexpr|consteval|requires)\b))")
+_ENUM_CLASS_RE = re.compile(r"\benum\s+class\b")
 _CLASS_DECL_RE = re.compile(r"(?<!\benum\s)\bclass\s+[A-Za-z_]\w*\b")
+_TYPEDEF_RE = re.compile(r"\btypedef\b")
+_NULL_MACRO_RE = re.compile(r"\bNULL\b")
+_QT_LEGACY_RE = re.compile(r"\b(?:Q[A-Z][a-z]\w*|qreal|qAbs|qFloor|qRound|qFuzzy\w*)\b")
+_LEGACY_UINT_RE = re.compile(r"\b(?:uint|uchar|ulong|ushort)\b")
 _VOID_CAST_RE = re.compile(r"\(\s*void\s*\)\s*(?:[A-Za-z_(&*!~+-]|::)")
 _AUTO_SPACESHIP_RE = re.compile(r"\bauto\s+operator\s*<=>\s*\([^)]*\)(?:\s*(?:const|noexcept))*\s*=\s*default\b")
 _BANNED_STD_RE = re.compile(r"\bstd::(" + "|".join(BANNED_STD_IDENTIFIERS) + r")\b")
@@ -301,9 +306,32 @@ def audit_cpp_tree(native_root: Path, extra_header_dirs: tuple[Path, ...] = ()) 
             errors.append(f"{source}:{lineno}: forbidden 'mutable' data member")
 
         no_templates = _blank_template_param_lists(stripped)
+        for match in _ENUM_CLASS_RE.finditer(no_templates):
+            lineno = _line_number(no_templates, match.start())
+            errors.append(f"{source}:{lineno}: use 'enum struct' instead of 'enum class'")
+
         for match in _CLASS_DECL_RE.finditer(no_templates):
             lineno = _line_number(no_templates, match.start())
             errors.append(f"{source}:{lineno}: use 'struct' instead of '{match.group(0)}' for custom types")
+
+        if source.suffix != ".c":
+            for match in _TYPEDEF_RE.finditer(stripped):
+                lineno = _line_number(stripped, match.start())
+                errors.append(f"{source}:{lineno}: use 'using' alias instead of 'typedef'")
+
+            for match in _LEGACY_UINT_RE.finditer(stripped):
+                lineno = _line_number(stripped, match.start())
+                errors.append(
+                    f"{source}:{lineno}: forbidden legacy primitive alias '{match.group(0)}' (use loia::u8/u16/u32/u64)"
+                )
+
+        for match in _NULL_MACRO_RE.finditer(stripped):
+            lineno = _line_number(stripped, match.start())
+            errors.append(f"{source}:{lineno}: use 'nullptr' instead of 'NULL'")
+
+        for match in _QT_LEGACY_RE.finditer(stripped):
+            lineno = _line_number(stripped, match.start())
+            errors.append(f"{source}:{lineno}: forbidden Qt legacy identifier '{match.group(0)}'")
 
         for match in _VOID_CAST_RE.finditer(stripped):
             lineno = _line_number(stripped, match.start())

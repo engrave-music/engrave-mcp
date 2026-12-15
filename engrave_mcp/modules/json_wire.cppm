@@ -293,7 +293,7 @@ struct ExportOptionsWire {
     loia::Optional<i32> sample_rate{};
 };
 
-enum class ExportFormatWire : u8 {
+enum struct ExportFormatWire : u8 {
     MSCZ,
     MSCX,
     MUSIC_XML,
@@ -426,9 +426,9 @@ struct NamedPropWire {
 
 namespace args_wire {
 
-enum class QueryMode : u8 { ELEMENTS, PROPERTIES, PAGE_COUNT, LAYOUT, AUDIO_TRACKS, AUDIO_MIX, LINT, LAYOUT_DRIFT };
-enum class ReadFormat : u8 { TEXT, EVENTS, BOTH };
-enum class RuntimeScope : u8 { OVERVIEW, TEMPLATES, INSTRUMENTS, TYPES, TYPE, STYLES, OPS };
+enum struct QueryMode : u8 { ELEMENTS, PROPERTIES, PAGE_COUNT, LAYOUT, AUDIO_TRACKS, AUDIO_MIX, LINT, LAYOUT_DRIFT };
+enum struct ReadFormat : u8 { TEXT, EVENTS, BOTH };
+enum struct RuntimeScope : u8 { OVERVIEW, TEMPLATES, INSTRUMENTS, TYPES, TYPE, STYLES, OPS };
 
 struct ScoreOpenArgs {
     loia::Optional<loia::String> path{};

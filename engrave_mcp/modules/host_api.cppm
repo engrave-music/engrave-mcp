@@ -251,7 +251,7 @@ private:
     bool active_ = false;
 };
 
-enum class ExecutionState : i32 {
+enum struct ExecutionState : i32 {
     QUEUED = 0,
     EXECUTING = 1,
     CANCELLED_QUEUED = 2,
@@ -266,7 +266,7 @@ struct RequestResponseState {
 };
 
 struct PublishedReport {
-    enum class Kind { SUCCESS, ERROR, UNAVAILABLE };
+    enum struct Kind { SUCCESS, ERROR, UNAVAILABLE };
 
     Kind kind = Kind::UNAVAILABLE;
     loia::StrView error_code;
@@ -403,7 +403,7 @@ struct ExportTiming {
     }
 };
 
-enum class ExportKind { SCORE, RENDER, AUDIO, POSITIONS };
+enum struct ExportKind { SCORE, RENDER, AUDIO, POSITIONS };
 
 struct Destination {
     loia::String path;
@@ -443,7 +443,7 @@ struct RuntimeOptions {
 Result<ExportRequest> decode_export(const Json &);
 Json encode(const Artifact &);
 
-enum class PublicationAdmission { COMMITTED, CANCELLED, DEADLINE_EXCEEDED, PREPARE_FAILED };
+enum struct PublicationAdmission { COMMITTED, CANCELLED, DEADLINE_EXCEEDED, PREPARE_FAILED };
 using BeginPublication =
     FnRef<PublicationAdmission(FnRef<bool()> deadline_expired, const Json &success_payload, PublicationReportBounds bounds)>;
 

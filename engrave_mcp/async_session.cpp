@@ -311,7 +311,7 @@ struct AsyncSession::Impl {
     // Owner thread: setup, the only part of an audio export that reads the Document.
     void prepare_audio(const loia::Arc<AudioRun> &run) noexcept {
         auto queued = ExecutionState::QUEUED;
-        enum class PrepareGate { PROCEED, DROPPED_CLOSING, ALREADY_CANCELLED };
+        enum struct PrepareGate { PROCEED, DROPPED_CLOSING, ALREADY_CANCELLED };
         PrepareGate gate = PrepareGate::PROCEED;
         bool need_complete = false;
         {

@@ -38,9 +38,9 @@ def read_engine_version(source_root: Path) -> str:
             m = re.search(r"set\(" + name + r'\s+"([^"]*)"\)', text)
             return m.group(1) if m else "0"
 
-        major = value("MUSE_APP_VERSION_MAJOR")
-        minor = value("MUSE_APP_VERSION_MINOR")
-        patch = value("MUSE_APP_VERSION_PATCH")
+        major = value("ENGRAVE_APP_VERSION_MAJOR")
+        minor = value("ENGRAVE_APP_VERSION_MINOR")
+        patch = value("ENGRAVE_APP_VERSION_PATCH")
         return f"{major}.{minor}.{patch}"
     return "4.7.6"
 

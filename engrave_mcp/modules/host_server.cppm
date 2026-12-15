@@ -11,7 +11,7 @@ import loia.text;
 export namespace music {
 
 struct ToolCallOutcome {
-    enum class Kind { VALUE, ABORTED, ERROR };
+    enum struct Kind { VALUE, ABORTED, ERROR };
 
     Kind kind = Kind::VALUE;
     Json value;
