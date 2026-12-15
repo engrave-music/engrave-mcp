@@ -734,11 +734,22 @@ def main(argv: list[str] | None = None) -> int:
         "--check", action="store_true", help="build/module-deps: check generated module deps instead of updating them"
     )
     parser.add_argument(
+        "--refresh-deps",
+        "--sync-deps",
+        dest="refresh_deps",
+        action="store_true",
+        help="build/module-deps: force an uncached regeneration of generated module deps (cannot combine with --check)",
+    )
+    parser.add_argument(
         "--host-only", action="store_true", help="Check only host module deps when the engine gate checks its own"
     )
     parser.add_argument("targets", nargs="*")
     args = parser.parse_intermixed_args(argv)
 
+    if args.refresh_deps and args.check:
+        parser.error("--refresh-deps/--sync-deps cannot be combined with --check")
+    if args.refresh_deps and args.action not in {"build", "module-deps"}:
+        parser.error("--refresh-deps/--sync-deps requires build or module-deps")
     if args.host_only and (not args.check or args.action not in {"build", "module-deps"}):
         parser.error("--host-only requires build or module-deps with --check")
 
@@ -869,7 +880,7 @@ def main(argv: list[str] | None = None) -> int:
         env,
         check=args.check,
         host_only=args.host_only,
-        cache_dir=None if args.check else root / "build/.module_deps_cache",
+        cache_dir=None if (args.check or args.refresh_deps) else root / "build/.module_deps_cache",
     )
     if rc != 0:
         return rc

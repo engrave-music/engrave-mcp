@@ -139,6 +139,28 @@ class BBuildTests(unittest.TestCase):
             self.assertEqual(cmd[cmd.index("--package") + 1], "//")
             self.assertIn("--check", cmd)
 
+    def test_refresh_deps_forces_uncached_regeneration_and_rejects_check(self):
+        for flag in ("--refresh-deps", "--sync-deps"):
+            with (
+                self.subTest(flag=flag),
+                patch.object(bbuild, "find_bazel", return_value="bazel"),
+                patch.object(bbuild, "run_module_deps", return_value=0) as run_deps,
+                patch.object(bbuild, "stage_bep_outputs", return_value=0),
+                patch.object(bbuild.subprocess, "call", return_value=0),
+            ):
+                self.assertEqual(bbuild.main(["build", flag, "engrave_mcp"]), 0)
+                run_deps.assert_called_once()
+                self.assertFalse(run_deps.call_args.kwargs["check"])
+                self.assertIsNone(run_deps.call_args.kwargs["cache_dir"])
+
+        for bad in (
+            ["build", "--refresh-deps", "--check", "engrave_mcp"],
+            ["module-deps", "--sync-deps", "--check"],
+            ["clean", "--refresh-deps"],
+        ):
+            with self.subTest(bad=bad), self.assertRaises(SystemExit):
+                bbuild.main(bad)
+
     def test_stage_bep_outputs_includes_runtime_libraries_and_preserves_default_outputs(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

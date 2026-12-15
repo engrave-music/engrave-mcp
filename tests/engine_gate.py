@@ -32,6 +32,7 @@ def resolve_dispatch_prefix(args: list[str], project: Path, *, now: str | None =
     parser.add_argument("--soundfont", type=Path)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--no-audio", action="store_true")
+    parser.add_argument("--unit", action="store_true")
     parser.add_argument("--profile", default="release")
     parser.add_argument("--skip-build", action="store_true")
     parser.add_argument("--goldens-only", action="store_true")
@@ -44,7 +45,7 @@ def resolve_dispatch_prefix(args: list[str], project: Path, *, now: str | None =
     if root == submodule and not help_requested:
         if parsed.assets is None:
             prefix += ["--assets", str(project / ".runtime/assets")]
-        if parsed.soundfont is None and not parsed.no_audio:
+        if parsed.soundfont is None and not parsed.no_audio and not parsed.unit:
             default_soundfont = project / ".runtime/soundfonts/FluidR3Mono_GM.sf3"
             if default_soundfont.is_file():
                 prefix += ["--soundfont", str(default_soundfont)]
@@ -81,13 +82,26 @@ def main(args: list[str], project: Path) -> int:
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--profile", default="release")
     parser.add_argument("--goldens-only", action="store_true")
+    parser.add_argument("--unit", action="store_true")
+    parser.add_argument("--refresh-deps", "--sync-deps", dest="refresh_deps", action="store_true")
     parsed, _ = parser.parse_known_args(args)
-    # The normal engine gate checks its own checkout. Goldens-only skips that
-    # preflight, so cover the pinned engine here when it is the one under test.
-    deps_flags = ["--check"]
-    if not parsed.goldens_only or root != (project / "vendor/engrave").resolve():
-        deps_flags.append("--host-only")
-    if not needs_host_build and not any(arg in ("-h", "--help") for arg in args):
+    help_requested = any(arg in ("-h", "--help") for arg in args)
+    is_submodule = root == (project / "vendor/engrave").resolve()
+    if parsed.refresh_deps and not is_submodule:
+        print(
+            "engine_gate: --refresh-deps/--sync-deps is only supported for the pinned vendor/engrave submodule",
+            file=sys.stderr,
+        )
+        return 2
+    # When testing the pinned submodule, check (or refresh) both host and engine module deps
+    # once via the single warm host Bazel server and pass --skip-module-deps to gate.py.
+    if is_submodule:
+        deps_flags = ["--refresh-deps"] if parsed.refresh_deps else ["--check"]
+        if not help_requested and not parsed.goldens_only:
+            prefix += ["--skip-module-deps"]
+    else:
+        deps_flags = ["--check", "--host-only"]
+    if not needs_host_build and not help_requested:
         checked = subprocess.call(
             [
                 sys.executable,
@@ -102,6 +116,12 @@ def main(args: list[str], project: Path) -> int:
         if checked:
             return checked
     if needs_host_build:
+        if parsed.goldens_only:
+            build_targets = ["engrave_output_probe", "semantic_dump"]
+        elif parsed.unit:
+            build_targets = ["engrave_core_tests"]
+        else:
+            build_targets = ["engine_tests"]
         built = subprocess.call(
             [
                 sys.executable,
@@ -110,14 +130,15 @@ def main(args: list[str], project: Path) -> int:
                 parsed.profile,
                 *deps_flags,
                 "build",
-                *(["engrave_output_probe", "semantic_dump"] if parsed.goldens_only else ["engine_tests"]),
+                *build_targets,
             ],
             cwd=project,
         )
         if built:
             return built
         prefix += ["--skip-build", "--build-dir", str(project / "build" / parsed.profile)]
-    args = [*prefix, *args]
+    forward_args = [arg for arg in args if arg not in ("--refresh-deps", "--sync-deps")]
+    args = [*prefix, *forward_args]
     env = os.environ.copy()
     env["PYTHONPATH"] = os.pathsep.join((str(root / "tests"), str(root / "tools"), os.environ.get("PYTHONPATH", "")))
     return subprocess.call([sys.executable, str(root / "tests/gate.py"), *args], env=env)

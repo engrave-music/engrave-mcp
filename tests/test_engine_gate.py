@@ -29,19 +29,45 @@ class EngineGateDispatch(unittest.TestCase):
         return commands[1][2:]
 
     def test_pinned_engine_checked_once_per_gate(self):
-        for args, action, host_only in [
-            ([], "build", True),
-            (["--skip-build"], "module-deps", True),
-            (["--goldens-only"], "build", False),
-            (["--goldens-only", "--skip-build"], "module-deps", False),
+        for args, action, expected_targets, expect_skip_module_deps in [
+            ([], "build", ["engine_tests"], True),
+            (["--skip-build"], "module-deps", [], True),
+            (["--goldens-only"], "build", ["engrave_output_probe", "semantic_dump"], False),
+            (["--goldens-only", "--skip-build"], "module-deps", [], False),
+            (["--unit"], "build", ["engrave_core_tests"], True),
+            (["--unit", "--filter", "EditResult*"], "build", ["engrave_core_tests"], True),
+            (["--unit", "--skip-build"], "module-deps", [], True),
         ]:
             with self.subTest(args=args), patch.object(engine_gate.subprocess, "call", return_value=0) as call:
                 self.assertEqual(engine_gate.main(args, PROJECT_ROOT), 0)
                 preflight, gate = [entry.args[0] for entry in call.call_args_list]
                 self.assertIn(action, preflight)
                 self.assertIn("--check", preflight)
-                self.assertEqual("--host-only" in preflight, host_only)
+                self.assertNotIn("--host-only", preflight)
+                for target in expected_targets:
+                    self.assertIn(target, preflight)
+                if "--unit" in args:
+                    self.assertNotIn("engine_tests", preflight)
+                    self.assertNotIn("--soundfont", gate)
                 self.assertIn("--skip-build", gate)
+                self.assertEqual("--skip-module-deps" in gate, expect_skip_module_deps)
+
+    def test_refresh_deps_forwarded_to_bbuild_only(self):
+        for flag in ("--refresh-deps", "--sync-deps"):
+            with (
+                self.subTest(flag=flag),
+                patch.object(engine_gate.subprocess, "call", return_value=0) as call,
+            ):
+                self.assertEqual(engine_gate.main(["--unit", flag, "--filter", "EditResult*"], PROJECT_ROOT), 0)
+                preflight, gate = [entry.args[0] for entry in call.call_args_list]
+                self.assertIn("--refresh-deps", preflight)
+                self.assertNotIn("--check", preflight)
+                self.assertIn("engrave_core_tests", preflight)
+                self.assertIn("--skip-module-deps", gate)
+                self.assertIn("--unit", gate)
+                self.assertIn("--filter", gate)
+                self.assertIn("EditResult*", gate)
+                self.assertNotIn(flag, gate)
 
     def test_engine_source_forms(self):
         with tempfile.TemporaryDirectory(prefix="fork with spaces ") as directory:
