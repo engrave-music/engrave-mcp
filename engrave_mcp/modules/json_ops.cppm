@@ -534,10 +534,11 @@ struct OpTraits<engrave::SetTempo> {
     static inline Json example() { return json_obj({{"at", detail::first_beat_example()}, {"beat_unit", "1/4"}, {"bpm", 120.0}}); }
 };
 
-// v4 excludes WritePhrase and SetAudioMix from score_edit.
-inline constexpr loia::usize wire_op_count = loia::variant_size_v<engrave::Op> - 2;
+// v4 excludes WritePhrase, SetAudioMix, and LockSystems from score_edit.
+inline constexpr loia::usize wire_op_count = loia::variant_size_v<engrave::Op> - 3;
 static_assert(loia::is_same_v<loia::variant_alternative_t<wire_op_count, engrave::Op>, engrave::WritePhrase>);
 static_assert(loia::is_same_v<loia::variant_alternative_t<wire_op_count + 1, engrave::Op>, engrave::SetAudioMix>);
+static_assert(loia::is_same_v<loia::variant_alternative_t<wire_op_count + 2, engrave::Op>, engrave::LockSystems>);
 
 // Published tools.json / runtime_info wire order (distinct from engrave::Op variant index order).
 using WireOpOrder =
