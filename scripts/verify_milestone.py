@@ -214,7 +214,7 @@ def asan_tasks(
 ) -> list[TaskSpec]:
     py = python_exe or sys.executable
     data = repo_root / "vendor/engrave/tests/data/inputs"
-    engraving_data = repo_root / "vendor/engrave/src/engraving/tests"
+    engraving_data = repo_root / "vendor/engrave/engrave/tests/score"
     mnx_out = profile_out / "mnx-export"
     tasks: list[TaskSpec] = []
 

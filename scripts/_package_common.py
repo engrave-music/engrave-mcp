@@ -41,7 +41,7 @@ REQUIRED_HOST_NOTICES = (
     "freetype/FTL.TXT",
 )
 
-ENGINE_THIRDPARTY_NOTICES = (("src/importexport/midi/thirdparty/beatroot/COPYING", "thirdparty-beatroot-COPYING"),)
+ENGINE_THIRDPARTY_NOTICES = (("engrave/io/midi/thirdparty/beatroot/COPYING", "thirdparty-beatroot-COPYING"),)
 
 
 def staged_font_dirs(engine_root: Path) -> tuple[str, ...]:

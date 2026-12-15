@@ -680,8 +680,8 @@ def resolve_fixtures(inputs_dir: Path) -> dict[str, Path]:
         root / "project_examples/graceArps.mnx",
     ]
     if len(root.parents) >= 3:
-        mnx_candidates.append(root.parents[2] / "src/importexport/mnx/tests/data/project_examples/graceArps.mnx")
-    mnx_candidates.append(REPO_ROOT / "vendor/engrave/src/importexport/mnx/tests/data/project_examples/graceArps.mnx")
+        mnx_candidates.append(root.parents[2] / "engrave/tests/io/mnx/data/project_examples/graceArps.mnx")
+    mnx_candidates.append(REPO_ROOT / "vendor/engrave/engrave/tests/io/mnx/data/project_examples/graceArps.mnx")
 
     return {
         "evening.musicxml": _resolve_fixture("evening.musicxml", [root / "evening.musicxml"]),

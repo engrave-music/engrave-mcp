@@ -602,7 +602,7 @@ def main() -> None:
     base_env["ENGRAVE_MCP_SOUNDFONT"] = str(soundfont)
     base_env["ENGRAVE_MCP_RESOURCES"] = str(assets)
     base_env["MUSESCORE_ENGINE_SOURCE"] = str(engine_source)
-    base_env["ENGRAVING_TESTS_DATA_ROOT"] = str(engine_source / "src/engraving/tests")
+    base_env["ENGRAVING_TESTS_DATA_ROOT"] = str(engine_source / "engrave/tests/score")
     base_env["PYTHONDONTWRITEBYTECODE"] = "1"
 
     summary_lines = []

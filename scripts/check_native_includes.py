@@ -16,7 +16,7 @@ def main() -> int:
     parser.add_argument("--engine-source", type=Path, default=ROOT / "vendor/engrave")
     args = parser.parse_args()
     native = ROOT / "engrave_mcp"
-    public = args.engine_source / "engrave/modules"
+    public = args.engine_source / "engrave/api/modules"
     if not public.is_dir():
         parser.error(f"engine public module directory does not exist: {public}")
     errors = audit(native, public)
