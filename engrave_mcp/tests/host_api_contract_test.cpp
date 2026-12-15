@@ -312,7 +312,8 @@ TEST("HostApi/ToolContractDecodeOpsAndErrors") {
                    {"kind", "acciac"},
                    {"duration", "1/8"},
                    {"pitches", music::json_array({json_obj({{"pitch", 62}})})}}),
-         json_obj({{"op", "enter_drums"}, {"at", a}, {"duration", f}, {"keys", music::json_array({36})}})});
+         json_obj({{"op", "enter_drums"}, {"at", a}, {"duration", f}, {"keys", music::json_array({36})}}),
+         json_obj({{"op", "set_tempo"}, {"at", a}, {"beat_unit", "1/4"}, {"bpm", 120.0}})});
     music::api::ValueCatalogue catalogue;
     catalogue.properties["color"] = engrave::ValueKind::COLOR;
     catalogue.styles["staffDistance"] = engrave::ValueKind::REAL;

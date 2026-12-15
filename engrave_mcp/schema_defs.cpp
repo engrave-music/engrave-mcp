@@ -216,6 +216,8 @@ Json tpc_schema() { return op_int_schema(OpFieldKind::TPC_INT); }
 
 Json verse_schema() { return op_int_schema(OpFieldKind::VERSE); }
 
+Json dots_schema() { return op_int_schema(OpFieldKind::DOTS); }
+
 Json n1024_schema() { return op_int_schema(OpFieldKind::INT_1_1024); }
 
 Json n2_1024_schema() { return op_int_schema(OpFieldKind::INT_2_1024); }
@@ -512,7 +514,7 @@ constexpr SchemaBuilder schema_for_kind(OpFieldKind kind) {
         case OpFieldKind::AT_POS:
         case OpFieldKind::ENTRY_AT_POS: return pos_schema;
         case OpFieldKind::SCORE_EXCERPT: return eid_schema;
-        case OpFieldKind::FRACTION: return offset_fraction_schema;
+        case OpFieldKind::FRACTION: return fraction_schema;
         case OpFieldKind::TIME_SIG: return time_sig_schema;
         case OpFieldKind::TEXT:
         case OpFieldKind::LAYOUT_KIND:
@@ -525,6 +527,8 @@ constexpr SchemaBuilder schema_for_kind(OpFieldKind kind) {
         case OpFieldKind::PITCH_MODE: return pitch_mode_schema;
         case OpFieldKind::TPC_INT: return tpc_schema;
         case OpFieldKind::VERSE: return verse_schema;
+        case OpFieldKind::DOTS: return dots_schema;
+        case OpFieldKind::POSITIVE_REAL: return num_schema;
         case OpFieldKind::INT_1_1024: return n1024_schema;
         case OpFieldKind::INT_2_1024: return n2_1024_schema;
         case OpFieldKind::PITCH_LIST: return pitches_array_schema;
@@ -706,8 +710,6 @@ Json markings_schema() {
             build = marking_start_schema;
         } else if (field.name == "scope") {
             build = marking_scope_schema;
-        } else if (field.name == "melisma") {
-            build = fraction_schema;
         }
         props.set(field.name, build());
     }

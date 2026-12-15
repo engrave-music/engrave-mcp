@@ -118,19 +118,55 @@ TEST("HostApiTest/TitleTextPreservesAmpersandsAndSymbols") {
            json_obj({{"document", doc}, {"mode", "elements"}, {"query", json_obj({{"types", music::json_array({"Text"})}})}}));
     REQUIRE(titles["elements"].size() == 1u);
     const auto target = json_at(titles["elements"][0], "id");
-    for (const auto *text : loia::Array{"A & B", "for Piano, Guitar, Bass & Drums", "<sym>metNoteQuarterUp</sym> = 102"}) {
+    // set_property("text", ...) expects valid XML and rejects unescaped '&'.
+    error(api, "score_edit",
+          edit_ops(doc, {json_obj({{"op", "set_property"}, {"target", target}, {"property", "text"}, {"value", "A & B"}})}),
+          "InvalidArgument");
+    for (const auto &[xml, plain] :
+         loia::Array<loia::Pair<const char *, const char *>, 3>{{{"A &amp; B", "A & B"},
+                                                                 {"for Piano, Guitar, Bass &amp; Drums", "for Piano, Guitar, Bass & Drums"},
+                                                                 {"<sym>metNoteQuarterUp</sym> = 102", nullptr}}}) {
         ok(api, "score_edit",
-           edit_ops(doc, {json_obj({{"op", "set_property"}, {"target", target}, {"property", "text"}, {"value", text}})}));
+           edit_ops(doc, {json_obj({{"op", "set_property"}, {"target", target}, {"property", "text"}, {"value", xml}})}));
         const auto outline = ok(api, "score_outline", json_obj({{"document", doc}}));
-        if (loia::StrView(text).starts_with("<sym>")) {
+        if (!plain) {
             const auto props =
                 ok(api, "score_query",
                    json_obj({{"document", doc}, {"mode", "properties"}, {"target", target}, {"props", music::json_array({"text"})}}));
-            CHECK(json_at(props["properties"][0], "value") == text);
+            CHECK(json_at(props["properties"][0], "value") == xml);
         } else {
-            CHECK(json_at(outline["outline"], "title") == text);
+            CHECK(json_at(outline["outline"], "title") == plain);
         }
     }
+    // add_text accepts plain Unicode by default and validates XML when rich is true.
+    for (const auto *plain_text : loia::Array{"A & B", "1 < 2"}) {
+        ok(api, "score_edit", edit_ops(doc, {json_obj({{"op", "add_text"}, {"at", pos(1)}, {"style", "staff"}, {"text", plain_text}})}));
+    }
+    ok(api, "score_edit",
+       edit_ops(doc, {json_obj({{"op", "add_text"}, {"at", pos(1)}, {"style", "staff"}, {"text", "<b>A &amp; B</b>"}, {"rich", true}})}));
+    error(api, "score_edit",
+          edit_ops(doc, {json_obj({{"op", "add_text"}, {"at", pos(1)}, {"style", "staff"}, {"text", "A & B"}, {"rich", true}})}),
+          "InvalidArgument");
+}
+
+TEST("HostApiTest/SetTempoSetsStructuredRateAndDisplayText") {
+    HostApiTest fx;
+    auto &api = fx.session();
+    const auto doc = short_score(api, 2);
+    ok(api, "score_edit",
+       edit_ops(doc,
+                {json_obj(
+                    {{"op", "set_tempo"}, {"at", pos(1)}, {"beat_unit", "1/4"}, {"dots", 1}, {"bpm", 96.0}, {"text", "Allegro & vivo"}})}));
+    const auto outline = ok(api, "score_outline", json_obj({{"document", doc}}));
+    const auto signatures = json_at(outline["outline"], "signatures").elements();
+    const auto tempo = loia::find_if(signatures.begin(), signatures.end(), [](const Json &s) { return json_at(s, "type") == "Tempo"; });
+    REQUIRE(tempo != signatures.end());
+    CHECK(json_at(*tempo, "text") == "Allegro & vivo");
+    CHECK(json_as<double>(json_at(*tempo, "bpm")) > 143.9);
+    CHECK(json_as<double>(json_at(*tempo, "bpm")) < 144.1);
+    error(api, "score_edit", edit_ops(doc, {json_obj({{"op", "set_tempo"}, {"at", pos(2)}, {"dots", 3}, {"bpm", 120.0}})}),
+          "InvalidArgument");
+    error(api, "score_edit", edit_ops(doc, {json_obj({{"op", "set_tempo"}, {"at", pos(2)}, {"bpm", 0.0}})}), "InvalidArgument");
 }
 
 TEST("HostApiTest/PropertyTargetsAcceptStructuralOrdinalsWithoutEids") {
@@ -928,37 +964,49 @@ TEST("HostApiTest/MusicWindowShowsNotePropertiesOnPitchedAndDrumNotes") {
     ok(api, "score_edit",
        edit_ops(doc,
                 {json_obj({{"op", "add_part"}, {"instrument_id", "drum-kit-5"}}), enter_spelled(pos(1), music::json_array({"C4"})),
-                 enter_spelled(pos(1, "1/4"), music::json_array({"D4"})),
-                 json_obj({{"op", "enter_drums"}, {"at", pos(1, "0", 2)}, {"duration", "1/4"}, {"keys", music::json_array({"d38"})}})}));
-    const auto set = [](int staff, const char *property, Json value) {
+                 enter_spelled(pos(1, "1/4"), music::json_array({"E4"})), enter_spelled(pos(1, "1/2"), music::json_array({"D4"})),
+                 json_obj({{"op", "enter_drums"}, {"at", pos(1, "0", 2)}, {"duration", "1/4"}, {"keys", music::json_array({"d38"})}}),
+                 json_obj({{"op", "enter_drums"}, {"at", pos(1, "1/4", 2)}, {"duration", "1/4"}, {"keys", music::json_array({"d38"})}})}));
+    const auto set = [](int staff, const char *offset, const char *property, Json value) {
         return json_obj({{"op", "set_property"},
-                         {"target", with(pos(1, "0", staff), "note", 1)},
+                         {"target", with(pos(1, offset, staff), "note", 1)},
                          {"property", property},
                          {"value", loia::move(value)}});
     };
+    // Ghost and dead are mutually exclusive note attacks; test both on pitched and drum notes.
     ok(api, "score_edit",
-       edit_ops(doc, {set(1, "ghost", true), set(1, "head", "cross"), set(1, "dead", true), set(2, "ghost", true), set(2, "head", "cross"),
-                      set(2, "dead", true)}));
+       edit_ops(doc,
+                {set(1, "0", "ghost", true), set(1, "0", "head", "cross"), set(1, "1/4", "dead", true), set(1, "1/4", "head", "cross"),
+                 set(2, "0", "ghost", true), set(2, "0", "head", "cross"), set(2, "1/4", "dead", true), set(2, "1/4", "head", "cross")}));
     const auto window = ok(api, "score_read_music", json_obj({{"document", doc}, {"count", 1}}));
     const auto bar = json_at(window, "measures")[0];
     for (int staff = 1; staff <= 2; ++staff) {
-        const auto *event = event_at(bar, "0", staff);
-        REQUIRE(event);
-        const auto note = json_at(*event, "notes")[0];
-        REQUIRE((note.contains("ghost") && note.contains("dead") && note.contains("head")), "{}", music::dump_json(window));
-        CHECK(json_at(note, "ghost") == true);
-        CHECK(json_at(note, "dead") == true);
-        CHECK(json_at(note, "head") == "cross");
+        const auto *ghost_ev = event_at(bar, "0", staff);
+        REQUIRE(ghost_ev);
+        const auto ghost_note = json_at(*ghost_ev, "notes")[0];
+        REQUIRE((ghost_note.contains("ghost") && !ghost_note.contains("dead") && ghost_note.contains("head")), "{}",
+                music::dump_json(window));
+        CHECK(json_at(ghost_note, "ghost") == true);
+        CHECK(json_at(ghost_note, "head") == "cross");
+
+        const auto *dead_ev = event_at(bar, "1/4", staff);
+        REQUIRE(dead_ev);
+        const auto dead_note = json_at(*dead_ev, "notes")[0];
+        REQUIRE((!dead_note.contains("ghost") && dead_note.contains("dead") && dead_note.contains("head")), "{}", music::dump_json(window));
+        CHECK(json_at(dead_note, "dead") == true);
+        CHECK(json_at(dead_note, "head") == "cross");
     }
-    const auto *plain = event_at(bar, "1/4");
+    const auto *plain = event_at(bar, "1/2");
     REQUIRE(plain);
     const auto normal = json_at(*plain, "notes")[0];
     CHECK(!normal.contains("ghost"));
     CHECK(!normal.contains("dead"));
     CHECK(!normal.contains("head"));
     const auto summary = music::json_sv(json_at(window, "summary"));
-    CHECK(summary.contains("C4(ghost)(dead)(head=cross)"));
-    CHECK(summary.contains("d38(ghost)(dead)(head=cross)"));
+    CHECK(summary.contains("C4(ghost)(head=cross)"));
+    CHECK(summary.contains("E4(dead)(head=cross)"));
+    CHECK(summary.contains("d38(ghost)(head=cross)"));
+    CHECK(summary.contains("d38(dead)(head=cross)"));
 }
 
 TEST("HostApiTest/ScoreEditPartNumbersDrumKeysAndWrittenPitches") {

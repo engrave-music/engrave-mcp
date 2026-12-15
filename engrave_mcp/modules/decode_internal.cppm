@@ -214,6 +214,20 @@ Result<void> decode_edit_field(loia::JsonRef op, loia::JsonRef value, const OpFi
         // A verse is numbered from 1 on the wire and from 0 in the engine.
         target = spec.kind == OpFieldKind::VERSE ? *n - 1 : *n;
         return {};
+    } else if constexpr (loia::SameAs<T, u8> || loia::SameAs<T, loia::Optional<u8>>) {
+        auto n = edit_integer(value, path, op_int_range(spec.kind));
+        if (!n) return loia::Unexpected(loia::move(n.error()));
+        target = static_cast<u8>(*n);
+        return {};
+    } else if constexpr (loia::SameAs<T, double> || loia::SameAs<T, loia::Optional<double>>) {
+        const auto num = value.try_f64();
+        const bool finite = num && *num >= -loia::max_value<double>() && *num <= loia::max_value<double>();
+        if (!finite || (spec.kind == OpFieldKind::POSITIVE_REAL && *num <= 0.0)) {
+            return loia::Unexpected(field_error(path, "invalid number",
+                                                spec.kind == OpFieldKind::POSITIVE_REAL ? "a positive finite number" : "a finite number"));
+        }
+        target = *num;
+        return {};
     } else if constexpr (loia::SameAs<T, engrave::SetPitch>) {
         auto pitch = edit_pitch(value, path);
         if (!pitch) return loia::Unexpected(loia::move(pitch.error()));

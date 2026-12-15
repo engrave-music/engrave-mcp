@@ -572,6 +572,10 @@
                 ],
                 "description": "Compact position or segment address."
               },
+              "beat_unit": {
+                "maxLength": 42,
+                "type": "string"
+              },
               "before": {
                 "anyOf": [
                   {
@@ -606,6 +610,9 @@
                 ],
                 "description": "insert_measures: as measure. add_part: as part."
               },
+              "bpm": {
+                "type": "number"
+              },
               "chord_rest": {
                 "anyOf": [
                   {
@@ -631,8 +638,12 @@
                 "minimum": 1,
                 "type": "integer"
               },
+              "dots": {
+                "maximum": 2,
+                "minimum": 0,
+                "type": "integer"
+              },
               "duration": {
-                "description": "Exact whole-note fraction, e.g. 3/8.",
                 "maxLength": 42,
                 "type": "string"
               },
@@ -782,7 +793,6 @@
                 "type": "array"
               },
               "event_end": {
-                "description": "Exact whole-note fraction, e.g. 3/8.",
                 "maxLength": 42,
                 "type": "string"
               },
@@ -927,6 +937,9 @@
                   }
                 ],
                 "description": "Bar number, measure EID or {from_op,item}."
+              },
+              "follow_text": {
+                "type": "boolean"
               },
               "instrument_id": {
                 "maxLength": 4096,
@@ -1132,7 +1145,6 @@
                 "description": "Bar number, measure EID or {from_op,item}."
               },
               "melisma": {
-                "description": "Exact whole-note fraction, e.g. 3/8.",
                 "maxLength": 42,
                 "type": "string"
               },
@@ -1187,7 +1199,8 @@
                   "set_repeat_barlines",
                   "add_volta",
                   "add_grace_chord",
-                  "enter_drums"
+                  "enter_drums",
+                  "set_tempo"
                 ],
                 "type": "string"
               },
@@ -1375,6 +1388,9 @@
                   "type": "object"
                 },
                 "type": "array"
+              },
+              "rich": {
+                "type": "boolean"
               },
               "scope": {
                 "description": "Dynamic, hairpin or expression. Use staff for independent piano hands.",
@@ -2183,6 +2199,9 @@
                   "type": "object"
                 },
                 "type": "array"
+              },
+              "rich": {
+                "type": "boolean"
               },
               "scope": {
                 "description": "Dynamic, hairpin or expression. Use staff for independent piano hands.",

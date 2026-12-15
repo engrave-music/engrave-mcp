@@ -288,6 +288,8 @@ const char *default_op_field_doc(OpFieldKind kind) {
         case OpFieldKind::INT_1_1024: return "integer, 1 through 1024";
         case OpFieldKind::INT_2_1024: return "integer, 2 through 1024";
         case OpFieldKind::VERSE: return "verse number, 1 through 64";
+        case OpFieldKind::DOTS: return "integer, 0 through 2";
+        case OpFieldKind::POSITIVE_REAL: return "positive number";
         case OpFieldKind::PITCH_LIST: return "array of spelled pitch such as Eb4, or {pitch, tpc?} with a MIDI pitch";
         case OpFieldKind::DRUM_KEY_LIST: return "array of MIDI integer, 0 through 127, or drum key such as d36";
         case OpFieldKind::PART_REF_LIST: return "array of 1-based part number, part EID or {from_op,item}";

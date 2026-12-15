@@ -32,6 +32,8 @@ enum struct OpFieldKind {
     PITCH_MODE,
     TPC_INT,
     VERSE,
+    DOTS,
+    POSITIVE_REAL,
     INT_1_1024,
     INT_2_1024,
     PITCH_LIST,
@@ -338,7 +340,9 @@ struct OpTraits<engrave::AddText> {
         bind_field<&lyric_verse>("verse", OpFieldKind::VERSE, false,
                                  "lyric style only: verse, 1 through 64; omit to take the lowest free verse"),
         bind_field<&lyric_syllabic>("syllabic", OpFieldKind::TEXT, false, "lyric style only: single | begin | middle | end"),
-        bind_field<&lyric_melisma>("melisma", OpFieldKind::FRACTION, false, "lyric style only: melisma length as a whole-note fraction"));
+        bind_field<&lyric_melisma>("melisma", OpFieldKind::FRACTION, false, "lyric style only: melisma length as a whole-note fraction"),
+        bind_field<&engrave::AddText::rich>("rich", OpFieldKind::BOOL, false,
+                                            "interpret text as engine XML markup (<sym>, <b>, ...); defaults to false"));
 
     static inline Json example() { return json_obj({{"at", detail::first_beat_example()}, {"style", "staff"}, {"text", "text"}}); }
 };
@@ -406,7 +410,9 @@ struct OpTraits<engrave::AddMarking> {
         bind_field<&M::verse>("verse", OpFieldKind::VERSE, false, "lyric: verse, 1 through 64; omit to take the lowest free verse"),
         bind_field<&M::syllabic>("syllabic", OpFieldKind::TEXT, false, "lyric: single | begin | middle | end"),
         bind_field<&M::melisma>("melisma", OpFieldKind::FRACTION, false, "lyric: melisma length as a whole-note fraction"),
-        bind_field<&M::props>("props", OpFieldKind::NAMED_PROPS, false));
+        bind_field<&M::props>("props", OpFieldKind::NAMED_PROPS, false),
+        bind_field<&M::rich>("rich", OpFieldKind::BOOL, false,
+                             "text, lyric or tempo: interpret text as engine XML markup; defaults to false"));
 
     static inline Json example() { return json_obj({{"type", "staccato"}, {"anchor", json_obj({{"measure", 1}})}}); }
 };
@@ -481,6 +487,26 @@ struct OpTraits<engrave::EnterDrums> {
     }
 };
 
+template <>
+struct OpTraits<engrave::SetTempo> {
+    static constexpr loia::StrView name = "set_tempo";
+    static constexpr auto bindings = loia::make_tuple(
+        bind_field<&engrave::SetTempo::at>("at", OpFieldKind::AT_POS),
+        bind_field<&engrave::SetTempo::beat_unit>(
+            "beat_unit", OpFieldKind::FRACTION, false,
+            "base beat unit as a whole-note fraction (default 1/4, or dotted fraction when dots is 0)"),
+        bind_field<&engrave::SetTempo::dots>("dots", OpFieldKind::DOTS, false, "augmentation dots on beat_unit, 0 through 2 (default 0)"),
+        bind_field<&engrave::SetTempo::bpm>("bpm", OpFieldKind::POSITIVE_REAL, false, "beats per minute in beat_unit with dots"),
+        bind_field<&engrave::SetTempo::text>("text", OpFieldKind::XML_LONG_TEXT, false,
+                                             "optional display text (plain Unicode unless rich is true)"),
+        bind_field<&engrave::SetTempo::rich>("rich", OpFieldKind::BOOL, false,
+                                             "interpret text as engine XML markup (<sym>, <b>, ...); defaults to false"),
+        bind_field<&engrave::SetTempo::follow_text>("follow_text", OpFieldKind::BOOL, false,
+                                                    "derive playback tempo from text; defaults to false"));
+
+    static inline Json example() { return json_obj({{"at", detail::first_beat_example()}, {"beat_unit", "1/4"}, {"bpm", 120.0}}); }
+};
+
 // Published tools.json / runtime_info wire order (distinct from engrave::Op variant index order).
 using WireOpOrder =
     loia::Tuple<engrave::SetProperty, engrave::ResetProperty, engrave::SetStyle, engrave::EnterNotes, engrave::SetPitch,
@@ -488,7 +514,7 @@ using WireOpOrder =
                 engrave::SetPickup, engrave::SetKeySig, engrave::InsertClef, engrave::SetLayoutBreak, engrave::AddPart, engrave::RemovePart,
                 engrave::AddStaff, engrave::RemoveStaff, engrave::GenerateExcerpts, engrave::AddSpanner, engrave::AddTie,
                 engrave::AddTuplet, engrave::AddText, engrave::Add, engrave::AddMarking, engrave::AddSpannerToBarEnd,
-                engrave::SetRepeatBarlines, engrave::AddVolta, engrave::AddGraceChord, engrave::EnterDrums>;
+                engrave::SetRepeatBarlines, engrave::AddVolta, engrave::AddGraceChord, engrave::EnterDrums, engrave::SetTempo>;
 
 namespace detail {
 
@@ -568,6 +594,7 @@ constexpr loia::Pair<loia::i32, loia::i32> op_int_range(OpFieldKind kind) noexce
         case OpFieldKind::INT_1_1024_LIST: return {1, 1024};
         case OpFieldKind::INT_2_1024: return {2, 1024};
         case OpFieldKind::VERSE: return {1, 64}; // the engine keeps verses 0 through 63
+        case OpFieldKind::DOTS: return {0, 2};
         default: return {0, 0};
     }
 }
