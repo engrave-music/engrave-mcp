@@ -32,8 +32,8 @@ class RepoRulesTest(unittest.TestCase):
                 "enum struct Mode : unsigned char { A, B };\n"
                 "template <class T, typename U>\n"
                 "struct Boxed {\n"
-                "    // class Foo virtual dynamic_cast<T>(p) typeid(T) (void)x std::vector<int>\n"
-                '    const char *msg = "class Foo virtual dynamic_cast typeid (void)x std::string";\n'
+                "    // class Foo virtual const_cast dynamic_cast<T>(p) typeid(T) (void)x std::vector<int>\n"
+                '    const char *msg = "class Foo virtual const_cast dynamic_cast typeid (void)x std::string";\n'
                 '    const char *raw = R"delim(class Bar; virtual void f(); dynamic_cast<Bar*>(p); typeid(Bar);)delim";\n'
                 "    int count = 1'000'000;\n"
                 "    friend bool operator==(const Boxed &, const Boxed &) noexcept = default;\n"
@@ -56,6 +56,20 @@ class RepoRulesTest(unittest.TestCase):
             errors = audit_cpp_tree(native)
             self.assertEqual(len(errors), 1, errors)
             self.assertIn("field.cpp:1: forbidden 'mutable' data member", errors[0])
+
+    def test_const_cast_has_no_host_exceptions(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            native = Path(directory) / "engrave_mcp"
+            native.mkdir()
+            for name in ("zipcontainer.cpp", "test_environment.cpp", "view.cppm"):
+                (native / name).write_text(
+                    'const char *s = "const_cast"; // const_cast\n'
+                    "auto p = const_cast /* split */\n    <Widget *>(source);\n",
+                    encoding="utf-8",
+                )
+            errors = audit_cpp_tree(native)
+            self.assertEqual(len(errors), 3, errors)
+            self.assertTrue(all(":2: forbidden 'const_cast'" in error for error in errors))
 
     def test_cpp_rules_reject_violations(self) -> None:
         cases = {

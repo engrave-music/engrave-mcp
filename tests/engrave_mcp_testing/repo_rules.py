@@ -64,6 +64,7 @@ BANNED_STD_IDENTIFIERS = (
 
 _VIRTUAL_RE = re.compile(r"\bvirtual\b")
 _RTTI_RE = re.compile(r"\b(dynamic_cast|typeid)\b")
+_CONST_CAST_RE = re.compile(r"\bconst_cast\b")
 # Lambda specifiers can be followed by a body, trailing return type, or more specifiers.
 _MUTABLE_MEMBER_RE = re.compile(r"\bmutable\b(?!\s*(?:\{|->|\[\[|(?:noexcept|constexpr|consteval|requires)\b))")
 _ENUM_CLASS_RE = re.compile(r"\benum\s+class\b")
@@ -300,6 +301,10 @@ def audit_cpp_tree(native_root: Path, extra_header_dirs: tuple[Path, ...] = ()) 
         for match in _RTTI_RE.finditer(stripped):
             lineno = _line_number(stripped, match.start())
             errors.append(f"{source}:{lineno}: forbidden '{match.group(0)}' (RTTI is disabled via -fno-rtti)")
+
+        for match in _CONST_CAST_RE.finditer(stripped):
+            lineno = _line_number(stripped, match.start())
+            errors.append(f"{source}:{lineno}: forbidden 'const_cast'")
 
         for match in _MUTABLE_MEMBER_RE.finditer(stripped):
             lineno = _line_number(stripped, match.start())
