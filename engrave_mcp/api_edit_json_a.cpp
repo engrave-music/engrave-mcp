@@ -19,7 +19,7 @@ bool decode_op_second_half(loia::StrView name, loia::JsonRef j, const EditDecode
 
 namespace {
 
-constexpr usize op_split = loia::variant_size_v<engrave::Op> / 2;
+constexpr usize op_split = wire_op_count / 2;
 
 Result<engrave::Op> decode_op(loia::JsonRef j, usize index, const ValueCatalogue &catalogue) {
     const auto path = loia::format("ops[{}]", index);
@@ -39,10 +39,10 @@ Result<engrave::Op> decode_op(loia::JsonRef j, usize index, const ValueCatalogue
 
 } // namespace
 
-Result<engrave::AddMarking> decode_add_marking(const Json &marking, loia::StrView path, const ValueCatalogue &catalogue, usize op_index) {
+Result<engrave::Op> decode_add_marking(const Json &marking, loia::StrView path, const ValueCatalogue &catalogue, usize op_index) {
     const loia::JsonRef j(marking);
     if (!j.is_object()) return loia::Unexpected(detail::field_error(path, "wrong type", "a marking object"));
-    return detail::decode_op_fields<engrave::AddMarking>(j, detail::EditDecodeContext{op_index, path, catalogue}, false);
+    return detail::decode_marking(j, detail::EditDecodeContext{op_index, path, catalogue}, false);
 }
 
 Result<engrave::Batch> decode_batch(loia::Span<const Json> ops, const ValueCatalogue &catalogue) {

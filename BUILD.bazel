@@ -178,7 +178,10 @@ cc_module_library(
 
 cc_module_library(
     name = "engrave_mcp_decode_internal",
-    srcs = ["engrave_mcp/api_edit_json_common.cpp"],
+    srcs = [
+        "engrave_mcp/api_edit_json_common.cpp",
+        "engrave_mcp/marking.cpp",
+    ],
     copts = HOST_BASE_COPTS,
     impl_copts = HOST_IMPL_COPTS,
     interface = "engrave_mcp/modules/decode_internal.cppm",

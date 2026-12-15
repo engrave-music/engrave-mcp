@@ -11,7 +11,7 @@ namespace music::api::detail {
 
 namespace {
 
-constexpr usize op_count = loia::variant_size_v<engrave::Op>;
+constexpr usize op_count = wire_op_count;
 constexpr usize op_split = op_count / 2;
 
 } // namespace

@@ -714,13 +714,23 @@ Json HostApi::write_phrase(const Json &j, const loia::Atomic<bool> *cancelled) {
             if (!markings.empty()) {
                 LOIA_TRY_LET(catalogue, impl_->value_catalogue());
             }
-            LOIA_TRY_LET(auto phrase, decode_phrase(args.lanes.elements, score, markings, *catalogue));
+            LOIA_TRY_LET(auto phrase, decode_phrase(args.lanes.elements, score));
+            LOIA_TRY_LET(auto marks, decode_phrase_markings(markings, *catalogue));
             LOIA_TRY_LET(auto ids, unwrap_doc(doc.measure_ids(score), args.document));
             LOIA_TRY(resolve_phrase_measures(phrase, ids));
+            // One batch: the phrase, then each marking as the operation it lowers to.
+            engrave::Batch batch{.scope = score};
+            batch.ops.reserve(marks.size() + 1);
+            batch.ops.emplace_back(engrave::WritePhrase{loia::move(phrase)});
+            for (auto &mark : marks) batch.ops.push_back(loia::move(mark));
             const CancelPoll cancel{cancelled};
-            auto edited = doc.write_phrase(phrase, {opt_revision(args.expected_revision), engrave::EditMode::Atomic, cancel.fn()});
+            auto edited = doc.edit(batch, {opt_revision(args.expected_revision), engrave::EditMode::Atomic, cancel.fn()});
             if (!edited || edited->rejection) {
-                auto error = api_error(edited ? edited->rejection->error : edited.error());
+                const auto &refused = edited ? edited->rejection->error : edited.error();
+                auto error = api_error(refused);
+                if (refused.op_index && *refused.op_index > 0) {
+                    error.message = loia::format("markings[{}]: {}", *refused.op_index - 1, error.message);
+                }
                 error.document = args.document;
                 error.op_index.reset();
                 return loia::Unexpected(loia::move(error));

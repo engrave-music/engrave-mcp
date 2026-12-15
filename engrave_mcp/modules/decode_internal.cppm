@@ -301,11 +301,18 @@ Result<OpT> decode_op_fields(loia::JsonRef j, const EditDecodeContext &ctx, bool
     return op;
 }
 
+// The add_marking object as the operation it lowers to: an AddMark, or an AddText for a tempo.
+Result<engrave::Op> decode_marking(loia::JsonRef j, const EditDecodeContext &ctx, bool tagged = true);
+
 template <class OpT>
 Result<engrave::Op> decode_typed_op(loia::JsonRef j, const EditDecodeContext &ctx) {
-    auto op = decode_op_fields<OpT>(j, ctx);
-    if (!op) return loia::Unexpected(loia::move(op.error()));
-    return engrave::Op{loia::move(*op)};
+    if constexpr (loia::SameAs<OpT, engrave::AddMark>) {
+        return decode_marking(j, ctx);
+    } else {
+        auto op = decode_op_fields<OpT>(j, ctx);
+        if (!op) return loia::Unexpected(loia::move(op.error()));
+        return engrave::Op{loia::move(*op)};
+    }
 }
 
 template <usize Offset, usize... I>

@@ -88,7 +88,7 @@ Result<engrave::Pitch> edit_pitch(JsonRef j, StrView path) {
     }
     const auto token = j.try_str();
     if (!token) return loia::Unexpected(field_error(path, "wrong type", "a MIDI number from 0 to 127 or a spelled pitch such as Eb4"));
-    auto spelled = parse_spelled_pitch(*token);
+    auto spelled = engrave::parse_spelled_pitch(*token);
     if (!spelled) return token_error(path, spelled.error());
     return engrave::Pitch{.spelled = *spelled};
 }
@@ -99,7 +99,7 @@ Result<engrave::Pitch> edit_entry_pitch(JsonRef j, StrView path) {
             return loia::Unexpected(
                 field_error(path, "drum key not accepted", "a spelled pitch such as Eb4; enter drum keys with enter_drums"));
         }
-        auto spelled = parse_spelled_pitch(*token);
+        auto spelled = engrave::parse_spelled_pitch(*token);
         if (!spelled) return token_error(path, spelled.error());
         return engrave::Pitch{.spelled = *spelled};
     }
@@ -117,9 +117,9 @@ Result<engrave::DrumKey> edit_drum_key(JsonRef j, StrView path) {
     }
     const auto token = j.try_str();
     if (!token) return loia::Unexpected(field_error(path, "wrong type", "a MIDI number from 0 to 127 or a drum key such as d36"));
-    auto key = parse_drum_key(*token);
+    auto key = engrave::parse_drum_key(*token);
     if (!key) return token_error(path, key.error());
-    return engrave::DrumKey{*key};
+    return *key;
 }
 
 Result<engrave::PitchDomain> edit_pitch_mode(JsonRef j, StrView path) {

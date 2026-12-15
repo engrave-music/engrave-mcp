@@ -2,6 +2,7 @@ export module engrave_mcp.json:ops;
 
 import :core;
 import engrave;
+import loia.containers.seq;
 import loia.core;
 import loia.text;
 
@@ -361,14 +362,30 @@ struct OpTraits<engrave::Add> {
     }
 };
 
+// The add_marking wire object: one field per marking parameter, lowered to a typed engrave::AddMark.
+struct AddMarkingWire {
+    loia::String type;
+    loia::Optional<engrave::Ref> anchor;
+    loia::Optional<engrave::Ref> start;
+    loia::Optional<engrave::Ref> end;
+    loia::Optional<loia::String> value;
+    loia::Optional<loia::String> symbol;
+    loia::Optional<bool> ornament;
+    loia::Optional<loia::String> kind;
+    loia::Optional<loia::String> subtype;
+    loia::Optional<loia::String> text;
+    loia::Optional<loia::String> clef;
+    loia::Optional<loia::i32> verse;
+    loia::Optional<loia::String> syllabic;
+    loia::Optional<engrave::Fraction> melisma;
+    loia::Vec<loia::Pair<loia::String, engrave::Value>> props;
+    loia::Optional<loia::String> scope;
+    bool rich = false;
+};
+
 template <>
-struct OpTraits<engrave::AddMarking> {
-    using M = engrave::AddMarking;
-    static constexpr loia::StrView name = "add_marking";
-    static constexpr const char *doc =
-        "Musical shorthand for add, add_spanner and add_text. Point markings take anchor; lines and two-chord tremolos take start and "
-        "end. The read_music marks vocabulary is accepted as type, and each type takes only the fields listed for it. props sets "
-        "further catalogue properties of the created element, never its voice.";
+struct OpTraits<AddMarkingWire> {
+    using M = AddMarkingWire;
     static constexpr auto bindings = loia::make_tuple(
         bind_field<&M::type>(
             "type", OpFieldKind::TEXT, true,
@@ -413,6 +430,16 @@ struct OpTraits<engrave::AddMarking> {
         bind_field<&M::props>("props", OpFieldKind::NAMED_PROPS, false),
         bind_field<&M::rich>("rich", OpFieldKind::BOOL, false,
                              "text, lyric or tempo: interpret text as engine XML markup; defaults to false"));
+};
+
+template <>
+struct OpTraits<engrave::AddMark> {
+    static constexpr loia::StrView name = "add_marking";
+    static constexpr const char *doc =
+        "Musical shorthand for add, add_spanner and add_text. Point markings take anchor; lines and two-chord tremolos take start and "
+        "end. The read_music marks vocabulary is accepted as type, and each type takes only the fields listed for it. props sets "
+        "further catalogue properties of the created element, never its voice.";
+    static constexpr auto bindings = OpTraits<AddMarkingWire>::bindings;
 
     static inline Json example() { return json_obj({{"type", "staccato"}, {"anchor", json_obj({{"measure", 1}})}}); }
 };
@@ -507,13 +534,17 @@ struct OpTraits<engrave::SetTempo> {
     static inline Json example() { return json_obj({{"at", detail::first_beat_example()}, {"beat_unit", "1/4"}, {"bpm", 120.0}}); }
 };
 
+// score_edit takes every engrave::Op alternative before the last: score_write_phrase drives WritePhrase.
+inline constexpr loia::usize wire_op_count = loia::variant_size_v<engrave::Op> - 1;
+static_assert(loia::is_same_v<loia::variant_alternative_t<wire_op_count, engrave::Op>, engrave::WritePhrase>);
+
 // Published tools.json / runtime_info wire order (distinct from engrave::Op variant index order).
 using WireOpOrder =
     loia::Tuple<engrave::SetProperty, engrave::ResetProperty, engrave::SetStyle, engrave::EnterNotes, engrave::SetPitch,
                 engrave::SetDuration, engrave::Remove, engrave::InsertMeasures, engrave::RemoveMeasures, engrave::SetTimeSig,
                 engrave::SetPickup, engrave::SetKeySig, engrave::InsertClef, engrave::SetLayoutBreak, engrave::AddPart, engrave::RemovePart,
                 engrave::AddStaff, engrave::RemoveStaff, engrave::GenerateExcerpts, engrave::AddSpanner, engrave::AddTie,
-                engrave::AddTuplet, engrave::AddText, engrave::Add, engrave::AddMarking, engrave::AddSpannerToBarEnd,
+                engrave::AddTuplet, engrave::AddText, engrave::Add, engrave::AddMark, engrave::AddSpannerToBarEnd,
                 engrave::SetRepeatBarlines, engrave::AddVolta, engrave::AddGraceChord, engrave::EnterDrums, engrave::SetTempo>;
 
 namespace detail {
@@ -550,7 +581,7 @@ consteval loia::usize tuple_count(loia::IndexSeq<I...>) {
 template <loia::usize... I>
 consteval bool verify_op_bijection(loia::IndexSeq<I...>) {
     constexpr auto wire_indices = loia::MakeIndexSeq<loia::tuple_size_v<WireOpOrder>>{};
-    if (loia::tuple_size_v<WireOpOrder> != loia::variant_size_v<engrave::Op>) return false;
+    if (loia::tuple_size_v<WireOpOrder> != wire_op_count) return false;
     const bool all_present_once = ((tuple_count<loia::variant_alternative_t<I, engrave::Op>, WireOpOrder>(wire_indices) == 1) && ...);
     if (!all_present_once) return false;
     constexpr auto specs = build_wire_op_specs(static_cast<WireOpOrder *>(nullptr));
@@ -563,7 +594,7 @@ consteval bool verify_op_bijection(loia::IndexSeq<I...>) {
     return true;
 }
 
-static_assert(verify_op_bijection(loia::MakeIndexSeq<loia::variant_size_v<engrave::Op>>{}));
+static_assert(verify_op_bijection(loia::MakeIndexSeq<wire_op_count>{}));
 
 } // namespace detail
 
@@ -581,7 +612,7 @@ consteval auto variant_op_names(loia::IndexSeq<I...>) {
 } // namespace detail
 
 // Operation names indexed like the engrave::Op variant (not the published wire order).
-inline constexpr auto operation_names = detail::variant_op_names(loia::MakeIndexSeq<loia::variant_size_v<engrave::Op>>{});
+inline constexpr auto operation_names = detail::variant_op_names(loia::MakeIndexSeq<wire_op_count>{});
 
 // Inclusive range of an integer field, or of each element of an integer list field.
 constexpr loia::Pair<loia::i32, loia::i32> op_int_range(OpFieldKind kind) noexcept {

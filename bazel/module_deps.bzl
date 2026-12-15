@@ -223,6 +223,17 @@ SRC_IMPORTS = {
             "loia.reflect",
             "loia.text",
         ],
+        "engrave_mcp/marking.cpp": [
+            "engrave",
+            "engrave_mcp.decode_internal",
+            "engrave_mcp.host",
+            "engrave_mcp.json",
+            "engrave_mcp.types",
+            "loia.containers.seq",
+            "loia.core",
+            "loia.json",
+            "loia.text",
+        ],
     },
     "engrave_mcp_host": {
         "engrave_mcp/api_edit_json_a.cpp": [
@@ -349,7 +360,6 @@ SRC_IMPORTS = {
             "loia.containers.seq",
             "loia.core",
             "loia.json",
-            "loia.mem",
             "loia.text",
         ],
         "engrave_mcp/server_main.cpp": [

@@ -700,7 +700,7 @@ Json marking_start_schema() { return any_of({eid_schema, object_type_schema}); }
 
 Json markings_schema() {
     loia::JsonObject props = loia::JsonObject::sorted();
-    const auto &fields = detail::op_fields_storage<engrave::AddMarking>;
+    const auto &fields = detail::op_fields_storage<engrave::AddMark>;
     props.reserve(fields.size());
     for (const OpFieldSpec &field : fields) {
         SchemaBuilder build = schema_for_kind(field.kind);

@@ -256,37 +256,6 @@ engrave::Address address_from_wire(AddressWire &&wire) {
         loia::move(wire));
 }
 
-loia::Expected<engrave::SpelledPitch, TokenError> parse_spelled_pitch(loia::StrView token) {
-    constexpr loia::StrView names = "CDEFGAB";
-    const auto step = token.empty() ? loia::nullopt : names.find(token.front());
-    if (!step) return loia::Unexpected(TokenError{"invalid pitch", "a spelled pitch such as Eb4"});
-    auto spelling = token.substr(1);
-    i32 alter = 0;
-    if (spelling.starts_with('#') || spelling.starts_with('b')) {
-        const char accidental = spelling.front();
-        while (spelling.starts_with(accidental)) {
-            alter += accidental == '#' ? 1 : -1;
-            spelling.remove_prefix(1);
-        }
-    }
-    const auto octave = canonical_decimal<i32>(spelling);
-    if (!octave) {
-        return loia::Unexpected(TokenError{"invalid octave", "a canonical decimal integer after the pitch letter and accidentals"});
-    }
-    if (alter < -3 || alter > 3 || *octave < -2 || *octave > 10) {
-        return loia::Unexpected(TokenError{"invalid pitch", "at most three sharps or flats and an octave from -2 to 10"});
-    }
-    return engrave::SpelledPitch{static_cast<engrave::StepName>(*step), alter, *octave};
-}
-
-loia::Expected<i32, TokenError> parse_drum_key(loia::StrView token) {
-    const auto key = token.starts_with('d') ? canonical_decimal<i32>(token.substr(1)) : loia::nullopt;
-    if (!key || *key < 0 || *key > 127) {
-        return loia::Unexpected(TokenError{"invalid drum key", "a canonical decimal integer from d0 to d127"});
-    }
-    return *key;
-}
-
 loia::Expected<engrave::Pitch, TokenError> pitch_from_wire(const PitchWire &wire) {
     if (const auto *midi = loia::get_if<i32>(&wire)) {
         if (*midi < 0 || *midi > 127) {
@@ -296,11 +265,11 @@ loia::Expected<engrave::Pitch, TokenError> pitch_from_wire(const PitchWire &wire
     }
     const auto token = loia::get<loia::String>(wire).view();
     if (token.starts_with('d')) {
-        const auto key = parse_drum_key(token);
+        const auto key = engrave::parse_drum_key(token);
         if (!key) return loia::Unexpected(key.error());
-        return engrave::Pitch{*key};
+        return engrave::Pitch{key->key};
     }
-    auto spelled = parse_spelled_pitch(token);
+    auto spelled = engrave::parse_spelled_pitch(token);
     if (!spelled) return loia::Unexpected(spelled.error());
     return engrave::Pitch{.spelled = *spelled};
 }

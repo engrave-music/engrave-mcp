@@ -651,64 +651,98 @@ TEST("EditCodec/CompactSelectorsPitchesAndPartsDecodeToEngineTypes") {
     CHECK(*lyric.lyric->syllabic == "begin");
     CHECK(lyric.lyric->melisma->den == 4);
 
-    const auto sung = loia::get<engrave::AddMarking>(
-        decode(json_obj({{"op", "add_marking"},
-                         {"type", "lyric"},
-                         {"anchor", selector(2, "1/2")},
-                         {"text", "la"},
-                         {"verse", 3},
-                         {"syllabic", "end"},
-                         {"melisma", "3/8"},
-                         {"props", music::json_array({json_obj({{"name", "visible"}, {"value", false}})})}})));
-    CHECK(sung.type == "lyric");
-    REQUIRE(sung.anchor.has_value());
-    const auto &sung_at = loia::get<engrave::ElementAt>(*sung.anchor);
+    // add_marking lowers to a typed mark: the fields become its body, and the selectors stay batch operands.
+    const auto mark_of = [&](const Json &op) { return loia::get<engrave::AddMark>(decode(op)); };
+    const auto sung = mark_of(json_obj({{"op", "add_marking"},
+                                        {"type", "lyric"},
+                                        {"anchor", selector(2, "1/2")},
+                                        {"text", "la"},
+                                        {"verse", 3},
+                                        {"syllabic", "end"},
+                                        {"melisma", "3/8"},
+                                        {"props", music::json_array({json_obj({{"name", "visible"}, {"value", false}})})}}));
+    REQUIRE(sung.start.has_value());
+    const auto &sung_at = loia::get<engrave::ElementAt>(*sung.start);
     CHECK(sung_at.at.measure.index == 1);
     CHECK(sung_at.offset_explicit);
     CHECK(!sung_at.staff_explicit);
-    CHECK(!sung.start.has_value());
     CHECK(!sung.end.has_value());
-    REQUIRE((sung.text.has_value() && sung.verse.has_value() && sung.syllabic.has_value() && sung.melisma.has_value()));
-    CHECK(*sung.text == "la");
-    CHECK(*sung.verse == 2);
-    CHECK(*sung.syllabic == "end");
-    CHECK(sung.melisma->num == 3);
+    CHECK(sung.mark.body == (engrave::MarkBody{engrave::LyricMark{2, "la", "end", engrave::Fraction{3, 8}}}));
     REQUIRE(sung.props.size() == 1u);
     CHECK(sung.props[0].first == "visible");
     // Only anchor and end take a bare bar number: an end barline and a line that reaches a bar's end.
-    const auto barline = loia::get<engrave::AddMarking>(decode(with(marking("barline", "anchor", 3), "subtype", "double")));
-    CHECK(loia::get<engrave::MeasureIndex>(*barline.anchor).index == 2);
-    CHECK(*barline.subtype == "double");
-    const auto hairpin = loia::get<engrave::AddMarking>(decode(with(marking("crescendo", "start", pos(1)), "end", 2)));
+    const auto barline = mark_of(with(marking("barline", "anchor", 3), "subtype", "double"));
+    CHECK(loia::get<engrave::MeasureIndex>(*barline.start).index == 2);
+    CHECK(barline.mark.body == (engrave::MarkBody{engrave::BarlineMark{"double"}}));
+    const auto hairpin = mark_of(with(marking("crescendo", "start", pos(1)), "end", 2));
     CHECK(loia::get<engrave::ElementAt>(*hairpin.start).staff_explicit);
     CHECK(loia::get<engrave::MeasureIndex>(*hairpin.end).index == 1);
-    const auto gliss = loia::get<engrave::AddMarking>(
-        decode(with(with(marking("glissando", "start", with(selector(1), "note", 2)), "end", with(selector(1, "1/4"), "pitch", "G4")),
-                    "text", "gliss.")));
+    CHECK(hairpin.mark.body == (engrave::MarkBody{engrave::HairpinMark{"crescendo"}}));
+    CHECK(hairpin.mark.scope == engrave::MarkScope::INSTRUMENT);
+    const auto gliss =
+        mark_of(with(with(marking("glissando", "start", with(selector(1), "note", 2)), "end", with(selector(1, "1/4"), "pitch", "G4")),
+                     "text", "gliss."));
     CHECK(*loia::get<engrave::ElementAt>(*gliss.start).note_index == 1);
     CHECK((loia::get<engrave::ElementAt>(*gliss.end).pitch->spelled->step == engrave::StepName::G));
-    CHECK(*gliss.text == "gliss.");
-    const auto clef = loia::get<engrave::AddMarking>(decode(with(marking("clef", "anchor", selector(2)), "clef", "F")));
-    REQUIRE(clef.clef.has_value());
-    CHECK(*clef.clef == "F");
-    CHECK(!clef.value.has_value());
+    CHECK(gliss.mark.body == (engrave::MarkBody{engrave::GlissandoMark{"", "gliss."}}));
+    CHECK(mark_of(with(marking("clef", "anchor", selector(2)), "clef", "F")).mark.body == (engrave::MarkBody{engrave::ClefMark{"F"}}));
+    CHECK(mark_of(with(marking("clef", "anchor", selector(2)), "value", "F")).mark.body == (engrave::MarkBody{engrave::ClefMark{"F"}}));
     // The last verse the engine keeps is 64 on the wire.
-    const auto last_verse =
-        loia::get<engrave::AddMarking>(decode(with(with(marking("lyric", "anchor", selector(1)), "text", "la"), "verse", 64)));
-    REQUIRE(last_verse.verse.has_value());
-    CHECK(*last_verse.verse == 63);
-    const auto ornament = loia::get<engrave::AddMarking>(decode(json_obj({{"op", "add_marking"},
-                                                                          {"type", "articulation"},
-                                                                          {"anchor", "A_A"},
-                                                                          {"symbol", "trill"},
-                                                                          {"ornament", true},
-                                                                          {"kind", "x"},
-                                                                          {"value", "y"}})));
-    CHECK(loia::holds_alternative<engrave::ElementId>(*ornament.anchor));
-    CHECK(*ornament.symbol == "trill");
-    CHECK(*ornament.ornament);
-    CHECK(*ornament.kind == "x");
-    CHECK(*ornament.value == "y");
+    const auto last_verse = mark_of(with(with(marking("lyric", "anchor", selector(1)), "text", "la"), "verse", 64));
+    CHECK(loia::get<engrave::LyricMark>(last_verse.mark.body).verse == 63);
+    // Shorthand names the whole marking; a scope and an ornament flag are carried by the mark.
+    const auto ornament =
+        mark_of(json_obj({{"op", "add_marking"}, {"type", "articulation"}, {"anchor", "A_A"}, {"symbol", "trill"}, {"ornament", true}}));
+    CHECK(loia::holds_alternative<engrave::ElementId>(*ornament.start));
+    CHECK(ornament.mark.body == (engrave::MarkBody{engrave::ArticulationMark{"trill", true}}));
+    CHECK(mark_of(marking("trill", "anchor", selector(1))).mark.body == (engrave::MarkBody{engrave::ArticulationMark{"trill", true}}));
+    CHECK(mark_of(with(marking("trill", "start", selector(1)), "end", 1)).mark.body == (engrave::MarkBody{engrave::TrillMark{}}));
+    const auto soft = mark_of(with(marking("pp", "anchor", selector(1)), "scope", "voice"));
+    CHECK(soft.mark.body == (engrave::MarkBody{engrave::DynamicMark{"pp"}}));
+    CHECK(soft.mark.scope == engrave::MarkScope::VOICE);
+    CHECK(mark_of(with(marking("rehearsal_mark", "anchor", selector(1)), "text", "A")).mark.body ==
+          (engrave::MarkBody{engrave::TextMark{engrave::TextMark::Kind::REHEARSAL, "A"}}));
+    CHECK(mark_of(with(marking("text", "anchor", selector(1)), "text", "A")).mark.body ==
+          (engrave::MarkBody{engrave::TextMark{engrave::TextMark::Kind::STAFF, "A"}}));
+    CHECK(mark_of(with(with(marking("tremolo", "start", selector(1)), "end", selector(1, "1/4")), "subtype", "c16")).mark.body ==
+          (engrave::MarkBody{engrave::TremoloMark{"c16", true}}));
+    CHECK(mark_of(with(with(marking("text_line", "start", selector(1)), "end", 1), "text", "rit.")).mark.body ==
+          (engrave::MarkBody{engrave::TextLineMark{.begin_text = "rit."}}));
+    // A tempo marking is the tempo text style at its position.
+    const auto tempo = loia::get<engrave::AddText>(decode(with(marking("tempo", "anchor", selector(2)), "text", "Lento")));
+    CHECK((tempo.style == "tempo" && tempo.text == "Lento"));
+    CHECK(loia::get<engrave::RelativePosition>(tempo.at).measure.index == 1);
+
+    // Each type takes only its own fields; shorthand cannot be given the field it implies.
+    const loia::Pair<Json, loia::StrView> refused[] = {
+        {with(marking("mf", "anchor", selector(1)), "value", "pp"), "'mf' already implies 'value'"},
+        {with(with(marking("crescendo", "start", selector(1)), "end", 1), "subtype", "crescendo"), "already implies 'subtype'"},
+        {with(with(marking("clef", "anchor", selector(1)), "value", "F"), "subtype", "G"), "exactly one of"},
+        {with(with(marking("ornament", "anchor", selector(1)), "symbol", "turn"), "ornament", false), "cannot set 'ornament' to false"},
+        {with(marking("fermata", "anchor", selector(1)), "ornament", false), "unexpected field 'ornament' for fermata"},
+        {with(with(marking("hairpin", "start", selector(1)), "end", 1), "value", "crescendo"), "hairpin uses 'subtype', not 'value'"},
+        {with(with(marking("ottava", "start", selector(1)), "end", 1), "clef", "F"), "unexpected field 'clef' for ottava"},
+        {with(with(marking("trill", "start", selector(1)), "end", 1), "verse", 1), "unexpected field 'verse' for trill"},
+        {with(with(marking("harmony", "anchor", selector(1)), "kind", "expression"), "text", "C"), "unexpected field 'kind' for harmony"},
+        {with(with(marking("dynamic", "anchor", selector(1)), "end", 1), "value", "p"), "dynamic uses 'anchor', not 'end'"},
+        {with(marking("arpeggio", "anchor", selector(1)), "symbol", "accent"), "unexpected field 'symbol' for arpeggio"},
+        {with(marking("tremolo", "anchor", selector(1)), "subtype", "c8"), "tremolo uses 'start' and 'end', not 'anchor'"},
+        {marking("tremolo", "anchor", selector(1)), "tremolo needs a subtype"},
+        {with(marking("tremolo", "anchor", selector(1)), "subtype", "r7"), "unknown tremolo subtype"},
+        {with(marking("pp", "anchor", selector(1)), "scope", "system"), "scope must be instrument, staff or voice"},
+        {with(marking("text", "anchor", selector(1)), "kind", "caption"), "text is required"},
+        {with(with(marking("text", "anchor", selector(1)), "kind", "caption"), "text", "x"), "unknown text kind"},
+        {marking("sparkle", "anchor", selector(1)), "unknown marking type 'sparkle'"},
+        {marking("slur", "start", selector(1)), "slur requires start and end"},
+        {marking("accent", "start", selector(1)), "articulation uses 'anchor', not 'start'"},
+        {marking("tempo", "anchor", selector(1)), "tempo needs text"},
+    };
+    for (const auto &[op, needle] : refused) {
+        const auto failed = decode_ops(music::json_array({op}));
+        REQUIRE(!failed, "{}", music::dump_json(op));
+        CHECK(failed.error().message.contains(needle), "{} => {}", music::dump_json(op), failed.error().message);
+        CHECK(failed.error().op_index == 0u);
+    }
 }
 
 TEST("EditCodec/SelectorPitchAndMarkingErrorsNameTheirField") {
@@ -789,17 +823,17 @@ TEST("EditCodec/DecodeAddMarkingIsReusableOutsideABatch") {
                                                  {"props", music::json_array({json_obj({{"name", "visible"}, {"value", false}})})}}),
                                        "markings[0]", catalogue);
     REQUIRE(decoded, "{}", decoded.error().message);
-    CHECK(decoded->type == "lyric");
-    const auto &anchor = loia::get<engrave::ElementAt>(*decoded->anchor);
+    const auto &lyric = loia::get<engrave::AddMark>(*decoded);
+    const auto &anchor = loia::get<engrave::ElementAt>(*lyric.start);
     CHECK(anchor.at.measure.index == 1);
     CHECK(anchor.at.staff == 1);
     CHECK(anchor.staff_explicit);
-    CHECK(*decoded->verse == 0);
-    CHECK(decoded->props.size() == 1u);
+    CHECK(loia::get<engrave::LyricMark>(lyric.mark.body).verse == 0);
+    CHECK(lyric.props.size() == 1u);
     const auto line =
         music::api::decode_add_marking(json_obj({{"type", "pedal"}, {"start", json_obj({{"measure", 1}})}, {"end", 2}}), "markings[1]");
     REQUIRE(line, "{}", line.error().message);
-    CHECK(loia::get<engrave::MeasureIndex>(*line->end).index == 1);
+    CHECK(loia::get<engrave::MeasureIndex>(*loia::get<engrave::AddMark>(*line).end).index == 1);
 
     const loia::Pair<Json, loia::StrView> refused[] = {
         {json_obj({{"type", "lyric"}, {"anchor", json_obj({{"measure", 1}})}, {"verse", 0}}), "markings[2].verse:"},
@@ -821,7 +855,7 @@ TEST("EditCodec/DecodeAddMarkingIsReusableOutsideABatch") {
     const auto earlier = music::api::decode_add_marking(json_obj({{"type", "mf"}, {"anchor", json_obj({{"from_op", 0}, {"item", 0}})}}),
                                                         "ops[1]", catalogue, 1);
     REQUIRE(earlier, "{}", earlier.error().message);
-    CHECK(loia::holds_alternative<engrave::OpRef>(*earlier->anchor));
+    CHECK(loia::holds_alternative<engrave::OpRef>(*loia::get<engrave::AddMark>(*earlier).start));
 }
 
 TEST("HostApiTest/ScoreEditSpelledPitchesAndSelectorsEditLiveNotes") {

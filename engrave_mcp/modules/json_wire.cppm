@@ -99,27 +99,9 @@ template <class T>
     return *value;
 }
 
-// "0", or a canonical numerator over a canonical positive denominator.
-[[nodiscard]] inline loia::Optional<engrave::Fraction> parse_fraction(loia::StrView text) {
-    if (text == "0") return engrave::Fraction{0, 1};
-    const auto slash = text.find('/');
-    if (!slash) return loia::nullopt;
-    const auto num = canonical_decimal<i64>(text.substr(0, *slash));
-    const auto den = canonical_decimal<i64>(text.substr(*slash + 1));
-    if (!num || !den || *den <= 0) return loia::nullopt;
-    return engrave::Fraction{*num, *den};
-}
-
-// Unreduced keeps written terms such as a 6/8 time signature; reduced zero is "0".
-[[nodiscard]] inline loia::String format_fraction(engrave::Fraction f, bool reduce = true) {
-    if (reduce) {
-        if (!f.num) return "0";
-        const auto divisor = loia::gcd(f.num, f.den);
-        f.num /= divisor;
-        f.den /= divisor;
-    }
-    return loia::format("{}/{}", f.num, f.den);
-}
+// The engine's fraction tokens: "0" or canonical terms such as "3/8"; formatting reduces unless told to keep written terms.
+using engrave::format_fraction;
+using engrave::parse_fraction;
 
 template <class E>
 struct WireEnumCodec {
@@ -706,16 +688,7 @@ struct JsonEnum<engrave::Severity> {
 template <>
 struct JsonEnum<engrave::GraceKind> {
     using G = engrave::GraceKind;
-    static constexpr Array<Pair<StrView, G>, 8> table{{
-        {"acciac", G::Acciaccatura},
-        {"appog", G::Appoggiatura},
-        {"grace4", G::Grace4},
-        {"grace16", G::Grace16},
-        {"grace32", G::Grace32},
-        {"after8", G::Grace8After},
-        {"after16", G::Grace16After},
-        {"after32", G::Grace32After},
-    }};
+    static constexpr Array<Pair<StrView, G>, 8> table = engrave::grace_kind_tokens;
 };
 
 template <>

@@ -20,6 +20,27 @@ using music::json_as;
 using music::json_at;
 using music::json_obj;
 
+namespace {
+
+// A mark as a window lists it at one offset of its bar.
+engrave::Mark mark_row(loia::Optional<engrave::ElementId> id, engrave::Fraction offset, engrave::MarkScope scope, int staff, int voice,
+                       engrave::MarkBody body, loia::Optional<engrave::ElementId> event = {},
+                       loia::Optional<engrave::GraceAttachment> grace = {}) {
+    return {
+        .id = id, .scope = scope, .start = {.at = {{}, offset, staff, voice}, .event = event, .grace = grace}, .body = loia::move(body)};
+}
+
+engrave::Mark paired(engrave::Mark mark, engrave::Position end) {
+    mark.end = engrave::MarkAnchor{.at = end};
+    return mark;
+}
+
+engrave::Mark line_row(engrave::ElementId id, engrave::MarkBody body, engrave::Position start, engrave::Position end) {
+    return {.id = id, .start = {.at = start}, .end = engrave::MarkAnchor{.at = end}, .body = loia::move(body)};
+}
+
+} // namespace
+
 TEST("Phrase/CompactEntryAtPickupBoundary") {
     const auto textual =
         music::parse_json(R"dsl([{"measure":1,"content":"acciac([D5 F#5]:e) [Eb4~ B#3]:q | 3:2([d36 d42]:e r:e Cb4:e)"}])dsl");
@@ -391,11 +412,10 @@ TEST("MusicWindow/NestedGroupsGapsAndNotation") {
                                 MusicEvent{{}, {1, 2}, {1, 4}, {1, 4}, {}, RestMusic{true, 2}})}),
             {}}),
         .tuplets = loia::Vec<TupletMusic>::of(TupletMusic{first_group, 3, 2, {1, 8}}, TupletMusic{inner_group, 5, 3, {1, 8}}),
-        .spanners =
-            loia::Vec<SpanMusic>::of(SpanMusic{spanner_id, "Slur", {}, start, end},
-                                     SpanMusic{hairpin_id, "HairPin", "crescendo", start, end, {}, {}, SpanDetail{.text = "poco a poco"}}),
-        .voltas = loia::Vec<VoltaMusic>::of(VoltaMusic{SpanMusic{volta_id, "Volta", {}, start, end}, loia::Vec<int>::of(1, 2), true},
-                                            VoltaMusic{SpanMusic{coda_id, "Volta", {}, end, end}, loia::Vec<int>::of(3), false})};
+        .spanners = loia::Vec<Mark>::of(line_row(spanner_id, SlurMark{}, start, end),
+                                        line_row(hairpin_id, HairpinMark{"crescendo", false, "poco a poco"}, start, end)),
+        .voltas = loia::Vec<VoltaMusic>::of(VoltaMusic{volta_id, start, end, loia::Vec<int>::of(1, 2), true},
+                                            VoltaMusic{coda_id, end, end, loia::Vec<int>::of(3), false})};
     const auto result = music::api::music_result(window, false);
     CHECK(json_at(result, "score") == "excerpt");
     CHECK(json_at(result, "excerpt") == to_string(excerpt));
@@ -411,7 +431,7 @@ TEST("MusicWindow/NestedGroupsGapsAndNotation") {
     CHECK(json_at(sig_changes[2], "offset") == "1/4");
     CHECK(json_at(sig_changes[2], "tick") == "1/4");
     CHECK(summary.contains(
-        "\nSpanners: Slur 1@1/8(s1v1)-1@1/1(s1v1) \xc2\xb7 HairPin(crescendo) 1@1/8(s1v1)-1@1/1(s1v1) text=\"poco a poco\"\n"
+        "\nSpanners: Slur 1@1/8(s1v1)-1@1/1(s1v1) \xc2\xb7 HairPin(crescendo) 1@1/8(s1v1)-1@1/1(s1v1) begin_text=\"poco a poco\"\n"
         "Voltas: Volta 1@1/8(s1v1)-1@1/1(s1v1) endings=[1,2] closed \xc2\xb7 Volta 1@1/1(s1v1)-1@1/1(s1v1) endings=[3] open"));
     const auto tagged = music::json_string(json_at(music::api::music_result(window, true), "summary"));
     const loia::Array expected_ids = {bar_id, first_group, inner_group, event_id,   note_id,
@@ -442,41 +462,24 @@ TEST("MusicWindow/SummaryEscapesAuthoredTextAndKeepsItsCap") {
     MusicWindow window{
         .staves = loia::Vec<StaffContext>::of(StaffContext{0, "Pi\nano", "piano", {4, 4}, 0, {}, false, "G"}),
         .measures = loia::Vec<MeasureMusic>::of(
-            MeasureMusic{
-                bar,
-                false,
-                false,
-                2,
-                loia::Vec<SignatureInfo>::of(SignatureInfo{"Tempo", {0, 1}, -1, {}, 0, 90, "Allegro\r\t\"vivo\"", tempo_id}),
-                {},
-                loia::Vec<MarkMusic>::of(
-                    MarkMusic{
-                        mark_id, {0, 1}, MarkScope::STAFF, 0, -1, loia::nullopt, TextMark{TextMark::Kind::STAFF, "x\nBar 99 len=4/4"}},
-                    MarkMusic{{},
-                              {1, 4},
-                              MarkScope::VOICE,
-                              0,
-                              0,
-                              MarkAttachment{event_id, GraceAttachment{true, 1, grace_id}},
-                              LyricMark{0, "say \"hi\" \\ bye", "single"}},
-                    MarkMusic{{},
-                              {1, 2},
-                              MarkScope::VOICE,
-                              0,
-                              1,
-                              MarkAttachment{event_id},
-                              TremoloMark{"c8", true, loia::nullopt, Position{missing, {1, 2}, 0, 0}}},
-                    MarkMusic{{}, {1, 2}, MarkScope::SYSTEM, -1, -1, loia::nullopt, HarmonyMark{"C\x01"}})},
+            MeasureMusic{bar,
+                         false,
+                         false,
+                         2,
+                         loia::Vec<SignatureInfo>::of(SignatureInfo{"Tempo", {0, 1}, -1, {}, 0, 90, "Allegro\r\t\"vivo\"", tempo_id}),
+                         {},
+                         loia::Vec<Mark>::of(
+                             mark_row(mark_id, {0, 1}, MarkScope::STAFF, 0, -1, TextMark{TextMark::Kind::STAFF, "x\nBar 99 len=4/4"}),
+                             mark_row(loia::nullopt, {1, 4}, MarkScope::VOICE, 0, 0, LyricMark{0, "say \"hi\" \\ bye", "single"}, event_id,
+                                      GraceAttachment{true, 1, grace_id}),
+                             paired(mark_row(loia::nullopt, {1, 2}, MarkScope::VOICE, 0, 1, TremoloMark{"c8", true}, event_id),
+                                    Position{missing, {1, 2}, 0, 0}),
+                             mark_row(loia::nullopt, {1, 2}, MarkScope::SYSTEM, -1, -1, HarmonyMark{"C\x01"}))},
             MeasureMusic{later}),
-        .spanners = loia::Vec<SpanMusic>::of(SpanMusic{span_id,
-                                                       "TextLine",
-                                                       {},
-                                                       {bar_id, {0, 1}, 0, 0, 0},
-                                                       {missing, {0, 1}},
-                                                       {},
-                                                       {},
-                                                       SpanDetail{.begin_text = "a\xe2\x80\xa8"
-                                                                                "Bar 98"}})};
+        .spanners = loia::Vec<Mark>::of(line_row(span_id,
+                                                 TextLineMark{.begin_text = "a\xe2\x80\xa8"
+                                                                            "Bar 98"},
+                                                 {bar_id, {0, 1}, 0, 0, 0}, {missing, {0, 1}}))};
 
     const auto plain = music::api::music_result(window, false);
     const auto text = music::json_sv(json_at(plain, "summary"));
@@ -523,8 +526,8 @@ TEST("MusicWindow/SummaryEscapesAuthoredTextAndKeepsItsCap") {
     auto &dense = window.measures[0].markings;
     dense.reserve(4000);
     while (dense.size() < 4000) {
-        dense.push_back(MarkMusic{
-            {}, {0, 1}, MarkScope::STAFF, 0, -1, loia::nullopt, TextMark{TextMark::Kind::EXPRESSION, "\xc3\xa9\xc3\xa9\xc3\xa9"}});
+        dense.push_back(
+            mark_row(loia::nullopt, {0, 1}, MarkScope::STAFF, 0, -1, TextMark{TextMark::Kind::EXPRESSION, "\xc3\xa9\xc3\xa9\xc3\xa9"}));
     }
     const auto truncated = music::api::music_result(window, false);
     const auto capped = music::json_sv(json_at(truncated, "summary"));
@@ -540,17 +543,16 @@ TEST("MusicWindow/TracklessRowsInstrumentScopeAndVoicelessRepeatEnd") {
     const MeasureInfo bar{bar_id, 0, {0, 1}, {1, 1}};
     const MusicWindow window{
         .staves = loia::Vec<StaffContext>::of(StaffContext{1, "Piano", "piano", {4, 4}, 0, {}, false, "F"}),
-        .measures = loia::Vec<MeasureMusic>::of(
-            MeasureMusic{bar,
-                         false,
-                         true,
-                         2,
-                         loia::Vec<SignatureInfo>::of(SignatureInfo{"Tempo", {0, 1}, -1, {}, 0, 72}),
-                         {},
-                         loia::Vec<MarkMusic>::of(
-                             MarkMusic{{}, {0, 1}, MarkScope::INSTRUMENT, 0, -1, loia::nullopt, DynamicMark{"p"}},
-                             MarkMusic{{}, {1, 2}, MarkScope::SYSTEM, -1, -1, loia::nullopt, TextMark{TextMark::Kind::REHEARSAL, "B"}})}),
-        .spanners = loia::Vec<SpanMusic>::of(SpanMusic{span_id, "TextLine", {}, {bar_id, {0, 1}, -1, -1, 0}, {bar_id, {1, 2}, 1, -1, 0}})};
+        .measures = loia::Vec<MeasureMusic>::of(MeasureMusic{
+            bar,
+            false,
+            true,
+            2,
+            loia::Vec<SignatureInfo>::of(SignatureInfo{"Tempo", {0, 1}, -1, {}, 0, 72}),
+            {},
+            loia::Vec<Mark>::of(mark_row(loia::nullopt, {0, 1}, MarkScope::INSTRUMENT, 0, -1, DynamicMark{"p"}),
+                                mark_row(loia::nullopt, {1, 2}, MarkScope::SYSTEM, -1, -1, TextMark{TextMark::Kind::REHEARSAL, "B"}))}),
+        .spanners = loia::Vec<Mark>::of(line_row(span_id, TextLineMark{}, {bar_id, {0, 1}, -1, -1, 0}, {bar_id, {1, 2}, 1, -1, 0}))};
     const auto result = music::api::music_result(window, false);
 
     const auto row = result["measures"][0];
@@ -572,16 +574,15 @@ TEST("MusicWindow/TracklessRowsInstrumentScopeAndVoicelessRepeatEnd") {
 TEST("MusicWindow/LastLyricVerseNumbersPastInt32") {
     using namespace engrave;
     const MeasureInfo bar{ElementId{0, 1}, 0, {0, 1}, {1, 1}};
-    const MusicWindow window{
-        .measures = loia::Vec<MeasureMusic>::of(
-            MeasureMusic{bar,
-                         false,
-                         false,
-                         2,
-                         {},
-                         {},
-                         loia::Vec<MarkMusic>::of(MarkMusic{
-                             {}, {0, 1}, MarkScope::VOICE, 0, 0, loia::nullopt, LyricMark{loia::max_value<int>(), "la", "single"}})})};
+    const MusicWindow window{.measures = loia::Vec<MeasureMusic>::of(
+                                 MeasureMusic{bar,
+                                              false,
+                                              false,
+                                              2,
+                                              {},
+                                              {},
+                                              loia::Vec<Mark>::of(mark_row(loia::nullopt, {0, 1}, MarkScope::VOICE, 0, 0,
+                                                                           LyricMark{loia::max_value<int>(), "la", "single"}))})};
     const auto result = music::api::music_result(window, false);
     CHECK(json_at(json_at(json_at(result, "measures")[0], "markings")[0], "verse") == Json(loia::i64{2147483648}));
     const auto summary = music::json_sv(json_at(result, "summary"));
@@ -593,14 +594,14 @@ TEST("MusicWindow/SummaryRepairsInvalidUtf8BeforeItsCap") {
     const ElementId bar_id{0, 1};
     const MeasureInfo bar{bar_id, 0, {0, 1}, {1, 1}};
     const auto text_mark = [](loia::StrView text) {
-        return MarkMusic{{}, {0, 1}, MarkScope::SYSTEM, -1, -1, loia::nullopt, TextMark{TextMark::Kind::SYSTEM, loia::String(text)}};
+        return mark_row(loia::nullopt, {0, 1}, MarkScope::SYSTEM, -1, -1, TextMark{TextMark::Kind::SYSTEM, loia::String(text)});
     };
     // Each invalid byte serializes as a 3-byte U+FFFD; the long run straddles the 32,768-byte cut.
     const loia::String bad_cases[] = {loia::String("x\xff\xc3y"), loia::String::repeated('\xff', 40000),
                                       loia::String::repeated('a', 32700) + loia::String::repeated('\xfe', 200)};
     for (const auto &bad : bad_cases) {
         MusicWindow window{
-            .measures = loia::Vec<MeasureMusic>::of(MeasureMusic{bar, false, false, 2, {}, {}, loia::Vec<MarkMusic>::of(text_mark(bad))})};
+            .measures = loia::Vec<MeasureMusic>::of(MeasureMusic{bar, false, false, 2, {}, {}, loia::Vec<Mark>::of(text_mark(bad))})};
         const auto result = music::api::music_result(window, false);
         const auto wire = music::parse_json(music::dump_json(result));
         REQUIRE(wire);
@@ -717,6 +718,18 @@ TEST("HostApiTest/SummaryToPhraseRoundTripTiesOffsetsNestedTupletsAndElapsed") {
     CHECK(json_at(b2_events[0]["notes"][0], "incoming") == true);
     CHECK(json_at(b2_events[0]["notes"][0], "outgoing") == true);
     CHECK(json_at(b2_events[1]["notes"][0], "incoming") == true);
+
+    // Note attributes sit against their pitch in a summary line and are written back from it.
+    const auto attr_doc = short_score(api, 1);
+    const Json attributed = "acciac(D5(ghost):1/8) [C4(ghost) E4(head=cross)]:1/4 G4(dead):1/4 r:1/2";
+    ok(api, "score_write_phrase",
+       json_obj({{"document", attr_doc}, {"lanes", music::json_array({json_obj({{"measure", 1}, {"content", attributed}})})}}));
+    const auto with_attrs = ok(api, "score_read_music", json_obj({{"document", attr_doc}, {"count", 1}}));
+    CHECK(voice_line(music::json_sv(json_at(with_attrs, "summary")), "  s1v1 ") == music::json_sv(attributed));
+    const auto &attr_events = json_at(json_at(json_at(with_attrs, "measures")[0], "voices")[0], "events");
+    CHECK(json_at(attr_events[0]["notes"][1], "head") == "cross");
+    CHECK(json_at(attr_events[0]["grace_before"][0]["notes"][0], "ghost") == true);
+    CHECK(json_at(attr_events[1]["notes"][0], "dead") == true);
 
     // 2. @<offset> skips over gaps without overwriting existing voice content and round-trips <location> gaps.
     ok(api, "score_write_phrase",
