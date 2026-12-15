@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Enforce host C++, Python test-boundary, and markdown link invariants."""
+"""Check host C++ declarations and ownership rules, Python test boundaries, and markdown links."""
 
 from __future__ import annotations
 

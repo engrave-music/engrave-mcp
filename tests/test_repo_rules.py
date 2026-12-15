@@ -44,6 +44,19 @@ class RepoRulesTest(unittest.TestCase):
             (native / "impl.cpp").write_text("module demo;\nnamespace {\nint helper = 0;\n}\n", encoding="utf-8")
             self.assertEqual(audit_cpp_tree(native), [])
 
+    def test_mutable_member_and_lambda(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            native = Path(directory)
+            (native / "field.cpp").write_text(
+                "struct A { mutable /* field */\n int n; }; // mutable int ignored;\n"
+                "auto fn = [x = 0]() mutable noexcept -> int { return ++x; };\n"
+                'auto other = []() mutable {}; const char *s = "mutable int n;";\n',
+                encoding="utf-8",
+            )
+            errors = audit_cpp_tree(native)
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("field.cpp:1: forbidden 'mutable' data member", errors[0])
+
     def test_cpp_rules_reject_violations(self) -> None:
         cases = {
             "missing_pragma_once.h": "struct A {};\n",

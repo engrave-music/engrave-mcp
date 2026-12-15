@@ -282,14 +282,14 @@ struct RequestExecution {
     UniqueFn<bool(const Json &, PublicationReportBounds) noexcept> prepare_report;
     UniqueFn<const char *(const PublishedReport &) noexcept> report;
     UniqueFn<void(const char *)> abort_transport;
-    mutable loia::Mutex<ResponseState> response;
+    loia::Mutex<ResponseState> response;
 
     inline void mark_report_sent() {
         auto guard = response.lock();
         guard->report_sent = true;
     }
 
-    inline bool was_reported() const {
+    inline bool was_reported() {
         auto guard = response.lock();
         return guard->report_sent;
     }
