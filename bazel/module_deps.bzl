@@ -354,6 +354,7 @@ SRC_IMPORTS = {
         ],
         "engrave_mcp/phrase.cpp": [
             "engrave",
+            "engrave_mcp.decode_internal",
             "engrave_mcp.host",
             "engrave_mcp.json",
             "engrave_mcp.types",

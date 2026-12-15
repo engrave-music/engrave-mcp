@@ -246,7 +246,7 @@ engrave::Address address_from_wire(AddressWire &&wire) {
 }
 
 engrave::AuthoredTargetRef authored_from_wire(AuthoredTargetWire &&w) {
-    return engrave::AuthoredTargetRef{w.owner, loia::move(w.role), w.ordinal - 1, w.subordinal - 1};
+    return engrave::AuthoredTargetRef{w.owner, loia::move(w.role), w.ordinal.value_or(1) - 1, w.subordinal.value_or(1) - 1};
 }
 
 loia::Expected<engrave::Pitch, TokenError> pitch_from_wire(const PitchWire &wire) {
@@ -291,23 +291,26 @@ loia::Expected<engrave::Ref, TokenError> selector_from_wire(ElementAtWire &&w) {
 engrave::Query query_from_wire(QueryFilterWire &&w) {
     engrave::Query q;
     if (w.excerpt.has_value()) q.score.excerpt = w.excerpt.value();
-    q.types.reserve(w.types.size());
-    for (auto &t : w.types) q.types.push_back(loia::move(t.value));
+    if (w.types) {
+        for (auto &t : *w.types) q.types.push_back(loia::move(t.value));
+    }
     if (w.first_measure.has_value()) q.first_measure = w.first_measure.value() - 1;
     if (w.measure_count.has_value()) q.measure_count = w.measure_count.value();
     if (w.from_measure.has_value()) q.from_measure = w.from_measure.value();
     if (w.to_measure.has_value()) q.to_measure = w.to_measure.value();
-    q.staves.reserve(w.staves.size());
-    for (const auto &s : w.staves) q.staves.push_back(s.value - 1);
-    q.voices.reserve(w.voices.size());
-    for (const auto &v : w.voices) q.voices.push_back(v.value - 1);
+    if (w.staves) {
+        for (const auto &s : *w.staves) q.staves.push_back(s.value - 1);
+    }
+    if (w.voices) {
+        for (const auto &v : *w.voices) q.voices.push_back(v.value - 1);
+    }
     if (w.from_tick.has_value()) q.from_tick = w.from_tick.value();
     if (w.to_tick.has_value()) q.to_tick = w.to_tick.value();
     q.from_offset = w.from_offset;
     q.to_offset = w.to_offset;
-    q.props.reserve(w.props.size());
-    for (auto &p : w.props) q.props.push_back(loia::move(p.value));
-    q.layout_boxes = w.layout_boxes;
+    if (w.props) {
+        for (auto &p : *w.props) q.props.push_back(loia::move(p.value));
+    }
     if (w.limit.has_value()) q.limit = w.limit.value();
     if (w.cursor.has_value()) q.cursor = w.cursor.value();
     return q;
@@ -334,9 +337,7 @@ Result<engrave::Value> value(loia::JsonRef j, engrave::ValueKind type, loia::Str
             }
             break;
         case ValueKind::FRACTION:
-            if (const auto s = j.try_str()) {
-                if (const auto f = parse_fraction(*s)) return Value{*f};
-            }
+            if (const auto f = loia::from_json_dom<Fraction>(j)) return Value{*f};
             break;
         case ValueKind::POINT:
             if (auto p = loia::from_json_dom<Point>(j)) return Value{*p};
@@ -374,8 +375,9 @@ loia::String path_text(loia::StrView p) { return loia::path::to_generic(p); }
 } // namespace detail
 
 Result<u64> decode_revision(const Json &j) {
+    if (const auto n = j.try_int<u64>()) return *n;
     const auto s = j.try_str();
-    if (!s) return loia::Unexpected(detail::invalid_error("revision must be a decimal string"));
+    if (!s) return loia::Unexpected(detail::invalid_error("revision must be an unsigned integer or decimal string"));
     const auto n = detail::canonical_decimal<u64>(*s);
     if (!n) return loia::Unexpected(detail::invalid_error("revision is not a canonical uint64 decimal"));
     return *n;
@@ -520,8 +522,7 @@ Json encode(const engrave::LayoutDrift &d) {
         if (item.element) json_set(j, "element", engrave::to_string(*item.element));
         json_push(items, loia::move(j));
     }
-    return json_obj({{"has_baseline", d.has_baseline},
-                     {"baseline_revision", loia::format("{}", d.baseline_revision)},
+    return json_obj({{"baseline_revision", loia::format("{}", d.baseline_revision)},
                      {"current_revision", loia::format("{}", d.current_revision)},
                      {"items", loia::move(items)}});
 }
@@ -610,7 +611,7 @@ Result<engrave::TrackRef> resolve_track(const engrave::AudioTracks &tracks, cons
     const auto *eid = loia::get_if<engrave::ElementId>(&wire.part);
     for (const auto &info : tracks.tracks) {
         if (number ? info.part != *number - 1 : info.ref.part != *eid) continue;
-        if (info.chord_symbols != wire.chord_symbols) continue;
+        if (info.chord_symbols != wire.chord_symbols.value_or(false)) continue;
         // Without instrument_id the part's first instrument plays: the list is chronological.
         if (wire.instrument_id && info.instrument_id != *wire.instrument_id) continue;
         return info.ref;

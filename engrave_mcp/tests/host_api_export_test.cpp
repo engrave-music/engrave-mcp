@@ -213,7 +213,7 @@ TEST("HostApi/AudioPartSelectorFollowsInstrumentWhenHarmonyAddsATrack") {
        phrase_ops(doc, music::json_array({json_obj({{"measure", 1}, {"staff", 1}, {"content", "C4"}}),
                                           json_obj({{"measure", 1}, {"staff", 2}, {"content", "G4"}})})));
     const auto tracks = [&] {
-        const auto response = ok(host, "score_query", json_obj({{"document", doc}, {"mode", "audio_tracks"}}));
+        const auto response = ok(host, "score_query", json_obj({{"document", doc}, {"mode", "audio_mix"}}));
         return json_at(response["audio_tracks"], "tracks");
     };
     const auto target = scratch.child("part.wav");
@@ -340,7 +340,10 @@ TEST("HostApi/CustomValidatorAndCodecRepairHints") {
     REQUIRE(!bad_excerpt);
     CHECK(bad_excerpt.error().message == "excerpt: invalid element ID; expected a canonical EID");
 
-    const auto bad_offset = loia::from_json_dom<engrave::Fraction>(Json(5));
+    const auto whole = loia::from_json_dom<engrave::Fraction>(Json(5));
+    REQUIRE(whole);
+    CHECK((whole->num == 5 && whole->den == 1));
+    const auto bad_offset = loia::from_json_dom<engrave::Fraction>(Json(0.5));
     REQUIRE(!bad_offset);
     CHECK(music::api::detail::decode_error(bad_offset.error(), "offset").message ==
           "offset: invalid fraction; expected 0 or numerator/positive-denominator");
@@ -388,7 +391,7 @@ TEST("HostApi/ToolContractOpenDataAndRecovery") {
         return loia::Unexpected(music::api::HostError{.code = HostErrorCode::ENGINE_FAILURE, .message = "callback failure"});
     });
     REQUIRE((!failed && failed.error().code == HostErrorCode::ENGINE_FAILURE), "callback failure was not reported");
-    ok(host, "score_query", json_obj({{"document", recovery_doc}, {"mode", "audio_tracks"}}));
+    ok(host, "score_query", json_obj({{"document", recovery_doc}, {"mode", "audio_mix"}}));
     bool reached = false;
     REQUIRE((bool(host.with_document(music::json_sv(recovery_doc), {},
                                      [&](engrave::Document &) -> music::api::Result<void> {
@@ -414,7 +417,7 @@ TEST("HostApi/ToolContractOpenDataAndRecovery") {
              reborrowed),
             "document remained borrowed after engine error inside with_document");
     const Json style = json_obj({{"op", "set_style"}, {"style", "staffDistance"}, {"value", 9.0}});
-    ok(host, "score_tweak_dom", json_obj({{"document", recovery_doc}, {"ops", music::json_array({style})}}));
+    ok(host, "score_edit", json_obj({{"document", recovery_doc}, {"ops", music::json_array({style})}}));
     ok(host, "score_close", json_obj({{"document", recovery_doc}}));
     require_fs(loia::fs::remove(corrupt_path), "remove corrupt_path");
 }
@@ -785,9 +788,8 @@ TEST("HostApi/ExportPagesCountFromOneAndMsczReportsItsArchive") {
         });
         return result ? report : music::api::error_envelope(result.error());
     };
-    const auto query =
-        json_obj({{"types", music::json_array({"Measure"})}, {"first_measure", 2}, {"measure_count", 1}, {"layout_boxes", true}});
-    const auto bars = ok(host, "score_query", json_obj({{"document", doc}, {"mode", "elements"}, {"query", query}}));
+    const auto query = json_obj({{"types", music::json_array({"Measure"})}, {"first_measure", 2}, {"measure_count", 1}});
+    const auto bars = ok(host, "score_layout", json_obj({{"document", doc}, {"mode", "boxes"}, {"query", query}}));
     REQUIRE(json_at(bars, "elements").size() == 1u, "{}", music::dump_json(bars));
     const auto page = json_at(bars["elements"][0]["box"], "page");
     REQUIRE(page == 2, "{}", music::dump_json(bars));

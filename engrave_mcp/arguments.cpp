@@ -16,6 +16,8 @@ Result<args_wire::ScoreOutlineArgs> decode_score_outline(const Json &j) { return
 
 Result<args_wire::ScoreQueryArgs> decode_score_query(const Json &j) { return decode_as<args_wire::ScoreQueryArgs>(j); }
 
+Result<args_wire::ScoreLayoutArgs> decode_score_layout(const Json &j) { return decode_as<args_wire::ScoreLayoutArgs>(j); }
+
 Result<args_wire::ScoreReadMusicArgs> decode_score_read_music(const Json &j) { return decode_as<args_wire::ScoreReadMusicArgs>(j); }
 
 Result<args_wire::ScoreEditArgs> decode_score_edit(const Json &j) { return decode_as<args_wire::ScoreEditArgs>(j); }

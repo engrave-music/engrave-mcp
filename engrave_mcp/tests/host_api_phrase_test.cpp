@@ -95,7 +95,8 @@ TEST("HostApiTest/PhraseParsesAllLanesBeforeResolvingBars") {
     CHECK(invalid["error"]["code"].str_or() == "InvalidArgument");
     CHECK(invalid["error"]["message"].str_or().starts_with("ops[0].lanes[1].content"));
     const auto bad_bar = write(music::json_array(lane(2, "D4"), lane(2147483647, "C4")));
-    CHECK(bad_bar["error"]["message"].str_or().starts_with("ops[0].lanes[1].measure: the score has no measure 2147483647"));
+    CHECK(bad_bar["error"]["code"].str_or() == "EditRejected");
+    CHECK(bad_bar["error"]["message"].str_or().contains("lane 1: start_measure"), "{}", music::dump_json(bad_bar));
     CHECK(host.read_music(range) == before);
     const auto written = write(music::json_array(lane(2, "D4")));
     REQUIRE(written["ok"].bool_or(), "{}", music::dump_json(written));

@@ -297,16 +297,26 @@ struct RequestExecution {
 
 namespace api {
 
-// The operations of one edit tool, as a batch scoped to `scope`. write_phrase binds its bars and set_mix its
-// tracks against `document`, which a batch without those operations may leave unset.
+// One batch resolves all references against the live score.
 struct BatchContext {
-    OpTool tool = OpTool::EDIT;
     const ValueCatalogue &catalogue;
-    engrave::Document *document = nullptr;
     loia::Optional<engrave::ScoreSel> scope{};
 };
 
-Result<engrave::Batch> decode_batch(loia::Span<const Json> ops, const BatchContext &context);
+// Some wire operations need more than one engine step. Only wire indexes are public.
+struct DecodedBatch {
+    engrave::Batch batch;
+    loia::Vec<usize> first_step;
+
+    usize wire_index(usize step) const {
+        if (step >= batch.ops.size()) return first_step.size();
+        usize i = 0;
+        while (i + 1 < first_step.size() && first_step[i + 1] <= step) ++i;
+        return i;
+    }
+};
+
+Result<DecodedBatch> decode_batch(loia::Span<const Json> ops, const BatchContext &context);
 Result<engrave::Ref> decode_ref(const Json &);
 Result<u64> decode_revision(const Json &);
 
@@ -335,9 +345,8 @@ HostError api_error(const engrave::Error &);
 // The score_read_music events: staves, bars with their voices and marks, tuplets, lines and voltas.
 Json music_events(const engrave::MusicWindow &, bool ids);
 
-// write_phrase lanes, their bar numbers bound to the score's measure EIDs.
 Result<engrave::Phrase> decode_phrase(loia::Span<const PhraseLaneWire> lanes, loia::StrView path, engrave::ScoreSel score,
-                                      loia::Span<const engrave::ElementId> measures);
+                                      loia::Span<const usize> before);
 // The playback track a wire selector names among the score's tracks.
 Result<engrave::TrackRef> resolve_track(const engrave::AudioTracks &tracks, const TrackWire &wire, loia::StrView path);
 
@@ -365,6 +374,7 @@ Result<args_wire::ScoreCreateArgs> decode_score_create(const Json &j);
 Result<args_wire::ScoreCloseArgs> decode_score_close(const Json &j);
 Result<args_wire::ScoreOutlineArgs> decode_score_outline(const Json &j);
 Result<args_wire::ScoreQueryArgs> decode_score_query(const Json &j);
+Result<args_wire::ScoreLayoutArgs> decode_score_layout(const Json &j);
 Result<args_wire::ScoreReadMusicArgs> decode_score_read_music(const Json &j);
 Result<args_wire::ScoreEditArgs> decode_score_edit(const Json &j);
 Result<args_wire::RuntimeInfoArgs> decode_runtime_info(const Json &j);
@@ -509,9 +519,10 @@ public:
 
     Json outline(const Json &);
     Json query(const Json &);
+    Json layout(const Json &);
     Json read_music(const Json &);
     Json configure(const Json &);
-    Json edit(const Json &, const loia::Atomic<bool> *cancelled = nullptr, OpTool tool = OpTool::EDIT);
+    Json edit(const Json &, const loia::Atomic<bool> *cancelled = nullptr);
     Json checkpoint(const Json &, const loia::Atomic<bool> *cancelled = nullptr);
     Json restore_checkpoint(const Json &);
     Json drop_checkpoint(const Json &);

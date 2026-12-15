@@ -90,6 +90,12 @@ async def main():
                     {"document": doc, "mode": "elements", "query": {"types": ["Note"]}},
                 )
                 note = notes["elements"][0]["id"]
+                pages = await call(
+                    "score_layout", {"document": doc, "mode": "pages", "expected_revision": int(revision)}
+                )
+                assert len(pages["pages"]) == pages["page_count"] > 0
+                description = await call("score_query", {"document": doc, "mode": "describe", "type": "Note"})
+                assert all("mutation" in prop for prop in description["type"]["props"])
                 await call("runtime_info", {"scope": "type", "type": "Note"})
                 bad = await call("score_edit", {"document": doc, "ops": [{"op": "unknown"}]}, True)
                 assert bad["error"]["code"] == "InvalidArgument"

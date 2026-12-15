@@ -25,7 +25,7 @@ Result<engrave::Ref> number(JsonRef j, StrView path) {
 }
 
 template <class Index>
-Result<engrave::Ref> ordinal(JsonRef j, StrView path, usize before) {
+Result<engrave::Ref> ordinal(JsonRef j, StrView path, loia::Span<const usize> before) {
     if (j.is_number()) return number<Index>(j, path);
     if (j.is_object() && j.contains("kind")) {
         return loia::Unexpected(field_error(path, "address not accepted", "a 1-based number, EID or {from_op,item}"));
@@ -35,7 +35,7 @@ Result<engrave::Ref> ordinal(JsonRef j, StrView path, usize before) {
 
 // An object is a segment address when it has "kind", an earlier op's item when it has "from_op", and otherwise a
 // compact selector, which the engine resolves against the live score when the operation runs.
-Result<engrave::Ref> selector(JsonRef j, StrView path, usize before) {
+Result<engrave::Ref> selector(JsonRef j, StrView path, loia::Span<const usize> before) {
     if (j.is_object() && !j.contains("kind") && !j.contains("from_op")) {
         auto wire = decode_as<ElementAtWire>(j, path);
         if (!wire) return loia::Unexpected(loia::move(wire.error()));
@@ -129,7 +129,7 @@ Result<engrave::PitchDomain> edit_pitch_mode(JsonRef j, StrView path) {
     return *mode;
 }
 
-Result<engrave::Ref> edit_ref(JsonRef j, StrView path, usize before) {
+Result<engrave::Ref> edit_ref(JsonRef j, StrView path, loia::Span<const usize> before) {
     if (j.is_string()) {
         auto id = decode_as<engrave::ElementId>(j, path);
         if (!id) return loia::Unexpected(loia::move(id.error()));
@@ -143,14 +143,14 @@ Result<engrave::Ref> edit_ref(JsonRef j, StrView path, usize before) {
     auto wire = decode_as<OpRefWire>(j, path);
     if (!wire) return loia::Unexpected(loia::move(wire.error()));
     const auto op = static_cast<usize>(wire->from_op);
-    if (op >= before) {
+    if (op >= before.size()) {
         return loia::Unexpected(
             invalid_error(loia::format("{}: OpRef must refer to an earlier operation; expected an EID or earlier op", path)));
     }
-    return engrave::Ref{engrave::OpRef{op, static_cast<usize>(wire->item)}};
+    return engrave::Ref{engrave::OpRef{before[op], static_cast<usize>(wire->item)}};
 }
 
-Result<engrave::Ref> edit_ref_operand(JsonRef j, OpFieldKind kind, StrView path, usize before) {
+Result<engrave::Ref> edit_ref_operand(JsonRef j, OpFieldKind kind, StrView path, loia::Span<const usize> before) {
     switch (kind) {
         case OpFieldKind::MEASURE_REF: return ordinal<engrave::MeasureIndex>(j, path, before);
         case OpFieldKind::STAFF_REF: return ordinal<engrave::StaffIndex>(j, path, before);
@@ -198,7 +198,7 @@ Result<engrave::Value> edit_property_value(JsonRef object, StrView descriptor, S
     return value(object["value"], found->second, loia::format("{}.value", at));
 }
 
-Result<engrave::LockMeasureRange> edit_measure_group(JsonRef j, StrView path, usize before) {
+Result<engrave::LockMeasureRange> edit_measure_group(JsonRef j, StrView path, loia::Span<const usize> before) {
     if (!j.is_object() || !j.contains("first") || !j.contains("last")) {
         return loia::Unexpected(field_error(path, "invalid group", "{first, last}"));
     }
@@ -214,25 +214,38 @@ Result<engrave::LockMeasureRange> edit_measure_group(JsonRef j, StrView path, us
     return engrave::LockMeasureRange{loia::move(*first), loia::move(*last)};
 }
 
-namespace {
-
-// write_phrase binds its bars and set_mix its tracks against the document the batch edits.
-Result<engrave::Document *> bound_document(const EditDecodeContext &ctx, StrView op) {
-    if (ctx.batch.document) return ctx.batch.document;
-    return loia::Unexpected(invalid_error(loia::format("{}: {} needs an open document", ctx.path, op)));
+loia::StrView duplicate_mark(StrView type) {
+    if (type == "Tremolo" || type == "TremoloSingleChord" || type == "TremoloTwoChord") return "tremolo";
+    for (const auto &mark : engrave::mark_vocabulary()) {
+        if (mark.writable && !mark.element.empty() && mark.element == type) return mark.kind;
+    }
+    return {};
 }
 
-} // namespace
+Result<InlineProps> inline_props(JsonRef object, StrView path, const ValueCatalogue &catalogue) {
+    if (!object.is_object()) return loia::Unexpected(field_error(path, "wrong type", "a property object"));
+    InlineProps props;
+    for (const auto &[name, raw] : object.members()) {
+        const auto key = name.view();
+        const auto at = edit_child(path, key);
+        if (key != "placement" && key != "offset" && key != "color" && key != "visible") {
+            return loia::Unexpected(field_error(at, "unsupported styling", "placement, offset, color or visible"));
+        }
+        if (raw.is_null()) continue;
+        const auto found = catalogue.properties.find(key);
+        if (found == catalogue.properties.end()) return loia::Unexpected(invalid_error(loia::format("{}: unknown property", at)));
+        auto decoded = value(JsonRef(raw), found->second, at);
+        if (!decoded) return loia::Unexpected(loia::move(decoded.error()));
+        props.emplace_back(loia::String(key), loia::move(*decoded));
+    }
+    return props;
+}
 
 Result<engrave::Op> decode_write_phrase(JsonRef j, const EditDecodeContext &ctx) {
     auto wire = decode_op_fields<WritePhraseWire>(j, ctx);
     if (!wire) return loia::Unexpected(loia::move(wire.error()));
-    auto document = bound_document(ctx, "write_phrase");
-    if (!document) return loia::Unexpected(loia::move(document.error()));
     const auto score = ctx.batch.scope.value_or(engrave::ScoreSel{});
-    auto measures = (*document)->measure_ids(score);
-    if (!measures) return loia::Unexpected(api_error(measures.error()));
-    auto phrase = decode_phrase(wire->lanes, edit_child(ctx.path, "lanes"), score, *measures);
+    auto phrase = decode_phrase(wire->lanes, edit_child(ctx.path, "lanes"), score, ctx.before);
     if (!phrase) return loia::Unexpected(loia::move(phrase.error()));
     return engrave::Op{engrave::WritePhrase{loia::move(*phrase)}};
 }
@@ -242,24 +255,18 @@ Result<engrave::Op> decode_set_mix(JsonRef j, const EditDecodeContext &ctx) {
     if (!wire) return loia::Unexpected(loia::move(wire.error()));
     engrave::SetAudioMix op{.score = wire->excerpt, .reverb = wire->reverb, .reverb_send = wire->reverb_send};
     if (const auto &m = wire->master) op.master = engrave::MixPatch{m->volume_db, m->balance, m->mute, m->solo};
-    if (wire->tracks.empty()) return engrave::Op{loia::move(op)};
-    auto document = bound_document(ctx, "set_mix");
-    if (!document) return loia::Unexpected(loia::move(document.error()));
-    auto tracks = (*document)->audio_tracks(wire->excerpt ? *wire->excerpt : ctx.batch.scope.value_or(engrave::ScoreSel{}));
-    if (!tracks) return loia::Unexpected(api_error(tracks.error()));
     for (usize i = 0; i < wire->tracks.size(); ++i) {
         const auto &t = wire->tracks[i];
         const auto path = edit_element(edit_child(ctx.path, "tracks"), i);
-        // Track resolution sees the document before any operation in this batch runs.
-        if (ctx.parts_changed && loia::holds_alternative<i32>(t.part)) {
-            return loia::Unexpected(field_error(edit_child(path, "part"),
-                                                "numeric part in set_mix cannot follow add_part or remove_part in the same batch",
-                                                "a part EID or a separate call"));
-        }
-        if (t.soundfont) return loia::Unexpected(field_error(edit_child(path, "soundfont"), "export only", "a score_export track"));
-        auto ref = resolve_track(*tracks, t, path);
-        if (!ref) return loia::Unexpected(loia::move(ref.error()));
-        op.tracks.push_back({.track = loia::move(*ref), .gain_db = t.volume_db, .pan = t.balance, .mute = t.mute, .solo = t.solo});
+        auto part = ordinal<engrave::PartIndex>(JsonRef(t.part), edit_child(path, "part"), ctx.before);
+        if (!part) return loia::Unexpected(loia::move(part.error()));
+        op.tracks.push_back(
+            {.track = {.instrument_id = t.instrument_id.value_or(loia::String{}), .chord_symbols = t.chord_symbols.value_or(false)},
+             .gain_db = t.volume_db,
+             .pan = t.balance,
+             .mute = t.mute,
+             .solo = t.solo,
+             .part = loia::move(*part)});
     }
     return engrave::Op{loia::move(op)};
 }

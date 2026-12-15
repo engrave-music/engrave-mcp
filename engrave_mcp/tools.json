@@ -11,11 +11,9 @@
       "additionalProperties": false,
       "properties": {
         "data": {
-          "maxLength": 11184812,
           "type": "string"
         },
         "filename_hint": {
-          "maxLength": 4096,
           "type": "string"
         },
         "format": {
@@ -31,14 +29,12 @@
           "type": "string"
         },
         "path": {
-          "maxLength": 4096,
           "type": "string"
         },
         "strict_ids": {
           "type": "boolean"
         }
       },
-      "required": [],
       "type": "object"
     },
     "name": "score_open"
@@ -52,34 +48,59 @@
     },
     "description": "Create a score from a template. The default is Treble_Clef.",
     "inputSchema": {
+      "$defs": {
+        "fraction": {
+          "description": "Whole notes, e.g. 0 or 3/8.",
+          "type": [
+            "integer",
+            "string"
+          ]
+        }
+      },
       "additionalProperties": false,
       "properties": {
         "composer": {
-          "maxLength": 4096,
           "type": "string"
+        },
+        "key": {
+          "maximum": 7,
+          "minimum": -7,
+          "type": "integer"
         },
         "lyricist": {
-          "maxLength": 4096,
           "type": "string"
         },
+        "measures": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "meter": {
+          "$ref": "#/$defs/fraction"
+        },
+        "parts": {
+          "description": "Instrument IDs replacing the template parts.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "subtitle": {
-          "maxLength": 4096,
           "type": "string"
         },
         "template_id": {
-          "maxLength": 4096,
           "type": "string"
         },
         "template_path": {
-          "maxLength": 4096,
           "type": "string"
         },
+        "tempo": {
+          "exclusiveMinimum": 0,
+          "type": "number"
+        },
         "title": {
-          "maxLength": 4096,
           "type": "string"
         }
       },
-      "required": [],
       "type": "object"
     },
     "name": "score_create"
@@ -96,7 +117,6 @@
       "additionalProperties": false,
       "properties": {
         "document": {
-          "maxLength": 128,
           "type": "string"
         }
       },
@@ -119,17 +139,18 @@
       "additionalProperties": false,
       "properties": {
         "document": {
-          "maxLength": 128,
           "type": "string"
         },
         "excerpt": {
-          "maxLength": 32,
           "type": "string"
         },
         "expected_revision": {
-          "maxLength": 20,
+          "minimum": 0,
           "pattern": "^(0|[1-9][0-9]*)$",
-          "type": "string"
+          "type": [
+            "integer",
+            "string"
+          ]
         }
       },
       "required": [
@@ -146,156 +167,293 @@
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Inspect elements, properties, page count, layout, audio tracks, the saved mix, lint findings or layout drift since the baseline.",
+    "description": "Read source elements, properties, type metadata, mix and tracks, or source lint without layout.",
     "inputSchema": {
       "$defs": {
-        "fraction": {
-          "description": "Exact whole-note fraction, e.g. 3/8.",
-          "maxLength": 42,
-          "type": "string"
-        }
-      },
-      "additionalProperties": false,
-      "properties": {
-        "document": {
-          "maxLength": 128,
-          "type": "string"
-        },
-        "excerpt": {
-          "maxLength": 32,
-          "type": "string"
-        },
-        "expected_revision": {
-          "maxLength": 20,
-          "pattern": "^(0|[1-9][0-9]*)$",
-          "type": "string"
-        },
-        "geometry": {
-          "description": "lint: also run the rules that read the layout.",
-          "type": "boolean"
-        },
-        "mode": {
-          "enum": [
-            "elements",
-            "properties",
-            "page_count",
-            "layout",
-            "audio_tracks",
-            "audio_mix",
-            "lint",
-            "layout_drift"
-          ],
-          "type": "string"
-        },
-        "props": {
-          "items": {
-            "maxLength": 4096,
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "query": {
+        "authored": {
           "additionalProperties": false,
-          "description": "from_offset and to_offset bound the onset in every bar; not with ticks.",
+          "description": "E.g. role stem on a chord.",
           "properties": {
-            "cursor": {
-              "maximum": 4096,
+            "ordinal": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "owner": {
+              "type": "string"
+            },
+            "role": {
+              "type": "string"
+            },
+            "subordinal": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "owner",
+            "role"
+          ],
+          "type": "object"
+        },
+        "fraction": {
+          "description": "Whole notes, e.g. 0 or 3/8.",
+          "type": [
+            "integer",
+            "string"
+          ]
+        },
+        "pitch": {
+          "anyOf": [
+            {
+              "maximum": 127,
               "minimum": 0,
               "type": "integer"
             },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/selector"
+            }
+          ]
+        },
+        "revision": {
+          "minimum": 0,
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "type": [
+            "integer",
+            "string"
+          ]
+        },
+        "selector": {
+          "additionalProperties": false,
+          "description": "Onset, note by pitch or number (lowest first), attachment by type/index, or Measure, Staff or Part.",
+          "properties": {
+            "index": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "measure": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "note": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "offset": {
+              "$ref": "#/$defs/fraction"
+            },
+            "part": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "pitch": {
+              "$ref": "#/$defs/pitch"
+            },
+            "staff": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "type": {
+              "type": "string"
+            },
+            "voice": {
+              "maximum": 4,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        }
+      },
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "document": {
+              "type": "string"
+            },
             "excerpt": {
-              "maxLength": 32,
               "type": "string"
             },
-            "first_measure": {
-              "maximum": 2147483647,
-              "minimum": 1,
-              "type": "integer"
+            "expected_revision": {
+              "$ref": "#/$defs/revision"
             },
-            "from_measure": {
-              "maxLength": 32,
+            "mode": {
+              "const": "elements"
+            },
+            "query": {
+              "additionalProperties": false,
+              "description": "Offsets apply per bar. Use offsets or ticks.",
+              "properties": {
+                "cursor": {
+                  "maximum": 4096,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "excerpt": {
+                  "type": "string"
+                },
+                "first_measure": {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "from_measure": {
+                  "type": "string"
+                },
+                "from_offset": {
+                  "$ref": "#/$defs/fraction"
+                },
+                "from_tick": {
+                  "$ref": "#/$defs/fraction"
+                },
+                "limit": {
+                  "maximum": 4096,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "measure_count": {
+                  "maximum": 128,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "props": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "staves": {
+                  "items": {
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "type": "array"
+                },
+                "to_measure": {
+                  "type": "string"
+                },
+                "to_offset": {
+                  "$ref": "#/$defs/fraction"
+                },
+                "to_tick": {
+                  "$ref": "#/$defs/fraction"
+                },
+                "types": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "voices": {
+                  "items": {
+                    "maximum": 4,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "type": "array"
+                }
+              },
+              "type": "object"
+            }
+          }
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "document": {
               "type": "string"
             },
-            "from_offset": {
-              "$ref": "#/$defs/fraction"
+            "expected_revision": {
+              "$ref": "#/$defs/revision"
             },
-            "from_tick": {
-              "$ref": "#/$defs/fraction"
-            },
-            "layout_boxes": {
-              "type": "boolean"
-            },
-            "limit": {
-              "maximum": 4096,
-              "minimum": 1,
-              "type": "integer"
-            },
-            "measure_count": {
-              "maximum": 128,
-              "minimum": 1,
-              "type": "integer"
+            "mode": {
+              "const": "properties"
             },
             "props": {
               "items": {
-                "maxLength": 4096,
                 "type": "string"
               },
               "type": "array"
             },
-            "staves": {
-              "items": {
-                "maximum": 2147483647,
-                "minimum": 1,
-                "type": "integer"
-              },
-              "type": "array"
-            },
-            "to_measure": {
-              "maxLength": 32,
-              "type": "string"
-            },
-            "to_offset": {
-              "$ref": "#/$defs/fraction"
-            },
-            "to_tick": {
-              "$ref": "#/$defs/fraction"
-            },
-            "types": {
-              "items": {
-                "maxLength": 4096,
-                "type": "string"
-              },
-              "type": "array"
-            },
-            "voices": {
-              "items": {
-                "maximum": 4,
-                "minimum": 1,
-                "type": "integer"
-              },
-              "type": "array"
+            "target": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ref"
+                },
+                {
+                  "$ref": "#/$defs/authored"
+                }
+              ]
             }
           },
-          "required": [],
-          "type": "object"
+          "required": [
+            "target"
+          ]
         },
-        "rebase": {
-          "description": "layout_drift: make the current layout the baseline.",
-          "type": "boolean"
-        },
-        "target": {
-          "anyOf": [
-            {
-              "maxLength": 32,
+        {
+          "additionalProperties": false,
+          "properties": {
+            "document": {
               "type": "string"
             },
-            {
-              "type": "object"
+            "expected_revision": {
+              "$ref": "#/$defs/revision"
+            },
+            "mode": {
+              "const": "describe"
+            },
+            "type": {
+              "type": "string"
             }
-          ],
-          "description": "EID, selector, {measure,type:'Measure'}, {part}, {staff,type:'Staff'}, {owner,role,ordinal?,subordinal?} or a 1-based page/system/spanner_segment address."
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "document": {
+              "type": "string"
+            },
+            "excerpt": {
+              "type": "string"
+            },
+            "expected_revision": {
+              "$ref": "#/$defs/revision"
+            },
+            "mode": {
+              "const": "audio_mix"
+            }
+          }
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "document": {
+              "type": "string"
+            },
+            "excerpt": {
+              "type": "string"
+            },
+            "expected_revision": {
+              "$ref": "#/$defs/revision"
+            },
+            "mode": {
+              "const": "lint"
+            }
+          }
         }
-      },
+      ],
       "required": [
         "document",
         "mode"
@@ -311,7 +469,191 @@
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Read notation by bar, staff and voice as text, events or both. A long window stops on a bar boundary and returns next_cursor.",
+    "description": "Read pages and systems, element boxes, geometry lint or drift from a checkpoint.",
+    "inputSchema": {
+      "$defs": {
+        "fraction": {
+          "description": "Whole notes, e.g. 0 or 3/8.",
+          "type": [
+            "integer",
+            "string"
+          ]
+        },
+        "revision": {
+          "minimum": 0,
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "type": [
+            "integer",
+            "string"
+          ]
+        }
+      },
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "document": {
+              "type": "string"
+            },
+            "excerpt": {
+              "type": "string"
+            },
+            "expected_revision": {
+              "$ref": "#/$defs/revision"
+            },
+            "mode": {
+              "const": "pages"
+            }
+          }
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "document": {
+              "type": "string"
+            },
+            "excerpt": {
+              "type": "string"
+            },
+            "expected_revision": {
+              "$ref": "#/$defs/revision"
+            },
+            "mode": {
+              "const": "boxes"
+            },
+            "query": {
+              "additionalProperties": false,
+              "description": "Offsets apply per bar. Use offsets or ticks.",
+              "properties": {
+                "cursor": {
+                  "maximum": 4096,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "excerpt": {
+                  "type": "string"
+                },
+                "first_measure": {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "from_measure": {
+                  "type": "string"
+                },
+                "from_offset": {
+                  "$ref": "#/$defs/fraction"
+                },
+                "from_tick": {
+                  "$ref": "#/$defs/fraction"
+                },
+                "limit": {
+                  "maximum": 4096,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "measure_count": {
+                  "maximum": 128,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "props": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "staves": {
+                  "items": {
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "type": "array"
+                },
+                "to_measure": {
+                  "type": "string"
+                },
+                "to_offset": {
+                  "$ref": "#/$defs/fraction"
+                },
+                "to_tick": {
+                  "$ref": "#/$defs/fraction"
+                },
+                "types": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "voices": {
+                  "items": {
+                    "maximum": 4,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "type": "array"
+                }
+              },
+              "type": "object"
+            }
+          }
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "document": {
+              "type": "string"
+            },
+            "excerpt": {
+              "type": "string"
+            },
+            "expected_revision": {
+              "$ref": "#/$defs/revision"
+            },
+            "mode": {
+              "const": "lint"
+            }
+          }
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "checkpoint": {
+              "type": "string"
+            },
+            "document": {
+              "type": "string"
+            },
+            "excerpt": {
+              "type": "string"
+            },
+            "expected_revision": {
+              "$ref": "#/$defs/revision"
+            },
+            "mode": {
+              "const": "drift"
+            }
+          },
+          "required": [
+            "checkpoint"
+          ]
+        }
+      ],
+      "required": [
+        "document",
+        "mode"
+      ],
+      "type": "object"
+    },
+    "name": "score_layout"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Read bars up to 32 KiB. Resume with measure=next_measure.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -320,24 +662,19 @@
           "minimum": 1,
           "type": "integer"
         },
-        "cursor": {
-          "description": "The next_cursor of the same read: the bar to continue from.",
-          "maximum": 2147483647,
-          "minimum": 1,
-          "type": "integer"
-        },
         "document": {
-          "maxLength": 128,
           "type": "string"
         },
         "excerpt": {
-          "maxLength": 32,
           "type": "string"
         },
         "expected_revision": {
-          "maxLength": 20,
+          "minimum": 0,
           "pattern": "^(0|[1-9][0-9]*)$",
-          "type": "string"
+          "type": [
+            "integer",
+            "string"
+          ]
         },
         "format": {
           "description": "text (default): the summary; events: structured bars.",
@@ -352,13 +689,11 @@
           "type": "boolean"
         },
         "measure": {
-          "maximum": 2147483647,
           "minimum": 1,
           "type": "integer"
         },
         "staves": {
           "items": {
-            "maximum": 2147483647,
             "minimum": 1,
             "type": "integer"
           },
@@ -387,13 +722,12 @@
       "openWorldHint": false,
       "readOnlyHint": false
     },
-    "description": "Edit the music: an atomic batch of ops (runtime_info scope ops). Bar, staff, voice, part and note numbers start at 1 and resolve as each op runs; {from_op,item} names what an earlier op created. Returns counts unless include_ids.",
+    "description": "Atomic music and DOM edits. Numbers are 1-based and resolve live. Use zero-based {from_op,item} for earlier creations.",
     "inputSchema": {
       "$defs": {
         "anchor": {
           "anyOf": [
             {
-              "maximum": 2147483647,
               "minimum": 1,
               "type": "integer"
             },
@@ -401,29 +735,63 @@
               "$ref": "#/$defs/ref"
             }
           ],
-          "description": "A position, or a bar number: a barline's bar or the bar a line ends with."
+          "description": "An integer means bar end."
+        },
+        "authored": {
+          "additionalProperties": false,
+          "description": "E.g. role stem on a chord.",
+          "properties": {
+            "ordinal": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "owner": {
+              "type": "string"
+            },
+            "role": {
+              "type": "string"
+            },
+            "subordinal": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "owner",
+            "role"
+          ],
+          "type": "object"
         },
         "fraction": {
-          "description": "Exact whole-note fraction, e.g. 3/8.",
-          "maxLength": 42,
-          "type": "string"
+          "description": "Whole notes, e.g. 0 or 3/8.",
+          "type": [
+            "integer",
+            "string"
+          ]
+        },
+        "hook": {
+          "enum": [
+            "hook_90",
+            "hook_45",
+            "hook_90t",
+            "arrow",
+            "arrow_filled",
+            "rosette"
+          ]
         },
         "measure": {
           "anyOf": [
             {
-              "maximum": 2147483647,
               "minimum": 1,
               "type": "integer"
             },
             {
-              "maxLength": 32,
               "type": "string"
             },
             {
               "$ref": "#/$defs/op_ref"
             }
-          ],
-          "description": "A bar number, as the bar is when the op runs, or a measure EID."
+          ]
         },
         "mix": {
           "additionalProperties": false,
@@ -445,12 +813,10 @@
               "type": "number"
             }
           },
-          "required": [],
           "type": "object"
         },
         "op_ref": {
           "additionalProperties": false,
-          "description": "The item-th element the from_op-th op of this batch created.",
           "properties": {
             "from_op": {
               "maximum": 1023,
@@ -472,26 +838,70 @@
         "part": {
           "anyOf": [
             {
-              "maximum": 2147483647,
               "minimum": 1,
               "type": "integer"
             },
             {
-              "maxLength": 32,
               "type": "string"
             },
             {
               "$ref": "#/$defs/op_ref"
             }
+          ]
+        },
+        "pitch": {
+          "anyOf": [
+            {
+              "maximum": 127,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "pitch_mode": {
+          "enum": [
+            "concert",
+            "written"
           ],
-          "description": "A part number, as the part is when the op runs, or a part EID."
+          "type": "string"
+        },
+        "pitches": {
+          "description": "Eb4 or {pitch,tpc?}.",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "pitch": {
+                    "maximum": 127,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "tpc": {
+                    "maximum": 40,
+                    "minimum": -8,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "pitch"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "type": "array"
         },
         "position": {
           "additionalProperties": false,
-          "description": "A bar-local onset; offset is from the bar start.",
           "properties": {
             "measure": {
-              "maximum": 2147483647,
               "minimum": 1,
               "type": "integer"
             },
@@ -499,7 +909,6 @@
               "$ref": "#/$defs/fraction"
             },
             "staff": {
-              "maximum": 2147483647,
               "minimum": 1,
               "type": "integer"
             },
@@ -514,78 +923,58 @@
           ],
           "type": "object"
         },
+        "props": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "value": {
+                "$ref": "#/$defs/value"
+              }
+            },
+            "required": [
+              "name",
+              "value"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
         "ref": {
           "anyOf": [
             {
-              "maxLength": 32,
               "type": "string"
             },
             {
               "$ref": "#/$defs/selector"
             },
             {
-              "$ref": "#/$defs/segment"
-            },
-            {
               "$ref": "#/$defs/op_ref"
             }
           ]
         },
-        "segment": {
-          "additionalProperties": false,
-          "description": "A score-wide tick.",
-          "properties": {
-            "kind": {
-              "const": "segment"
-            },
-            "measure": {
-              "maxLength": 32,
-              "type": "string"
-            },
-            "segment_kind": {
-              "maxLength": 128,
-              "type": "string"
-            },
-            "staff": {
-              "maximum": 2147483647,
-              "minimum": 1,
-              "type": "integer"
-            },
-            "tick": {
-              "$ref": "#/$defs/fraction"
-            },
-            "voice": {
-              "maximum": 4,
-              "minimum": 1,
-              "type": "integer"
-            }
-          },
-          "required": [
-            "kind",
-            "measure",
+        "scope": {
+          "enum": [
+            "instrument",
             "staff",
-            "voice",
-            "tick",
-            "segment_kind"
-          ],
-          "type": "object"
+            "voice"
+          ]
         },
         "selector": {
           "additionalProperties": false,
-          "description": "The element at a bar's onset when the op runs: its chord or rest, a note by number (lowest first) or pitch, or the index-th attached element of a type. Also {measure,type:'Measure'}, {staff,type:'Staff'} or {part}.",
+          "description": "Onset, note by pitch or number (lowest first), attachment by type/index, or Measure, Staff or Part.",
           "properties": {
             "index": {
-              "maximum": 2147483647,
               "minimum": 1,
               "type": "integer"
             },
             "measure": {
-              "maximum": 2147483647,
               "minimum": 1,
               "type": "integer"
             },
             "note": {
-              "maximum": 2147483647,
               "minimum": 1,
               "type": "integer"
             },
@@ -593,30 +982,17 @@
               "$ref": "#/$defs/fraction"
             },
             "part": {
-              "maximum": 2147483647,
               "minimum": 1,
               "type": "integer"
             },
             "pitch": {
-              "anyOf": [
-                {
-                  "maximum": 127,
-                  "minimum": 0,
-                  "type": "integer"
-                },
-                {
-                  "maxLength": 6,
-                  "type": "string"
-                }
-              ]
+              "$ref": "#/$defs/pitch"
             },
             "staff": {
-              "maximum": 2147483647,
               "minimum": 1,
               "type": "integer"
             },
             "type": {
-              "maxLength": 128,
               "type": "string"
             },
             "voice": {
@@ -625,25 +1001,110 @@
               "type": "integer"
             }
           },
-          "required": [],
+          "type": "object"
+        },
+        "set": {
+          "additionalProperties": false,
+          "properties": {
+            "color": {
+              "additionalProperties": false,
+              "properties": {
+                "a": {
+                  "maximum": 255,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "b": {
+                  "maximum": 255,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "g": {
+                  "maximum": 255,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "r": {
+                  "maximum": 255,
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "r",
+                "g",
+                "b",
+                "a"
+              ],
+              "type": "object"
+            },
+            "offset": {
+              "additionalProperties": false,
+              "properties": {
+                "x": {
+                  "type": "number"
+                },
+                "y": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "x",
+                "y"
+              ],
+              "type": "object"
+            },
+            "placement": {
+              "enum": [
+                "above",
+                "below"
+              ]
+            },
+            "visible": {
+              "type": "boolean"
+            }
+          },
           "type": "object"
         },
         "staff": {
           "anyOf": [
             {
-              "maximum": 2147483647,
               "minimum": 1,
               "type": "integer"
             },
             {
-              "maxLength": 32,
               "type": "string"
             },
             {
               "$ref": "#/$defs/op_ref"
             }
+          ]
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "items": {
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            {
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
           ],
-          "description": "A staff number, as the staff is when the op runs, or a staff EID."
+          "description": "The property's or style's native JSON value."
         }
       },
       "additionalProperties": false,
@@ -652,20 +1113,21 @@
           "type": "boolean"
         },
         "document": {
-          "maxLength": 128,
           "type": "string"
         },
         "excerpt": {
-          "maxLength": 32,
           "type": "string"
         },
         "expected_revision": {
-          "maxLength": 20,
+          "minimum": 0,
           "pattern": "^(0|[1-9][0-9]*)$",
-          "type": "string"
+          "type": [
+            "integer",
+            "string"
+          ]
         },
         "include_ids": {
-          "description": "Return the IDs the batch created, removed and replaced.",
+          "description": "Return changed IDs.",
           "type": "boolean"
         },
         "ops": {
@@ -673,34 +1135,25 @@
             "anyOf": [
               {
                 "additionalProperties": false,
-                "description": "Each lane's bar number names a bar of the score as it is before the batch runs.",
                 "properties": {
                   "lanes": {
                     "items": {
                       "additionalProperties": false,
                       "properties": {
                         "content": {
-                          "description": "Give each lane a whitespace-separated content string. Use Eb4, F#5 or C###4 for pitches (up to three # or b), d36 for a drum key (0 through 127), r for a rest, and [C4 E4 G4] for a chord. Use [C4~ E4] for selective outgoing ties, ~ after a note or chord for a full outgoing tie, and leading ~ (~C4, [~C4 E4], ~[C4 E4]) for incoming ties from the preceding event (rests and graces cannot be tied). Follow a pitch with (ghost), (dead) or (head=<name>) for a note attribute. Duration suffixes are :w :h :q :e :s :32 :64 (whole through 64th), with up to two dots (:q. or :h..), or positive fractions such as :3/8 whose reduced denominator is a power of two up to 1024 (use tuplets for triplets). Main events default to :q. Use | to check a measure boundary, @<fraction> (e.g. @1/4) to seek forward to a bar-local offset, and 3:2(A4:e G4:e F4:e) for an actual:normal tuplet (tuplets may nest). Append (elapsed=<fraction>) after an event to assert its elapsed duration. Attach before-graces as acciac(D5) appog(E5) grace4(F5) grace16(G5) grace32(A5) before a main chord and after-graces as after8(D5) after16(E5) after32(F5) after it. Each grace accepts a single note or bracketed chord and an optional duration suffix. Numbered kinds default to and require the reciprocal of their number (1/4, 1/8, 1/16 or 1/32). The two unnumbered kinds default to 1/8 and accept any standard note value up to 1/4.",
-                          "maxLength": 65536,
+                          "description": "Space-separated content string. Pitches Eb4 F#5 C###4, drums d36 (0-127), rest r, chord [C4 E4 G4]. Tie out C4~ or [C4~ E4], tie in ~C4 or [~C4 E4]. Note attributes (ghost) (dead) (head=name). Durations :w :h :q (default) :e :s :32 :64 with up to two dots (:h..), or :3/8 (binary denominator <=1024). | checks a bar boundary. @1/4 seeks forward in the bar. Tuplets 3:2(A4:e G4:e F4:e) may nest. Append (elapsed=1/4) to check duration. Graces before a chord acciac(D5) appog(E5) grace4(F5) grace16(G5) grace32(A5), after it after8(D5) after16(E5) after32(F5). Use one pitch or chord and an optional duration suffix. Numbered kinds default to and require the reciprocal of their number (1/4, 1/8, 1/16 or 1/32). The two unnumbered kinds default to 1/8 and accept any standard note value up to 1/4.",
                           "type": "string"
                         },
                         "measure": {
-                          "maximum": 2147483647,
-                          "minimum": 1,
-                          "type": "integer"
+                          "$ref": "#/$defs/measure"
                         },
                         "offset": {
                           "$ref": "#/$defs/fraction"
                         },
                         "pitch_mode": {
-                          "enum": [
-                            "concert",
-                            "written"
-                          ],
-                          "type": "string"
+                          "$ref": "#/$defs/pitch_mode"
                         },
                         "staff": {
-                          "maximum": 2147483647,
                           "minimum": 1,
                           "type": "integer"
                         },
@@ -726,21 +1179,13 @@
                 "required": [
                   "op",
                   "lanes"
-                ],
-                "type": "object"
+                ]
               },
               {
                 "additionalProperties": false,
                 "properties": {
                   "at": {
-                    "anyOf": [
-                      {
-                        "$ref": "#/$defs/position"
-                      },
-                      {
-                        "$ref": "#/$defs/segment"
-                      }
-                    ]
+                    "$ref": "#/$defs/position"
                   },
                   "duration": {
                     "$ref": "#/$defs/fraction"
@@ -749,42 +1194,10 @@
                     "const": "enter_notes"
                   },
                   "pitch_mode": {
-                    "enum": [
-                      "concert",
-                      "written"
-                    ],
-                    "type": "string"
+                    "$ref": "#/$defs/pitch_mode"
                   },
                   "pitches": {
-                    "description": "Spelled pitches, e.g. Eb4, or {pitch,tpc?}.",
-                    "items": {
-                      "anyOf": [
-                        {
-                          "maxLength": 6,
-                          "type": "string"
-                        },
-                        {
-                          "additionalProperties": false,
-                          "properties": {
-                            "pitch": {
-                              "maximum": 127,
-                              "minimum": 0,
-                              "type": "integer"
-                            },
-                            "tpc": {
-                              "maximum": 40,
-                              "minimum": -8,
-                              "type": "integer"
-                            }
-                          },
-                          "required": [
-                            "pitch"
-                          ],
-                          "type": "object"
-                        }
-                      ]
-                    },
-                    "type": "array"
+                    "$ref": "#/$defs/pitches"
                   }
                 },
                 "required": [
@@ -792,21 +1205,13 @@
                   "at",
                   "duration",
                   "pitches"
-                ],
-                "type": "object"
+                ]
               },
               {
                 "additionalProperties": false,
                 "properties": {
                   "at": {
-                    "anyOf": [
-                      {
-                        "$ref": "#/$defs/position"
-                      },
-                      {
-                        "$ref": "#/$defs/segment"
-                      }
-                    ]
+                    "$ref": "#/$defs/position"
                   },
                   "duration": {
                     "$ref": "#/$defs/fraction"
@@ -814,17 +1219,7 @@
                   "keys": {
                     "description": "MIDI keys or d0..d127.",
                     "items": {
-                      "anyOf": [
-                        {
-                          "maximum": 127,
-                          "minimum": 0,
-                          "type": "integer"
-                        },
-                        {
-                          "maxLength": 6,
-                          "type": "string"
-                        }
-                      ]
+                      "$ref": "#/$defs/pitch"
                     },
                     "type": "array"
                   },
@@ -837,8 +1232,7 @@
                   "at",
                   "duration",
                   "keys"
-                ],
-                "type": "object"
+                ]
               },
               {
                 "additionalProperties": false,
@@ -859,49 +1253,16 @@
                       "after8",
                       "after16",
                       "after32"
-                    ],
-                    "type": "string"
+                    ]
                   },
                   "op": {
                     "const": "add_grace"
                   },
                   "pitch_mode": {
-                    "enum": [
-                      "concert",
-                      "written"
-                    ],
-                    "type": "string"
+                    "$ref": "#/$defs/pitch_mode"
                   },
                   "pitches": {
-                    "description": "Spelled pitches, e.g. Eb4, or {pitch,tpc?}.",
-                    "items": {
-                      "anyOf": [
-                        {
-                          "maxLength": 6,
-                          "type": "string"
-                        },
-                        {
-                          "additionalProperties": false,
-                          "properties": {
-                            "pitch": {
-                              "maximum": 127,
-                              "minimum": 0,
-                              "type": "integer"
-                            },
-                            "tpc": {
-                              "maximum": 40,
-                              "minimum": -8,
-                              "type": "integer"
-                            }
-                          },
-                          "required": [
-                            "pitch"
-                          ],
-                          "type": "object"
-                        }
-                      ]
-                    },
-                    "type": "array"
+                    "$ref": "#/$defs/pitches"
                   },
                   "principal": {
                     "$ref": "#/$defs/ref"
@@ -913,8 +1274,7 @@
                   "kind",
                   "duration",
                   "pitches"
-                ],
-                "type": "object"
+                ]
               },
               {
                 "additionalProperties": false,
@@ -926,24 +1286,10 @@
                     "const": "set_pitch"
                   },
                   "pitch": {
-                    "anyOf": [
-                      {
-                        "maximum": 127,
-                        "minimum": 0,
-                        "type": "integer"
-                      },
-                      {
-                        "maxLength": 6,
-                        "type": "string"
-                      }
-                    ]
+                    "$ref": "#/$defs/pitch"
                   },
                   "pitch_mode": {
-                    "enum": [
-                      "concert",
-                      "written"
-                    ],
-                    "type": "string"
+                    "$ref": "#/$defs/pitch_mode"
                   },
                   "tpc": {
                     "description": "Only with a MIDI pitch.",
@@ -956,8 +1302,7 @@
                   "op",
                   "note",
                   "pitch"
-                ],
-                "type": "object"
+                ]
               },
               {
                 "additionalProperties": false,
@@ -976,8 +1321,7 @@
                   "op",
                   "chord_rest",
                   "duration"
-                ],
-                "type": "object"
+                ]
               },
               {
                 "additionalProperties": false,
@@ -992,8 +1336,7 @@
                 "required": [
                   "op",
                   "target"
-                ],
-                "type": "object"
+                ]
               },
               {
                 "additionalProperties": false,
@@ -1014,8 +1357,7 @@
                       "HBox",
                       "TBox",
                       "FBox"
-                    ],
-                    "type": "string"
+                    ]
                   },
                   "op": {
                     "const": "insert_measures"
@@ -1024,8 +1366,7 @@
                 "required": [
                   "op",
                   "count"
-                ],
-                "type": "object"
+                ]
               },
               {
                 "additionalProperties": false,
@@ -1044,8 +1385,7 @@
                   "op",
                   "first",
                   "last"
-                ],
-                "type": "object"
+                ]
               },
               {
                 "additionalProperties": false,
@@ -1064,8 +1404,7 @@
                 "required": [
                   "op",
                   "duration"
-                ],
-                "type": "object"
+                ]
               },
               {
                 "additionalProperties": false,
@@ -1084,8 +1423,7 @@
                   "op",
                   "measure",
                   "sig"
-                ],
-                "type": "object"
+                ]
               },
               {
                 "additionalProperties": false,
@@ -1110,21 +1448,13 @@
                   "op",
                   "measure",
                   "key"
-                ],
-                "type": "object"
+                ]
               },
               {
                 "additionalProperties": false,
                 "properties": {
                   "at": {
-                    "anyOf": [
-                      {
-                        "$ref": "#/$defs/position"
-                      },
-                      {
-                        "$ref": "#/$defs/segment"
-                      }
-                    ]
+                    "$ref": "#/$defs/position"
                   },
                   "beat_unit": {
                     "$ref": "#/$defs/fraction",
@@ -1149,16 +1479,17 @@
                     "description": "text is engine XML markup.",
                     "type": "boolean"
                   },
+                  "set": {
+                    "$ref": "#/$defs/set"
+                  },
                   "text": {
-                    "maxLength": 65536,
                     "type": "string"
                   }
                 },
                 "required": [
                   "op",
                   "at"
-                ],
-                "type": "object"
+                ]
               },
               {
                 "additionalProperties": false,
@@ -1184,8 +1515,7 @@
                 "required": [
                   "op",
                   "measure"
-                ],
-                "type": "object"
+                ]
               },
               {
                 "additionalProperties": false,
@@ -1216,8 +1546,7 @@
                   "first_measure",
                   "last_measure",
                   "endings"
-                ],
-                "type": "object"
+                ]
               },
               {
                 "additionalProperties": false,
@@ -1235,8 +1564,7 @@
                 "required": [
                   "op",
                   "note"
-                ],
-                "type": "object"
+                ]
               },
               {
                 "additionalProperties": false,
@@ -1265,17 +1593,27 @@
                   "op",
                   "first",
                   "last"
-                ],
-                "type": "object"
+                ]
               },
               {
                 "additionalProperties": false,
+                "anyOf": [
+                  {
+                    "required": [
+                      "value"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "custom_text"
+                    ]
+                  }
+                ],
                 "properties": {
                   "at": {
-                    "$ref": "#/$defs/anchor"
+                    "$ref": "#/$defs/ref"
                   },
                   "custom_text": {
-                    "maxLength": 65536,
                     "type": "string"
                   },
                   "op": {
@@ -1285,17 +1623,16 @@
                     "type": "boolean"
                   },
                   "scope": {
-                    "enum": [
-                      "instrument",
-                      "staff",
-                      "voice"
-                    ],
-                    "type": "string"
+                    "$ref": "#/$defs/scope"
+                  },
+                  "set": {
+                    "$ref": "#/$defs/set"
                   },
                   "type": {
                     "const": "dynamic"
                   },
                   "value": {
+                    "description": "Pair other-dynamics with custom_text.",
                     "enum": [
                       "other-dynamics",
                       "pppppp",
@@ -1324,32 +1661,23 @@
                       "sfpp",
                       "rfz",
                       "rf",
-                      "fz",
-                      "m",
-                      "r",
-                      "s",
-                      "z",
-                      "n"
-                    ],
-                    "type": "string"
+                      "fz"
+                    ]
                   }
                 },
                 "required": [
                   "op",
                   "type",
                   "at"
-                ],
-                "type": "object"
+                ]
               },
               {
                 "additionalProperties": false,
                 "properties": {
                   "begin_text": {
-                    "maxLength": 65536,
                     "type": "string"
                   },
                   "continue_text": {
-                    "maxLength": 65536,
                     "type": "string"
                   },
                   "end": {
@@ -1365,12 +1693,10 @@
                     "type": "boolean"
                   },
                   "scope": {
-                    "enum": [
-                      "instrument",
-                      "staff",
-                      "voice"
-                    ],
-                    "type": "string"
+                    "$ref": "#/$defs/scope"
+                  },
+                  "set": {
+                    "$ref": "#/$defs/set"
                   },
                   "start": {
                     "$ref": "#/$defs/ref"
@@ -1382,8 +1708,7 @@
                       "diminuendo",
                       "crescendo_line",
                       "diminuendo_line"
-                    ],
-                    "type": "string"
+                    ]
                   },
                   "type": {
                     "const": "hairpin"
@@ -1394,14 +1719,13 @@
                   "type",
                   "start",
                   "end"
-                ],
-                "type": "object"
+                ]
               },
               {
                 "additionalProperties": false,
                 "properties": {
                   "at": {
-                    "$ref": "#/$defs/anchor"
+                    "$ref": "#/$defs/ref"
                   },
                   "kind": {
                     "default": "staff_text",
@@ -1410,8 +1734,7 @@
                       "staff_text",
                       "system_text",
                       "rehearsal_mark"
-                    ],
-                    "type": "string"
+                    ]
                   },
                   "op": {
                     "const": "add_mark"
@@ -1420,15 +1743,12 @@
                     "type": "boolean"
                   },
                   "scope": {
-                    "enum": [
-                      "instrument",
-                      "staff",
-                      "voice"
-                    ],
-                    "type": "string"
+                    "$ref": "#/$defs/scope"
+                  },
+                  "set": {
+                    "$ref": "#/$defs/set"
                   },
                   "text": {
-                    "maxLength": 65536,
                     "type": "string"
                   },
                   "type": {
@@ -1439,21 +1759,22 @@
                   "op",
                   "type",
                   "at"
-                ],
-                "type": "object"
+                ]
               },
               {
                 "additionalProperties": false,
                 "properties": {
                   "at": {
-                    "$ref": "#/$defs/anchor"
+                    "$ref": "#/$defs/ref"
                   },
                   "op": {
                     "const": "add_mark"
                   },
+                  "set": {
+                    "$ref": "#/$defs/set"
+                  },
                   "symbol": {
                     "description": "A SMuFL name, or staccato staccatissimo accent tenuto marcato portato upbow downbow harmonic snap_pizzicato",
-                    "maxLength": 4096,
                     "type": "string"
                   },
                   "type": {
@@ -1464,21 +1785,22 @@
                   "op",
                   "type",
                   "at"
-                ],
-                "type": "object"
+                ]
               },
               {
                 "additionalProperties": false,
                 "properties": {
                   "at": {
-                    "$ref": "#/$defs/anchor"
+                    "$ref": "#/$defs/ref"
                   },
                   "op": {
                     "const": "add_mark"
                   },
+                  "set": {
+                    "$ref": "#/$defs/set"
+                  },
                   "symbol": {
                     "description": "A SMuFL name, or trill mordent prall turn inverted_turn schleifer",
-                    "maxLength": 4096,
                     "type": "string"
                   },
                   "type": {
@@ -1489,22 +1811,23 @@
                   "op",
                   "type",
                   "at"
-                ],
-                "type": "object"
+                ]
               },
               {
                 "additionalProperties": false,
                 "properties": {
                   "at": {
-                    "$ref": "#/$defs/anchor"
+                    "$ref": "#/$defs/ref"
                   },
                   "op": {
                     "const": "add_mark"
                   },
+                  "set": {
+                    "$ref": "#/$defs/set"
+                  },
                   "symbol": {
                     "default": "fermataAbove",
                     "description": "A SMuFL name, or fermata short long very_short very_long",
-                    "maxLength": 4096,
                     "type": "string"
                   },
                   "type": {
@@ -1515,14 +1838,13 @@
                   "op",
                   "type",
                   "at"
-                ],
-                "type": "object"
+                ]
               },
               {
                 "additionalProperties": false,
                 "properties": {
                   "at": {
-                    "$ref": "#/$defs/anchor"
+                    "$ref": "#/$defs/ref"
                   },
                   "op": {
                     "const": "add_mark"
@@ -1530,8 +1852,10 @@
                   "rich": {
                     "type": "boolean"
                   },
+                  "set": {
+                    "$ref": "#/$defs/set"
+                  },
                   "text": {
-                    "maxLength": 65536,
                     "type": "string"
                   },
                   "type": {
@@ -1542,16 +1866,15 @@
                   "op",
                   "type",
                   "at"
-                ],
-                "type": "object"
+                ]
               },
               {
                 "additionalProperties": false,
                 "properties": {
                   "at": {
-                    "$ref": "#/$defs/anchor"
+                    "$ref": "#/$defs/ref"
                   },
-                  "melisma_ticks": {
+                  "melisma": {
                     "$ref": "#/$defs/fraction"
                   },
                   "op": {
@@ -1560,6 +1883,9 @@
                   "rich": {
                     "type": "boolean"
                   },
+                  "set": {
+                    "$ref": "#/$defs/set"
+                  },
                   "syllabic": {
                     "default": "single",
                     "enum": [
@@ -1567,11 +1893,9 @@
                       "begin",
                       "end",
                       "middle"
-                    ],
-                    "type": "string"
+                    ]
                   },
                   "text": {
-                    "maxLength": 65536,
                     "type": "string"
                   },
                   "type": {
@@ -1587,17 +1911,19 @@
                   "op",
                   "type",
                   "at"
-                ],
-                "type": "object"
+                ]
               },
               {
                 "additionalProperties": false,
                 "properties": {
                   "at": {
-                    "$ref": "#/$defs/anchor"
+                    "$ref": "#/$defs/ref"
                   },
                   "op": {
                     "const": "add_mark"
+                  },
+                  "set": {
+                    "$ref": "#/$defs/set"
                   },
                   "subtype": {
                     "default": "normal",
@@ -1608,8 +1934,7 @@
                       "bracket",
                       "up_straight",
                       "down_straight"
-                    ],
-                    "type": "string"
+                    ]
                   },
                   "type": {
                     "const": "arpeggio"
@@ -1619,20 +1944,22 @@
                   "op",
                   "type",
                   "at"
-                ],
-                "type": "object"
+                ]
               },
               {
                 "additionalProperties": false,
                 "properties": {
                   "at": {
-                    "$ref": "#/$defs/anchor"
+                    "$ref": "#/$defs/ref"
                   },
                   "end": {
                     "$ref": "#/$defs/anchor"
                   },
                   "op": {
                     "const": "add_mark"
+                  },
+                  "set": {
+                    "$ref": "#/$defs/set"
                   },
                   "start": {
                     "$ref": "#/$defs/ref"
@@ -1652,8 +1979,7 @@
                       "c64",
                       "c128",
                       "c256"
-                    ],
-                    "type": "string"
+                    ]
                   },
                   "type": {
                     "const": "tremolo"
@@ -1661,15 +1987,15 @@
                 },
                 "required": [
                   "op",
-                  "type"
-                ],
-                "type": "object"
+                  "type",
+                  "subtype"
+                ]
               },
               {
                 "additionalProperties": false,
                 "properties": {
                   "at": {
-                    "$ref": "#/$defs/anchor"
+                    "$ref": "#/$defs/ref"
                   },
                   "clef": {
                     "enum": [
@@ -1709,12 +2035,19 @@
                       "TAB2",
                       "TAB4_SERIF",
                       "C4_8VB",
-                      "G8vbc"
-                    ],
-                    "type": "string"
+                      "G8vbc",
+                      "treble",
+                      "bass",
+                      "alto",
+                      "tenor",
+                      "treble_8vb"
+                    ]
                   },
                   "op": {
                     "const": "add_mark"
+                  },
+                  "set": {
+                    "$ref": "#/$defs/set"
                   },
                   "type": {
                     "const": "clef"
@@ -1724,8 +2057,7 @@
                   "op",
                   "type",
                   "at"
-                ],
-                "type": "object"
+                ]
               },
               {
                 "additionalProperties": false,
@@ -1735,6 +2067,9 @@
                   },
                   "op": {
                     "const": "add_mark"
+                  },
+                  "set": {
+                    "$ref": "#/$defs/set"
                   },
                   "subtype": {
                     "default": "normal",
@@ -1746,12 +2081,8 @@
                       "dotted",
                       "reverse-end",
                       "heavy",
-                      "double-heavy",
-                      "final",
-                      "reverse_end",
-                      "double_heavy"
-                    ],
-                    "type": "string"
+                      "double-heavy"
+                    ]
                   },
                   "type": {
                     "const": "barline"
@@ -1761,8 +2092,7 @@
                   "op",
                   "type",
                   "at"
-                ],
-                "type": "object"
+                ]
               },
               {
                 "additionalProperties": false,
@@ -1771,14 +2101,16 @@
                     "enum": [
                       "up",
                       "down"
-                    ],
-                    "type": "string"
+                    ]
                   },
                   "end": {
                     "$ref": "#/$defs/anchor"
                   },
                   "op": {
                     "const": "add_mark"
+                  },
+                  "set": {
+                    "$ref": "#/$defs/set"
                   },
                   "start": {
                     "$ref": "#/$defs/ref"
@@ -1792,8 +2124,7 @@
                   "type",
                   "start",
                   "end"
-                ],
-                "type": "object"
+                ]
               },
               {
                 "additionalProperties": false,
@@ -1807,6 +2138,9 @@
                   "rich": {
                     "type": "boolean"
                   },
+                  "set": {
+                    "$ref": "#/$defs/set"
+                  },
                   "start": {
                     "$ref": "#/$defs/ref"
                   },
@@ -1815,11 +2149,9 @@
                     "enum": [
                       "straight",
                       "wavy"
-                    ],
-                    "type": "string"
+                    ]
                   },
                   "text": {
-                    "maxLength": 65536,
                     "type": "string"
                   },
                   "type": {
@@ -1831,8 +2163,7 @@
                   "type",
                   "start",
                   "end"
-                ],
-                "type": "object"
+                ]
               },
               {
                 "additionalProperties": false,
@@ -1842,6 +2173,9 @@
                   },
                   "op": {
                     "const": "add_mark"
+                  },
+                  "set": {
+                    "$ref": "#/$defs/set"
                   },
                   "start": {
                     "$ref": "#/$defs/ref"
@@ -1853,8 +2187,7 @@
                       "upprall",
                       "downprall",
                       "prallprall"
-                    ],
-                    "type": "string"
+                    ]
                   },
                   "type": {
                     "const": "trill"
@@ -1865,25 +2198,21 @@
                   "type",
                   "start",
                   "end"
-                ],
-                "type": "object"
+                ]
               },
               {
                 "additionalProperties": false,
                 "properties": {
                   "begin_text": {
-                    "maxLength": 65536,
                     "type": "string"
                   },
                   "continue_text": {
-                    "maxLength": 65536,
                     "type": "string"
                   },
                   "end": {
                     "$ref": "#/$defs/anchor"
                   },
                   "end_text": {
-                    "maxLength": 65536,
                     "type": "string"
                   },
                   "op": {
@@ -1891,6 +2220,9 @@
                   },
                   "rich": {
                     "type": "boolean"
+                  },
+                  "set": {
+                    "$ref": "#/$defs/set"
                   },
                   "start": {
                     "$ref": "#/$defs/ref"
@@ -1904,8 +2236,7 @@
                       "15mb",
                       "22ma",
                       "22mb"
-                    ],
-                    "type": "string"
+                    ]
                   },
                   "type": {
                     "const": "ottava"
@@ -1916,47 +2247,27 @@
                   "type",
                   "start",
                   "end"
-                ],
-                "type": "object"
+                ]
               },
               {
                 "additionalProperties": false,
                 "properties": {
                   "begin_hook": {
-                    "enum": [
-                      "hook_90",
-                      "hook_45",
-                      "hook_90t",
-                      "arrow",
-                      "arrow_filled",
-                      "rosette"
-                    ],
-                    "type": "string"
+                    "$ref": "#/$defs/hook"
                   },
                   "begin_text": {
-                    "maxLength": 65536,
                     "type": "string"
                   },
                   "continue_text": {
-                    "maxLength": 65536,
                     "type": "string"
                   },
                   "end": {
                     "$ref": "#/$defs/anchor"
                   },
                   "end_hook": {
-                    "enum": [
-                      "hook_90",
-                      "hook_45",
-                      "hook_90t",
-                      "arrow",
-                      "arrow_filled",
-                      "rosette"
-                    ],
-                    "type": "string"
+                    "$ref": "#/$defs/hook"
                   },
                   "end_text": {
-                    "maxLength": 65536,
                     "type": "string"
                   },
                   "op": {
@@ -1964,6 +2275,9 @@
                   },
                   "rich": {
                     "type": "boolean"
+                  },
+                  "set": {
+                    "$ref": "#/$defs/set"
                   },
                   "start": {
                     "$ref": "#/$defs/ref"
@@ -1977,47 +2291,27 @@
                   "type",
                   "start",
                   "end"
-                ],
-                "type": "object"
+                ]
               },
               {
                 "additionalProperties": false,
                 "properties": {
                   "begin_hook": {
-                    "enum": [
-                      "hook_90",
-                      "hook_45",
-                      "hook_90t",
-                      "arrow",
-                      "arrow_filled",
-                      "rosette"
-                    ],
-                    "type": "string"
+                    "$ref": "#/$defs/hook"
                   },
                   "begin_text": {
-                    "maxLength": 65536,
                     "type": "string"
                   },
                   "continue_text": {
-                    "maxLength": 65536,
                     "type": "string"
                   },
                   "end": {
                     "$ref": "#/$defs/anchor"
                   },
                   "end_hook": {
-                    "enum": [
-                      "hook_90",
-                      "hook_45",
-                      "hook_90t",
-                      "arrow",
-                      "arrow_filled",
-                      "rosette"
-                    ],
-                    "type": "string"
+                    "$ref": "#/$defs/hook"
                   },
                   "end_text": {
-                    "maxLength": 65536,
                     "type": "string"
                   },
                   "op": {
@@ -2025,6 +2319,9 @@
                   },
                   "rich": {
                     "type": "boolean"
+                  },
+                  "set": {
+                    "$ref": "#/$defs/set"
                   },
                   "start": {
                     "$ref": "#/$defs/ref"
@@ -2038,8 +2335,58 @@
                   "type",
                   "start",
                   "end"
-                ],
-                "type": "object"
+                ]
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "at": {
+                    "$ref": "#/$defs/ref"
+                  },
+                  "op": {
+                    "const": "add_lyrics"
+                  },
+                  "text": {
+                    "description": "Separate words with spaces, syllables with - and extend with _.",
+                    "type": "string"
+                  },
+                  "verse": {
+                    "maximum": 64,
+                    "minimum": 1,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "op",
+                  "at",
+                  "text"
+                ]
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "composer": {
+                    "type": "string"
+                  },
+                  "copyright": {
+                    "type": "string"
+                  },
+                  "lyricist": {
+                    "type": "string"
+                  },
+                  "op": {
+                    "const": "set_score_info"
+                  },
+                  "subtitle": {
+                    "type": "string"
+                  },
+                  "title": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "op"
+                ]
               },
               {
                 "additionalProperties": false,
@@ -2050,13 +2397,13 @@
                       "page",
                       "section",
                       "nobreak"
-                    ],
-                    "type": "string"
+                    ]
                   },
                   "measure": {
                     "$ref": "#/$defs/measure"
                   },
                   "on": {
+                    "default": true,
                     "type": "boolean"
                   },
                   "op": {
@@ -2066,20 +2413,17 @@
                 "required": [
                   "op",
                   "measure",
-                  "kind",
-                  "on"
-                ],
-                "type": "object"
+                  "kind"
+                ]
               },
               {
                 "additionalProperties": false,
-                "description": "current_layout locks the systems the layout shows from first to last; explicit locks groups. A conflict is refused with lock_conflicts unless accept_conflicts.",
+                "description": "Lock first..last in current_layout or explicit groups. Conflicts require accept_conflicts.",
                 "properties": {
                   "accept_conflicts": {
                     "type": "boolean"
                   },
                   "excerpt": {
-                    "maxLength": 32,
                     "type": "string"
                   },
                   "first": {
@@ -2123,8 +2467,7 @@
                 },
                 "required": [
                   "op"
-                ],
-                "type": "object"
+                ]
               },
               {
                 "additionalProperties": false,
@@ -2133,7 +2476,6 @@
                     "$ref": "#/$defs/part"
                   },
                   "instrument_id": {
-                    "maxLength": 4096,
                     "type": "string"
                   },
                   "op": {
@@ -2143,8 +2485,7 @@
                 "required": [
                   "op",
                   "instrument_id"
-                ],
-                "type": "object"
+                ]
               },
               {
                 "additionalProperties": false,
@@ -2159,8 +2500,7 @@
                 "required": [
                   "op",
                   "part"
-                ],
-                "type": "object"
+                ]
               },
               {
                 "additionalProperties": false,
@@ -2175,8 +2515,7 @@
                 "required": [
                   "op",
                   "part"
-                ],
-                "type": "object"
+                ]
               },
               {
                 "additionalProperties": false,
@@ -2191,8 +2530,7 @@
                 "required": [
                   "op",
                   "staff"
-                ],
-                "type": "object"
+                ]
               },
               {
                 "additionalProperties": false,
@@ -2210,15 +2548,13 @@
                 "required": [
                   "op",
                   "parts"
-                ],
-                "type": "object"
+                ]
               },
               {
                 "additionalProperties": false,
-                "description": "Saves the document's mix, which score_export audio starts from.",
+                "description": "Save mix defaults for audio export.",
                 "properties": {
                   "excerpt": {
-                    "maxLength": 32,
                     "type": "string"
                   },
                   "master": {
@@ -2236,7 +2572,7 @@
                     "type": "number"
                   },
                   "tracks": {
-                    "description": "A part's first instrument unless instrument_id or chord_symbols picks another.",
+                    "description": "Defaults to the first instrument.",
                     "items": {
                       "additionalProperties": false,
                       "properties": {
@@ -2249,24 +2585,13 @@
                           "type": "boolean"
                         },
                         "instrument_id": {
-                          "maxLength": 4096,
                           "type": "string"
                         },
                         "mute": {
                           "type": "boolean"
                         },
                         "part": {
-                          "anyOf": [
-                            {
-                              "maximum": 2147483647,
-                              "minimum": 1,
-                              "type": "integer"
-                            },
-                            {
-                              "maxLength": 32,
-                              "type": "string"
-                            }
-                          ]
+                          "$ref": "#/$defs/part"
                         },
                         "solo": {
                           "type": "boolean"
@@ -2287,271 +2612,8 @@
                 },
                 "required": [
                   "op"
-                ],
-                "type": "object"
-              }
-            ]
-          },
-          "maxItems": 1024,
-          "type": "array"
-        }
-      },
-      "required": [
-        "document",
-        "ops"
-      ],
-      "type": "object"
-    },
-    "name": "score_edit"
-  },
-  {
-    "annotations": {
-      "destructiveHint": true,
-      "idempotentHint": false,
-      "openWorldHint": false,
-      "readOnlyHint": false
-    },
-    "description": "Set or reset element properties and styles, or add catalogue elements and spanners, as an atomic batch. A target is an EID, selector or authored sub-element.",
-    "inputSchema": {
-      "$defs": {
-        "authored": {
-          "additionalProperties": false,
-          "description": "An authored sub-element of owner, e.g. role stem of a chord.",
-          "properties": {
-            "ordinal": {
-              "maximum": 2147483647,
-              "minimum": 1,
-              "type": "integer"
-            },
-            "owner": {
-              "maxLength": 32,
-              "type": "string"
-            },
-            "role": {
-              "maxLength": 128,
-              "type": "string"
-            },
-            "subordinal": {
-              "maximum": 2147483647,
-              "minimum": 1,
-              "type": "integer"
-            }
-          },
-          "required": [
-            "owner",
-            "role"
-          ],
-          "type": "object"
-        },
-        "fraction": {
-          "description": "Exact whole-note fraction, e.g. 3/8.",
-          "maxLength": 42,
-          "type": "string"
-        },
-        "measure": {
-          "anyOf": [
-            {
-              "maximum": 2147483647,
-              "minimum": 1,
-              "type": "integer"
-            },
-            {
-              "maxLength": 32,
-              "type": "string"
-            },
-            {
-              "$ref": "#/$defs/op_ref"
-            }
-          ],
-          "description": "A bar number, as the bar is when the op runs, or a measure EID."
-        },
-        "op_ref": {
-          "additionalProperties": false,
-          "description": "The item-th element the from_op-th op of this batch created.",
-          "properties": {
-            "from_op": {
-              "maximum": 1023,
-              "minimum": 0,
-              "type": "integer"
-            },
-            "item": {
-              "maximum": 65535,
-              "minimum": 0,
-              "type": "integer"
-            }
-          },
-          "required": [
-            "from_op",
-            "item"
-          ],
-          "type": "object"
-        },
-        "ref": {
-          "anyOf": [
-            {
-              "maxLength": 32,
-              "type": "string"
-            },
-            {
-              "$ref": "#/$defs/selector"
-            },
-            {
-              "$ref": "#/$defs/segment"
-            },
-            {
-              "$ref": "#/$defs/op_ref"
-            }
-          ]
-        },
-        "segment": {
-          "additionalProperties": false,
-          "description": "A score-wide tick.",
-          "properties": {
-            "kind": {
-              "const": "segment"
-            },
-            "measure": {
-              "maxLength": 32,
-              "type": "string"
-            },
-            "segment_kind": {
-              "maxLength": 128,
-              "type": "string"
-            },
-            "staff": {
-              "maximum": 2147483647,
-              "minimum": 1,
-              "type": "integer"
-            },
-            "tick": {
-              "$ref": "#/$defs/fraction"
-            },
-            "voice": {
-              "maximum": 4,
-              "minimum": 1,
-              "type": "integer"
-            }
-          },
-          "required": [
-            "kind",
-            "measure",
-            "staff",
-            "voice",
-            "tick",
-            "segment_kind"
-          ],
-          "type": "object"
-        },
-        "selector": {
-          "additionalProperties": false,
-          "description": "The element at a bar's onset when the op runs: its chord or rest, a note by number (lowest first) or pitch, or the index-th attached element of a type. Also {measure,type:'Measure'}, {staff,type:'Staff'} or {part}.",
-          "properties": {
-            "index": {
-              "maximum": 2147483647,
-              "minimum": 1,
-              "type": "integer"
-            },
-            "measure": {
-              "maximum": 2147483647,
-              "minimum": 1,
-              "type": "integer"
-            },
-            "note": {
-              "maximum": 2147483647,
-              "minimum": 1,
-              "type": "integer"
-            },
-            "offset": {
-              "$ref": "#/$defs/fraction"
-            },
-            "part": {
-              "maximum": 2147483647,
-              "minimum": 1,
-              "type": "integer"
-            },
-            "pitch": {
-              "anyOf": [
-                {
-                  "maximum": 127,
-                  "minimum": 0,
-                  "type": "integer"
-                },
-                {
-                  "maxLength": 6,
-                  "type": "string"
-                }
-              ]
-            },
-            "staff": {
-              "maximum": 2147483647,
-              "minimum": 1,
-              "type": "integer"
-            },
-            "type": {
-              "maxLength": 128,
-              "type": "string"
-            },
-            "voice": {
-              "maximum": 4,
-              "minimum": 1,
-              "type": "integer"
-            }
-          },
-          "required": [],
-          "type": "object"
-        },
-        "value": {
-          "anyOf": [
-            {
-              "type": "boolean"
-            },
-            {
-              "type": "number"
-            },
-            {
-              "type": "string"
-            },
-            {
-              "items": {
-                "type": "integer"
+                ]
               },
-              "type": "array"
-            },
-            {
-              "type": "object"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "The property's or style's native JSON value."
-        }
-      },
-      "additionalProperties": false,
-      "properties": {
-        "atomic": {
-          "type": "boolean"
-        },
-        "document": {
-          "maxLength": 128,
-          "type": "string"
-        },
-        "excerpt": {
-          "maxLength": 32,
-          "type": "string"
-        },
-        "expected_revision": {
-          "maxLength": 20,
-          "pattern": "^(0|[1-9][0-9]*)$",
-          "type": "string"
-        },
-        "include_ids": {
-          "description": "Return the IDs the batch created, removed and replaced.",
-          "type": "boolean"
-        },
-        "ops": {
-          "items": {
-            "anyOf": [
               {
                 "additionalProperties": false,
                 "properties": {
@@ -2559,7 +2621,6 @@
                     "const": "set_property"
                   },
                   "property": {
-                    "maxLength": 4096,
                     "type": "string"
                   },
                   "target": {
@@ -2581,8 +2642,7 @@
                   "target",
                   "property",
                   "value"
-                ],
-                "type": "object"
+                ]
               },
               {
                 "additionalProperties": false,
@@ -2591,7 +2651,6 @@
                     "const": "reset_property"
                   },
                   "property": {
-                    "maxLength": 4096,
                     "type": "string"
                   },
                   "target": {
@@ -2609,21 +2668,18 @@
                   "op",
                   "target",
                   "property"
-                ],
-                "type": "object"
+                ]
               },
               {
                 "additionalProperties": false,
                 "properties": {
                   "excerpt": {
-                    "maxLength": 32,
                     "type": "string"
                   },
                   "op": {
                     "const": "set_style"
                   },
                   "style": {
-                    "maxLength": 4096,
                     "type": "string"
                   },
                   "value": {
@@ -2634,8 +2690,7 @@
                   "op",
                   "style",
                   "value"
-                ],
-                "type": "object"
+                ]
               },
               {
                 "additionalProperties": false,
@@ -2647,27 +2702,9 @@
                     "const": "add"
                   },
                   "props": {
-                    "items": {
-                      "additionalProperties": false,
-                      "properties": {
-                        "name": {
-                          "maxLength": 4096,
-                          "type": "string"
-                        },
-                        "value": {
-                          "$ref": "#/$defs/value"
-                        }
-                      },
-                      "required": [
-                        "name",
-                        "value"
-                      ],
-                      "type": "object"
-                    },
-                    "type": "array"
+                    "$ref": "#/$defs/props"
                   },
                   "type": {
-                    "maxLength": 4096,
                     "type": "string"
                   }
                 },
@@ -2675,8 +2712,7 @@
                   "op",
                   "anchor",
                   "type"
-                ],
-                "type": "object"
+                ]
               },
               {
                 "additionalProperties": false,
@@ -2688,30 +2724,12 @@
                     "const": "add_spanner"
                   },
                   "props": {
-                    "items": {
-                      "additionalProperties": false,
-                      "properties": {
-                        "name": {
-                          "maxLength": 4096,
-                          "type": "string"
-                        },
-                        "value": {
-                          "$ref": "#/$defs/value"
-                        }
-                      },
-                      "required": [
-                        "name",
-                        "value"
-                      ],
-                      "type": "object"
-                    },
-                    "type": "array"
+                    "$ref": "#/$defs/props"
                   },
                   "start": {
                     "$ref": "#/$defs/ref"
                   },
                   "type": {
-                    "maxLength": 4096,
                     "type": "string"
                   }
                 },
@@ -2720,8 +2738,7 @@
                   "type",
                   "start",
                   "end"
-                ],
-                "type": "object"
+                ]
               },
               {
                 "additionalProperties": false,
@@ -2733,30 +2750,12 @@
                     "const": "add_spanner_to_bar_end"
                   },
                   "props": {
-                    "items": {
-                      "additionalProperties": false,
-                      "properties": {
-                        "name": {
-                          "maxLength": 4096,
-                          "type": "string"
-                        },
-                        "value": {
-                          "$ref": "#/$defs/value"
-                        }
-                      },
-                      "required": [
-                        "name",
-                        "value"
-                      ],
-                      "type": "object"
-                    },
-                    "type": "array"
+                    "$ref": "#/$defs/props"
                   },
                   "start": {
                     "$ref": "#/$defs/ref"
                   },
                   "type": {
-                    "maxLength": 4096,
                     "type": "string"
                   }
                 },
@@ -2765,10 +2764,10 @@
                   "type",
                   "start",
                   "end"
-                ],
-                "type": "object"
+                ]
               }
-            ]
+            ],
+            "type": "object"
           },
           "maxItems": 1024,
           "type": "array"
@@ -2780,7 +2779,7 @@
       ],
       "type": "object"
     },
-    "name": "score_tweak_dom"
+    "name": "score_edit"
   },
   {
     "annotations": {
@@ -2794,17 +2793,18 @@
       "additionalProperties": false,
       "properties": {
         "document": {
-          "maxLength": 128,
           "type": "string"
         },
         "excerpt": {
-          "maxLength": 32,
           "type": "string"
         },
         "expected_revision": {
-          "maxLength": 20,
+          "minimum": 0,
           "pattern": "^(0|[1-9][0-9]*)$",
-          "type": "string"
+          "type": [
+            "integer",
+            "string"
+          ]
         },
         "format": {
           "enum": [
@@ -2857,13 +2857,11 @@
               "type": "boolean"
             },
             "first_page": {
-              "maximum": 2147483647,
               "minimum": 1,
               "type": "integer"
             },
             "last_page": {
               "description": "Defaults to the last page.",
-              "maximum": 2147483647,
               "minimum": 1,
               "type": "integer"
             },
@@ -2884,7 +2882,6 @@
               "type": "boolean"
             },
             "native_version": {
-              "maxLength": 4096,
               "type": "string"
             },
             "reverb": {
@@ -2901,7 +2898,7 @@
               "type": "integer"
             },
             "tracks": {
-              "description": "A part's first instrument unless instrument_id or chord_symbols picks another.",
+              "description": "Defaults to the first instrument.",
               "items": {
                 "additionalProperties": false,
                 "properties": {
@@ -2914,7 +2911,6 @@
                     "type": "boolean"
                   },
                   "instrument_id": {
-                    "maxLength": 4096,
                     "type": "string"
                   },
                   "mute": {
@@ -2923,12 +2919,10 @@
                   "part": {
                     "anyOf": [
                       {
-                        "maximum": 2147483647,
                         "minimum": 1,
                         "type": "integer"
                       },
                       {
-                        "maxLength": 32,
                         "type": "string"
                       }
                     ]
@@ -2939,12 +2933,10 @@
                   "soundfont": {
                     "anyOf": [
                       {
-                        "maximum": 2147483647,
                         "minimum": 0,
                         "type": "integer"
                       },
                       {
-                        "maxLength": 4096,
                         "type": "string"
                       }
                     ],
@@ -2970,11 +2962,9 @@
               "type": "boolean"
             }
           },
-          "required": [],
           "type": "object"
         },
         "path": {
-          "maxLength": 4096,
           "type": "string"
         }
       },
@@ -2999,12 +2989,10 @@
       "additionalProperties": false,
       "properties": {
         "op": {
-          "maxLength": 4096,
           "type": "string"
         },
         "query": {
-          "description": "Case-insensitive substring of instrument, style, type, template or operation names.",
-          "maxLength": 4096,
+          "description": "Case-insensitive name filter.",
           "type": "string"
         },
         "scope": {
@@ -3020,11 +3008,9 @@
           "type": "string"
         },
         "type": {
-          "maxLength": 4096,
           "type": "string"
         }
       },
-      "required": [],
       "type": "object"
     },
     "name": "runtime_info"
@@ -3041,16 +3027,17 @@
       "additionalProperties": false,
       "properties": {
         "document": {
-          "maxLength": 128,
           "type": "string"
         },
         "expected_revision": {
-          "maxLength": 20,
+          "minimum": 0,
           "pattern": "^(0|[1-9][0-9]*)$",
-          "type": "string"
+          "type": [
+            "integer",
+            "string"
+          ]
         },
         "name": {
-          "maxLength": 4096,
           "type": "string"
         }
       },
@@ -3074,16 +3061,17 @@
       "additionalProperties": false,
       "properties": {
         "document": {
-          "maxLength": 128,
           "type": "string"
         },
         "expected_revision": {
-          "maxLength": 20,
+          "minimum": 0,
           "pattern": "^(0|[1-9][0-9]*)$",
-          "type": "string"
+          "type": [
+            "integer",
+            "string"
+          ]
         },
         "name": {
-          "maxLength": 4096,
           "type": "string"
         }
       },
@@ -3107,16 +3095,17 @@
       "additionalProperties": false,
       "properties": {
         "document": {
-          "maxLength": 128,
           "type": "string"
         },
         "expected_revision": {
-          "maxLength": 20,
+          "minimum": 0,
           "pattern": "^(0|[1-9][0-9]*)$",
-          "type": "string"
+          "type": [
+            "integer",
+            "string"
+          ]
         },
         "name": {
-          "maxLength": 4096,
           "type": "string"
         }
       },
@@ -3141,20 +3130,17 @@
       "properties": {
         "add_font": {
           "description": "A text font file for every document.",
-          "maxLength": 4096,
           "type": "string"
         },
         "soundfonts": {
-          "description": "The ordered SoundFonts: asset IDs, names, paths, or default for the startup list. Empty disables audio.",
+          "description": "Ordered SoundFonts or default. Empty disables audio.",
           "items": {
             "anyOf": [
               {
-                "maximum": 2147483647,
                 "minimum": 0,
                 "type": "integer"
               },
               {
-                "maxLength": 4096,
                 "type": "string"
               }
             ]
@@ -3162,7 +3148,6 @@
           "type": "array"
         }
       },
-      "required": [],
       "type": "object"
     },
     "name": "runtime_configure"

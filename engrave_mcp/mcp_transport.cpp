@@ -101,7 +101,7 @@ loia::String server_instructions() {
         "Start with score_create or score_open. Keep the document handle and revision, then inspect the returned outline for "
         "measure lengths, staves, signatures and excerpts. Bars, staves, voices, parts, notes and pages start at 1; only "
         "positions in a request (ops[i], from_op, item) start at 0. Enter notes with the score_edit write_phrase op, then "
-        "score_read_music to check the result in short windows, following next_cursor when a window is long. Compact positions "
+        "score_read_music to check the result in short windows, setting measure to next_measure when a window is long. Compact positions "
         "use exact whole-note offsets relative to the start of the measure: 0, 1/4 and 3/8 are valid offsets (explicit segment "
         "addresses use score-wide tick). A pickup uses its actual duration. "
         "Pitch defaults to concert. Choose written pitch_mode on a lane when copying a transposed part. ";
@@ -110,7 +110,7 @@ loia::String server_instructions() {
     instructions += api::phrase_grace_defaults;
     instructions += " Echo the last revision as expected_revision to guard writes and reads. score_edit batches are atomic by "
                     "default. Save a named checkpoint before experimenting and use restore_checkpoint to return to it. "
-                    "score_edit holds the musical operations and score_tweak_dom the property, style and layout overrides; "
+                    "Use score_query for source data and score_layout for pages, boxes, geometry lint and checkpoint drift. "
                     "runtime_info scope ops shows each operation's schema, and scope instruments finds instrument IDs. "
                     "score_edit numbers resolve against the live score as each op runs, so a later op sees bars and staves an "
                     "earlier one inserted. Use set_pickup with duration (e.g. 1/4) before writing a pickup bar. The measure defaults to 1. "

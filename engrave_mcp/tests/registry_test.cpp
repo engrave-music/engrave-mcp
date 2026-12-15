@@ -146,7 +146,7 @@ TEST("Registry/DslSchemaDescribesItsEntryGrammar") {
             const auto &lane = music::json_at(music::json_at(props, "lanes"), "items");
             CHECK(music::json_at(lane, "required") == music::json_array({"measure", "content"}));
             const auto &content = music::json_at(music::json_at(lane, "properties"), "content");
-            CHECK(music::json_at(content, "maxLength") == 65536);
+            CHECK(!content.contains("maxLength"));
             const auto description = music::json_sv(music::json_at(content, "description"));
             static constexpr const char *tokens[] = {"Eb4",         "F#5",         "C###4",       "d36",        "[C4~ E4]",
                                                      "~C4",         "@1/4",        ":h..",        ":3/8",       "3:2(A4:e G4:e F4:e)",
@@ -240,9 +240,10 @@ TEST("Registry/ToolLookup") {
     const auto *exporter = find_tool("score_export");
     REQUIRE(exporter != nullptr);
     CHECK(exporter->handler == HandlerId::EXPORT);
-    const auto *tweak = find_tool("score_tweak_dom");
-    REQUIRE(tweak != nullptr);
-    CHECK(tweak->handler == HandlerId::TWEAK_DOM);
+    const auto *layout = find_tool("score_layout");
+    REQUIRE(layout != nullptr);
+    CHECK(layout->handler == HandlerId::LAYOUT);
+    CHECK(find_tool("score_tweak_dom") == nullptr);
     CHECK(find_tool("score_write_phrase") == nullptr);
     CHECK(find_tool("runtime_job") == nullptr);
     CHECK(find_tool("unknown") == nullptr);
@@ -317,11 +318,9 @@ TEST("Codecs/EnumTablesNameAndFindTokens") {
     CHECK(music::json_enum_name(HostErrorCode::DEADLINE_EXCEEDED) == "DeadlineExceeded");
     CHECK(music::json_enum_find<HostErrorCode>("EngineFailure") == loia::Optional<HostErrorCode>(HostErrorCode::ENGINE_FAILURE));
     CHECK(!(music::json_enum_find<HostErrorCode>("engine_failure").has_value()));
-    CHECK(music::json_enum_find<QueryMode>("page_count") == loia::Optional<QueryMode>(QueryMode::PAGE_COUNT));
+    CHECK(!music::json_enum_find<QueryMode>("page_count"));
     CHECK(music::enum_choices<QueryMode>() ==
-          music::json_obj({{"type", "string"},
-                           {"enum", music::json_array({"elements", "properties", "page_count", "layout", "audio_tracks", "audio_mix",
-                                                       "lint", "layout_drift"})}}));
+          music::json_obj({{"type", "string"}, {"enum", music::json_array({"elements", "properties", "describe", "audio_mix", "lint"})}}));
 }
 
 TEST("Vocabulary/HostWireStructsAndEnumCodec") {
@@ -337,12 +336,11 @@ TEST("Vocabulary/HostWireStructsAndEnumCodec") {
     CHECK(!open_ok->data.has_value());
     REQUIRE(open_ok->format.has_value());
     CHECK(open_ok->format.value() == engrave::Format::MNX);
-    CHECK(!open_ok->strict_ids);
+    CHECK(!open_ok->strict_ids.has_value());
 
     const auto open_null_path = loia::from_json_dom<ScoreOpenArgs>(music::json_obj({{"path", nullptr}}));
     REQUIRE(!open_null_path);
-    CHECK(open_null_path.error().code == loia::JsonErrorCode::ExpectedString);
-    CHECK(decode_error(open_null_path.error()).message == "path: wrong type; expected a string");
+    CHECK(open_null_path.error().code == loia::JsonErrorCode::ConstraintViolated);
 
     const auto open_both = loia::from_json_dom<ScoreOpenArgs>(music::json_obj({{"path", "a.mscz"}, {"data", "AAAA"}}));
     REQUIRE(!open_both);
@@ -357,13 +355,12 @@ TEST("Vocabulary/HostWireStructsAndEnumCodec") {
     // RuntimeInfoArgs: single-sourced scope default + selector invariants.
     const auto info_default = loia::from_json_dom<RuntimeInfoArgs>(music::make_object());
     REQUIRE(info_default, "{}", info_default.error().detail.c_str());
-    CHECK(info_default->scope == RuntimeScope::OVERVIEW);
+    CHECK(!info_default->scope);
     CHECK(!info_default->query.has_value());
 
     const auto info_null_scope = loia::from_json_dom<RuntimeInfoArgs>(music::json_obj({{"scope", nullptr}}));
-    REQUIRE(!info_null_scope);
-    CHECK(info_null_scope.error().code == loia::JsonErrorCode::ExpectedString);
-    CHECK(decode_error(info_null_scope.error()).message == "scope: wrong type; expected a string");
+    REQUIRE(info_null_scope);
+    CHECK(!info_null_scope->scope);
 
     const auto info_bad_selector = loia::from_json_dom<RuntimeInfoArgs>(music::json_obj({{"scope", "overview"}, {"query", "piano"}}));
     REQUIRE(!info_bad_selector);
@@ -386,8 +383,8 @@ TEST("Vocabulary/HostWireStructsAndEnumCodec") {
     REQUIRE(opts_ok->tracks.value()[1].soundfont.has_value());
     CHECK(loia::get<music::u64>(opts_ok->tracks.value()[1].soundfont.value()) == 7u);
     CHECK(loia::get<music::i32>(opts_ok->tracks.value()[1].part) == 2);
-    static constexpr const char *bad_tracks[] = {R"([{"track":0}])", R"([{"part":0}])", R"([{"part":1,"soundfont":null}])",
-                                                 R"([{"part":1,"soundfont":-1}])", R"([{"part":1,"soundfont":""}])"};
+    static constexpr const char *bad_tracks[] = {R"([{"track":0}])", R"([{"part":0}])", R"([{"part":1,"soundfont":-1}])",
+                                                 R"([{"part":1,"soundfont":""}])"};
     for (const auto *tracks : bad_tracks) {
         CHECK(!loia::from_json_dom<ExportOptionsWire>(music::json_obj({{"tracks", *music::parse_json(tracks)}})), "{}", tracks);
     }
@@ -397,15 +394,13 @@ TEST("Vocabulary/HostWireStructsAndEnumCodec") {
     CHECK(decode_error(opts_bad_depth.error(), "options").message == "options.bit_depth: invalid bit depth; expected 0, 16, 24 or 32");
 
     const auto opts_null_depth = loia::from_json_dom<ExportOptionsWire>(music::json_obj({{"bit_depth", nullptr}}));
-    REQUIRE(!opts_null_depth);
-    CHECK(opts_null_depth.error().code == loia::JsonErrorCode::ExpectedInt);
-    CHECK(decode_error(opts_null_depth.error(), "options").message == "options.bit_depth: wrong type; expected an integer");
+    REQUIRE(opts_null_depth);
+    CHECK(!opts_null_depth->bit_depth);
 
     const auto opts_null_mute = loia::from_json_dom<ExportOptionsWire>(
         music::json_obj({{"tracks", music::json_array({music::json_obj({{"part", 1}, {"mute", nullptr}})})}}));
-    REQUIRE(!opts_null_mute);
-    CHECK(opts_null_mute.error().code == loia::JsonErrorCode::ExpectedBool);
-    CHECK(decode_error(opts_null_mute.error(), "options").message == "options.tracks[0].mute: wrong type; expected true or false");
+    REQUIRE(opts_null_mute);
+    CHECK(!opts_null_mute->tracks.value()[0].mute.has_value());
 
     // ExportFormatWire: text and DOM enum decode match wire error wording required by audio facade tests.
     const auto fmt_text = loia::from_json<ExportFormatWire>(R"("opus")");

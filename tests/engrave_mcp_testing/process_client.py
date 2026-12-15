@@ -115,9 +115,7 @@ class Client:
             self.rpc("ping", {})
         else:
             # A revision guard reaches the owner after the cancelled export, without traversing the score.
-            probe = self.tool(
-                "score_query", {"document": document, "mode": "page_count", "expected_revision": "0"}, False
-            )
+            probe = self.tool("score_layout", {"document": document, "mode": "pages", "expected_revision": "0"}, False)
             assert probe["error"]["code"] == "RevisionConflict"
         assert ident not in self.pending, self.pending.get(ident)
 

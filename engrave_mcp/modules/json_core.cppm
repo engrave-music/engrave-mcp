@@ -187,7 +187,7 @@ inline void add_modern_result_fields(Json &result) {
                     loia::format_to(*text, " {}={} items.", key.view(), field.size());
                 }
             }
-            static constexpr loia::StrView summary_keys[] = {"next_cursor", "document", "revision", "source_revision"};
+            static constexpr loia::StrView summary_keys[] = {"next_cursor", "next_measure", "document", "revision", "source_revision"};
             for (const loia::StrView key : summary_keys) {
                 if (key.size() + 2 > text_limit - text->size()) break;
                 if (const Json *val = payload.find(key)) {

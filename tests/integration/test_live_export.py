@@ -225,7 +225,7 @@ def main():
         measures = c.tool("score_outline", {"document": doc})["outline"]["measures"]
         breaks = [{"op": "set_break", "measure": m["id"], "kind": "page", "on": True} for m in measures[:20]]
         c.tool("score_edit", {"document": doc, "ops": breaks})
-        page_count = c.tool("score_query", {"document": doc, "mode": "page_count"})["pages"]
+        page_count = c.tool("score_layout", {"document": doc, "mode": "pages"})["page_count"]
         assert page_count > 16, page_count
         batched = out / "png-batched"
         batched.mkdir(exist_ok=True)

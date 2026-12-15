@@ -23,7 +23,7 @@ struct MarkFields {
     loia::Optional<loia::String> begin_text, continue_text, end_text, begin_hook, end_hook;
     bool niente = false;
     loia::Optional<i32> verse;
-    loia::Optional<engrave::Fraction> melisma_ticks;
+    loia::Optional<engrave::Fraction> melisma;
 
     bool two_chord_tremolo() const { return subtype && subtype->starts_with('c'); }
 
@@ -67,10 +67,10 @@ Result<void> read_field(MarkFields &fields, StrView name, loia::JsonRef value, S
         auto verse = edit_integer(value, path, {1, 64});
         if (!verse) return loia::Unexpected(loia::move(verse.error()));
         fields.verse = *verse - 1;
-    } else if (name == "melisma_ticks") {
+    } else if (name == "melisma") {
         auto ticks = fraction(value, path);
         if (!ticks) return loia::Unexpected(loia::move(ticks.error()));
-        fields.melisma_ticks = *ticks;
+        fields.melisma = *ticks;
     } else if (auto *slot = fields.text_field(name)) {
         auto text = edit_text(value, path, OpFieldKind::XML_LONG_TEXT);
         if (!text) return loia::Unexpected(loia::move(text.error()));
@@ -83,7 +83,14 @@ Result<void> read_field(MarkFields &fields, StrView name, loia::JsonRef value, S
 
 Result<engrave::MarkBody> body(StrView kind, MarkFields &f, StrView path) {
     using namespace engrave;
-    if (kind == "dynamic") return MarkBody{DynamicMark{take(f.value), loia::move(f.custom_text)}};
+    if (kind == "dynamic") {
+        if (!f.value && f.custom_text) f.value = "other-dynamics";
+        if (!f.value || dynamic_fragment(*f.value) || !mark_token(kind, "value", *f.value) ||
+            (*f.value == "other-dynamics" && (!f.custom_text || f.custom_text->empty()))) {
+            return loia::Unexpected(field_error(edit_child(path, "value"), "invalid dynamic", "a listed value or custom_text"));
+        }
+        return MarkBody{DynamicMark{take(f.value), loia::move(f.custom_text)}};
+    }
     if (kind == "hairpin") return MarkBody{HairpinMark{take(f.subtype), f.niente, loia::move(f.begin_text), loia::move(f.continue_text)}};
     if (kind == "text") {
         const auto text_kind = parse_text_kind(f.kind ? f.kind->view() : StrView("staff_text"));
@@ -93,13 +100,19 @@ Result<engrave::MarkBody> body(StrView kind, MarkFields &f, StrView path) {
     if (kind == "articulation" || kind == "ornament") return MarkBody{ArticulationMark{take(f.symbol), kind == "ornament"}};
     if (kind == "fermata") return MarkBody{FermataMark{take(f.symbol)}};
     if (kind == "harmony") return MarkBody{HarmonyMark{take(f.text)}};
-    if (kind == "lyric") return MarkBody{LyricMark{f.verse, take(f.text), take(f.syllabic), f.melisma_ticks}};
+    if (kind == "lyric") return MarkBody{LyricMark{f.verse, take(f.text), take(f.syllabic), f.melisma}};
     if (kind == "arpeggio") return MarkBody{ArpeggioMark{take(f.subtype)}};
     if (kind == "tremolo") {
+        if (!f.subtype) return loia::Unexpected(field_error(edit_child(path, "subtype"), "missing field", "a tremolo subtype"));
         const bool two_chord = f.two_chord_tremolo();
         return MarkBody{TremoloMark{take(f.subtype), two_chord}};
     }
-    if (kind == "clef") return MarkBody{ClefMark{take(f.clef)}};
+    if (kind == "clef") {
+        for (const auto &[alias, token] : clef_aliases) {
+            if (f.clef && *f.clef == alias) return MarkBody{ClefMark{loia::String(token)}};
+        }
+        return MarkBody{ClefMark{take(f.clef)}};
+    }
     if (kind == "barline") return MarkBody{BarlineMark{take(f.subtype)}};
     if (kind == "slur") return MarkBody{SlurMark{loia::move(f.direction)}};
     if (kind == "glissando") return MarkBody{GlissandoMark{take(f.subtype), loia::move(f.text)}};
@@ -140,10 +153,16 @@ Result<engrave::Op> decode_mark(loia::JsonRef j, const EditDecodeContext &ctx) {
             return loia::Unexpected(field_error(path, loia::format("{} takes no such field", kind->kind), "a mark_vocabulary field"));
         }
         const loia::JsonRef field(value);
-        if (name == "at" || name == "start" || name == "end") {
+        if (field.is_null()) continue;
+        if (name == "set") {
+            auto props = inline_props(field, path, ctx.batch.catalogue);
+            if (!props) return loia::Unexpected(loia::move(props.error()));
+            op.props = loia::move(*props);
+        } else if (name == "at" || name == "start" || name == "end") {
             if (name == "at") has_at = true;
             if (name == "start") has_start = true;
-            auto ref = edit_ref_operand(field, name == "start" ? OpFieldKind::ANCHOR : OpFieldKind::ANCHOR_OR_MEASURE, path, ctx.index);
+            auto ref = edit_ref_operand(
+                field, name == "end" || kind->kind == "barline" ? OpFieldKind::ANCHOR_OR_MEASURE : OpFieldKind::ANCHOR, path, ctx.before);
             if (!ref) return loia::Unexpected(loia::move(ref.error()));
             (name == "end" ? op.end : op.start) = loia::move(*ref);
         } else if (name == "scope") {

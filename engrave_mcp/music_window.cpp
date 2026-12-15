@@ -80,55 +80,38 @@ void text_field(loia::JsonObject &j, loia::StrView key, const loia::Optional<loi
     if (text && !text->empty()) j.set(key, *text);
 }
 
-// The fields of one mark or line body, in the names the wire has always used.
+// Kind names come from the same engine vocabulary as add_mark.
 struct Body {
     loia::JsonObject &j;
     const Mark &mark;
     bool ids;
 
     void operator()(const DynamicMark &body) const {
-        j.set("type", "dynamic");
         j.set("value", body.value);
         if (body.custom_text) j.set("custom_text", *body.custom_text);
     }
 
-    void operator()(const FermataMark &body) const {
-        j.set("type", "fermata");
-        j.set("symbol", body.symbol);
-    }
+    void operator()(const FermataMark &body) const { j.set("symbol", body.symbol); }
 
-    void operator()(const HarmonyMark &body) const {
-        j.set("type", "harmony");
-        j.set("text", body.text);
-    }
+    void operator()(const HarmonyMark &body) const { j.set("text", body.text); }
 
     void operator()(const TextMark &body) const {
-        j.set("type", "text");
         j.set("kind", text_kind_token(body.kind));
         j.set("text", body.text);
     }
 
-    void operator()(const ArticulationMark &body) const {
-        j.set("type", "articulation");
-        j.set("symbol", body.symbol);
-        if (body.ornament) j.set("ornament", true);
-    }
+    void operator()(const ArticulationMark &body) const { j.set("symbol", body.symbol); }
 
     void operator()(const LyricMark &body) const {
-        j.set("type", "lyric");
         j.set("verse", static_cast<i64>(body.verse.value_or(0)) + 1);
         j.set("text", body.text);
         if (body.syllabic != "single") j.set("syllabic", body.syllabic);
         if (body.melisma_ticks) j.set("melisma", format_fraction(*body.melisma_ticks));
     }
 
-    void operator()(const ArpeggioMark &body) const {
-        j.set("type", "arpeggio");
-        j.set("subtype", body.subtype);
-    }
+    void operator()(const ArpeggioMark &body) const { j.set("subtype", body.subtype); }
 
     void operator()(const TremoloMark &body) const {
-        j.set("type", "tremolo");
         j.set("subtype", body.subtype);
         if (!body.two_chord) return;
         j.set("two_chord", true);
@@ -137,57 +120,52 @@ struct Body {
         if (ids && mark.end->event) j.set("end_event", to_string(*mark.end->event));
     }
 
-    void operator()(const ClefMark &body) const {
-        j.set("type", "clef");
-        j.set("clef", body.clef);
-    }
+    void operator()(const ClefMark &body) const { j.set("clef", body.clef); }
 
-    void operator()(const BarlineMark &body) const {
-        j.set("type", "barline");
-        j.set("subtype", body.subtype);
-    }
+    void operator()(const BarlineMark &body) const { j.set("subtype", body.subtype); }
 
     void operator()(const SlurMark &body) const {
-        line("Slur", {});
+        line({});
         text_field(j, "direction", body.direction);
     }
 
     void operator()(const HairpinMark &body) const {
-        line("HairPin", body.subtype);
+        line(body.subtype);
         if (body.niente) j.set("niente", true);
         text_field(j, "begin_text", body.begin_text);
         text_field(j, "continue_text", body.continue_text);
     }
 
     void operator()(const GlissandoMark &body) const {
-        line("Glissando", body.subtype);
+        line(body.subtype);
         text_field(j, "text", body.text);
     }
 
-    void operator()(const TrillMark &body) const { line("Trill", body.subtype); }
+    void operator()(const TrillMark &body) const { line(body.subtype); }
 
     void operator()(const OttavaMark &body) const {
-        line("Ottava", body.subtype);
+        line(body.subtype);
         text_field(j, "begin_text", body.begin_text);
         text_field(j, "continue_text", body.continue_text);
         text_field(j, "end_text", body.end_text);
     }
 
-    void operator()(const PedalMark &body) const { text_line("Pedal", body); }
+    void operator()(const PedalMark &body) const { text_line(body); }
 
-    void operator()(const TextLineMark &body) const { text_line("TextLine", body); }
+    void operator()(const TextLineMark &body) const { text_line(body); }
 
-    void operator()(const OtherLineMark &body) const { line(body.type, body.subtype ? body.subtype->view() : loia::StrView{}); }
+    void operator()(const OtherLineMark &body) const {
+        j.set("type", body.type);
+        line(body.subtype ? body.subtype->view() : loia::StrView{});
+    }
 
 private:
-    void line(loia::StrView type, loia::StrView subtype) const {
-        j.set("type", type);
+    void line(loia::StrView subtype) const {
         if (!subtype.empty()) j.set("subtype", subtype);
     }
 
     template <class Line>
-    void text_line(loia::StrView type, const Line &body) const {
-        line(type, {});
+    void text_line(const Line &body) const {
         text_field(j, "begin_text", body.begin_text);
         text_field(j, "continue_text", body.continue_text);
         text_field(j, "end_text", body.end_text);
@@ -216,6 +194,7 @@ Json marking(const Mark &mark, bool ids) {
         attachment.set("grace", Json(loia::move(grace_obj)));
     }
     if (!attachment.empty()) j.set("attachment", Json(loia::move(attachment)));
+    j.set("type", mark_kind(mark.body).kind);
     loia::visit(Body{j, mark, ids}, mark.body);
     return Json(loia::move(j));
 }
@@ -351,6 +330,7 @@ Json music_events(const engrave::MusicWindow &w, bool ids) {
     for (const auto &line : w.spanners) {
         const auto &end = line.end ? *line.end : line.start;
         loia::JsonObject j = span(line.start.at, end.at, ids);
+        j.set("type", mark_kind(line.body).kind);
         loia::visit(Body{j, line, ids}, line.body);
         if (ids) {
             if (line.id) j.set("id", to_string(*line.id));

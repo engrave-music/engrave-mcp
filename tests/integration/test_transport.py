@@ -408,7 +408,19 @@ def _check_legacy_music(exe: str, output: Path, version: str) -> None:
         return result["structuredContent"], result["content"][0]["text"]
 
     try:
-        _check_music_round_trip(call)
+        document = _check_music_round_trip(call)
+        reply = client.rpc(
+            "tools/call", {"name": "score_read_music", "arguments": {"document": document, "format": "events"}}
+        )
+        result = reply["result"]
+        data = result["structuredContent"]
+        assert len(data["measures"]) > 4
+        assert result["content"][0]["text"].startswith("bars 1-")
+        assert len(result["content"][0]["text"].encode()) < 80
+        wire_bytes = len(_compact(reply).encode())
+        duplicate = {**result, "content": [{"type": "text", "text": _compact(data)}]}
+        old_bytes = len(_compact({**reply, "result": duplicate}).encode())
+        assert wire_bytes < 0.55 * old_bytes, (wire_bytes, old_bytes)
     finally:
         client.close()
 
@@ -584,7 +596,7 @@ def main() -> int:
         # The grace defaults continue the grace sentence.
         grace_rules = "an optional duration suffix. Numbered kinds default to and require"
         assert grace_rules in reply["result"]["instructions"]
-        assert "score_tweak_dom" in reply["result"]["instructions"]
+        assert "score_layout" in reply["result"]["instructions"]
         if requested == negotiated:
             _check_legacy_music(exe, output_path.parent / f"{output_path.stem}.{requested}", requested)
 

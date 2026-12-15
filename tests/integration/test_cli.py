@@ -59,13 +59,14 @@ async def phrase_session(binary, resources, env):
         async with ClientSession(read, write) as session:
             init = await session.initialize()
             tools = {t.name: t for t in (await session.list_tools()).tools}
-            assert len(tools) == 14
+            assert len(tools) == 14 and "score_layout" in tools and "score_tweak_dom" not in tools
             assert "content string" in init.instructions
             ops = tools["score_edit"].input_schema["properties"]["ops"]["items"]["anyOf"]
             phrase = next(op for op in ops if op["properties"]["op"]["const"] == "write_phrase")
             lane_schema = phrase["properties"]["lanes"]["items"]
             assert set(lane_schema["required"]) == {"measure", "content"}
             assert "events" not in lane_schema["properties"]
+            assert lane_schema["properties"]["measure"] == {"$ref": "#/$defs/measure"}
             document = (await session.call_tool("score_create", {})).structured_content["document"]
             lane = {"measure": 1, "content": "Eb4:q"}
             edit = await session.call_tool(
@@ -79,6 +80,7 @@ async def phrase_session(binary, resources, env):
             response = await session.call_tool(
                 "score_read_music", {"document": document, "count": 1, "include_ids": True, "format": "events"}
             )
+            assert response.content[0].text.startswith("bars 1-1")
             assert response.structured_content["measures"][0]["voices"][0]["events"][0]["notes"][0]["id"]
 
 

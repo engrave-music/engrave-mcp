@@ -17,10 +17,7 @@ constexpr usize edit_split = edit_count / 2;
 } // namespace
 
 bool decode_late_op(loia::StrView name, loia::JsonRef j, const EditDecodeContext &ctx, Result<engrave::Op> &out) {
-    if (ctx.batch.tool == OpTool::EDIT) {
-        return decode_op_range<EditOps, edit_split>(name, j, ctx, out, loia::MakeIndexSeq<edit_count - edit_split>{});
-    }
-    return decode_op_range<TweakOps, 0>(name, j, ctx, out, loia::MakeIndexSeq<loia::tuple_size_v<TweakOps>>{});
+    return decode_op_range<EditOps, edit_split>(name, j, ctx, out, loia::MakeIndexSeq<edit_count - edit_split>{});
 }
 
 } // namespace music::api::detail

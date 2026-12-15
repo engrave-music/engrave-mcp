@@ -201,7 +201,7 @@ async def scenarios(args, out):
         second_id, second = client.begin("tools/call", {"name": "score_export", "arguments": wav(fresh, second_path)})
         await client.proc.stdin.drain()
         await lane.marker("AUDIO_LANE_QUEUED", queued + 1)
-        await client.tool("score_query", {"document": fresh, "mode": "page_count"})
+        await client.tool("score_layout", {"document": fresh, "mode": "pages"})
         assert not first.done() and not second.done()
         assert lane.count(f"AUDIO_LANE_HOLD {second_path.name}") == 0
         lane.release(first_path)

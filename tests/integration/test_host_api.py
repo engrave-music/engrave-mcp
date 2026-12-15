@@ -118,7 +118,9 @@ def main() -> int:
                         # Each published operation schema is the one its tool lists, and its example satisfies both.
                         tool = tools[entry["tool"]]["inputSchema"]
                         schema = {k: v for k, v in entry["schema"].items() if k != "$defs"}
-                        branches = tool["properties"]["ops"]["items"]["anyOf"]
+                        items = tool["properties"]["ops"]["items"]
+                        # The shared array item schema supplies type=object for every branch.
+                        branches = [dict(branch, type=items["type"]) for branch in items["anyOf"]]
                         assert schema in branches or all(b in branches for b in schema.get("anyOf", [None])), entry[
                             "op"
                         ]
@@ -135,7 +137,7 @@ def main() -> int:
         "score_outline",
         "score_query",
         "score_read_music",
-        "score_tweak_dom",
+        "score_layout",
         "runtime_configure",
         "score_edit",
         "runtime_info",

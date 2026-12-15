@@ -128,18 +128,10 @@ Json error(HostApi &host, loia::StrView tool, const Json &arg, loia::StrView cod
     return out;
 }
 
-music::api::OpTool tool_of(const Json &op) {
-    const auto name = op["op"].try_str();
-    for (const auto &spec : music::api::tweak_op_specs) {
-        if (name && spec.name == *name) return music::api::OpTool::TWEAK;
-    }
-    return music::api::OpTool::EDIT;
-}
-
-music::api::Result<engrave::Batch> decode_ops(const Json &ops, const music::api::ValueCatalogue &catalogue,
-                                              loia::Optional<music::api::OpTool> tool, engrave::Document *document) {
-    const auto resolved = tool ? *tool : ops.empty() ? music::api::OpTool::EDIT : tool_of(ops.elements()[0]);
-    return music::api::decode_batch(ops.elements(), {.tool = resolved, .catalogue = catalogue, .document = document});
+music::api::Result<engrave::Batch> decode_ops(const Json &ops, const music::api::ValueCatalogue &catalogue) {
+    auto decoded = music::api::decode_batch(ops.elements(), {.catalogue = catalogue});
+    if (!decoded) return loia::Unexpected(loia::move(decoded.error()));
+    return loia::move(decoded->batch);
 }
 
 Json pos(int measure, const char *offset, int staff, int voice) {
