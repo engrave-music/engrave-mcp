@@ -25,6 +25,8 @@ struct MarkFields {
     loia::Optional<i32> verse;
     loia::Optional<engrave::Fraction> melisma_ticks;
 
+    bool two_chord_tremolo() const { return subtype && subtype->starts_with('c'); }
+
     loia::Optional<loia::String> *text_field(StrView name) {
         struct Entry {
             StrView name;
@@ -94,7 +96,7 @@ Result<engrave::MarkBody> body(StrView kind, MarkFields &f, StrView path) {
     if (kind == "lyric") return MarkBody{LyricMark{f.verse, take(f.text), take(f.syllabic), f.melisma_ticks}};
     if (kind == "arpeggio") return MarkBody{ArpeggioMark{take(f.subtype)}};
     if (kind == "tremolo") {
-        const bool two_chord = f.subtype && f.subtype->starts_with('c');
+        const bool two_chord = f.two_chord_tremolo();
         return MarkBody{TremoloMark{take(f.subtype), two_chord}};
     }
     if (kind == "clef") return MarkBody{ClefMark{take(f.clef)}};
@@ -129,6 +131,7 @@ Result<engrave::Op> decode_mark(loia::JsonRef j, const EditDecodeContext &ctx) {
     if (!kind) return loia::Unexpected(field_error(type_path, "unknown mark type", "a writable mark_vocabulary kind"));
     engrave::AddMark op;
     MarkFields fields;
+    bool has_at = false, has_start = false;
     for (const auto &[key, value] : j.members()) {
         const StrView name = key.view();
         if (name == "op" || name == "type") continue;
@@ -138,8 +141,8 @@ Result<engrave::Op> decode_mark(loia::JsonRef j, const EditDecodeContext &ctx) {
         }
         const loia::JsonRef field(value);
         if (name == "at" || name == "start" || name == "end") {
-            // A tremolo takes either at or start: the members are in key order, so a start after at conflicts.
-            if (name == "start" && op.start) return loia::Unexpected(field_error(path, "conflicting position", "at or start and end"));
+            if (name == "at") has_at = true;
+            if (name == "start") has_start = true;
             auto ref = edit_ref_operand(field, name == "start" ? OpFieldKind::ANCHOR : OpFieldKind::ANCHOR_OR_MEASURE, path, ctx.index);
             if (!ref) return loia::Unexpected(loia::move(ref.error()));
             (name == "end" ? op.end : op.start) = loia::move(*ref);
@@ -157,6 +160,16 @@ Result<engrave::Op> decode_mark(loia::JsonRef j, const EditDecodeContext &ctx) {
         } else if (auto read = read_field(fields, name, field, path); !read) {
             return loia::Unexpected(loia::move(read.error()));
         }
+    }
+    // Both at and start map to op.start. Check their spelling once the tremolo subtype is known.
+    if (has_at && (has_start || op.end)) {
+        return loia::Unexpected(field_error(edit_child(ctx.path, "at"), "conflicting position", "at alone or start and end"));
+    }
+    if (kind->line || (kind->kind == "tremolo" && fields.two_chord_tremolo())) {
+        if (!has_start) return loia::Unexpected(field_error(edit_child(ctx.path, "start"), "missing position", "a start anchor"));
+        if (!op.end) return loia::Unexpected(field_error(edit_child(ctx.path, "end"), "missing position", "an end anchor"));
+    } else if (!has_at) {
+        return loia::Unexpected(field_error(edit_child(ctx.path, "at"), "missing position", "a point anchor"));
     }
     auto made = body(kind->kind, fields, ctx.path);
     if (!made) return loia::Unexpected(loia::move(made.error()));

@@ -719,7 +719,7 @@ struct JsonEnum<engrave::Severity> {
     }};
 };
 
-// Listed in the order runtime_info and the score_edit kind description document them.
+// Use the engine's grace tokens for both decoding and schema choices.
 template <>
 struct JsonEnum<engrave::GraceKind> {
     using G = engrave::GraceKind;
@@ -759,26 +759,6 @@ struct JsonMeta<engrave::Diagnostic> {
 
 template <>
 struct JsonMeta<engrave::ScoreSel> {
-    static constexpr auto order = JsonFieldOrder::Sorted;
-};
-
-template <>
-struct JsonMeta<engrave::LayoutBox> {
-    static constexpr auto order = JsonFieldOrder::Sorted;
-};
-
-template <>
-struct JsonMeta<engrave::AudioMix> {
-    static constexpr auto order = JsonFieldOrder::Sorted;
-};
-
-template <>
-struct JsonMeta<engrave::AudioTrackInfo> {
-    static constexpr auto order = JsonFieldOrder::Sorted;
-};
-
-template <>
-struct JsonMeta<engrave::AudioTracks> {
     static constexpr auto order = JsonFieldOrder::Sorted;
 };
 
@@ -1024,7 +1004,7 @@ struct JsonMeta<music::api::detail::ExportOptionsWire> {
                     json_field(&T::dpi, json_range(36, 1200)), json_field(&T::bitrate_kbps, json_range(0, 512)),
                     json_field(&T::bit_depth, json_range(0, 32), music::api::detail::bit_depth_check),
                     json_field(&T::master_volume_db, json_range(-120.0, 24.0)), json_field(&T::master_balance, json_range(-1.0, 1.0)),
-                    json_field(&T::sample_rate, json_range(1, 384000)));
+                    json_field(&T::reverb_send, json_range(0.0, 1.0)), json_field(&T::sample_rate, json_range(1, 384000)));
 };
 
 template <>

@@ -74,6 +74,14 @@ struct OutlineWire {
     loia::Vec<ExcerptWire> excerpts{};
 };
 
+struct LayoutBoxWire {
+    i64 page = 0;
+    double x = 0;
+    double y = 0;
+    double width = 0;
+    double height = 0;
+};
+
 struct ElementInfoWire {
     engrave::ElementId id{};
     loia::String type{};
@@ -87,7 +95,7 @@ struct ElementInfoWire {
     engrave::Fraction duration{};
     loia::Optional<engrave::ElementId> parent{};
     loia::Vec<engrave::ElementId> links{};
-    loia::Optional<engrave::LayoutBox> box{};
+    loia::Optional<LayoutBoxWire> box{};
     loia::Vec<engrave::PropertyRead> props{};
 };
 
@@ -168,6 +176,11 @@ template <>
 struct JsonMeta<music::api::json_wire::OutlineWire> {
     static constexpr auto order = JsonFieldOrder::Sorted;
     static constexpr bool emit_null_optionals = true;
+};
+
+template <>
+struct JsonMeta<music::api::json_wire::LayoutBoxWire> {
+    static constexpr auto order = JsonFieldOrder::Sorted;
 };
 
 template <>
@@ -459,6 +472,8 @@ Json encode(const engrave::QueryResult &q) {
     json_wire::QueryResultWire wire{.total = q.total, .next_cursor = q.next_cursor};
     wire.elements.reserve(q.elements.size());
     for (const auto &e : q.elements) {
+        loia::Optional<json_wire::LayoutBoxWire> box;
+        if (const auto &b = e.box) box = json_wire::LayoutBoxWire{static_cast<i64>(b->page) + 1, b->x, b->y, b->width, b->height};
         wire.elements.push_back({
             .id = e.id,
             .type = e.type,
@@ -472,7 +487,7 @@ Json encode(const engrave::QueryResult &q) {
             .duration = e.duration,
             .parent = e.parent,
             .links = e.links,
-            .box = e.box,
+            .box = box,
             .props = e.props,
         });
     }
@@ -484,7 +499,7 @@ Json encode(const engrave::Position &p) {
                      {"offset", detail::format_fraction(p.offset)},
                      {"staff", detail::one_based(p.staff)},
                      {"voice", detail::one_based(p.voice)},
-                     {"measure_id", engrave::to_string(p.measure)}});
+                     {"measure_id", p.measure == engrave::ElementId{} ? Json(nullptr) : Json(engrave::to_string(p.measure))}});
 }
 
 Json encode(const engrave::LintFinding &f) {
@@ -536,9 +551,9 @@ Json encode(const engrave::EditResult &r, bool ids) {
         for (const auto &d : r.dropped_overrides) {
             json_push(dropped, json_obj({{"owner", engrave::to_string(d.owner)},
                                          {"role", d.role},
-                                         {"ordinal", d.ordinal},
+                                         {"ordinal", static_cast<i64>(d.ordinal) + 1},
                                          {"direction", d.direction},
-                                         {"subordinal", d.subordinal},
+                                         {"subordinal", static_cast<i64>(d.subordinal) + 1},
                                          {"property", d.property}}));
         }
         json_set(out, "dropped_overrides", loia::move(dropped));
@@ -554,7 +569,7 @@ Json mix_json(double volume_db, double balance, bool mute, bool solo) {
 
 // A track as score_export and set_mix select it: its 1-based part number, the part's EID and its instrument.
 Json track_json(const engrave::TrackRef &ref, i32 part) {
-    return json_obj({{"part", part + 1},
+    return json_obj({{"part", detail::one_based(part)},
                      {"part_eid", engrave::to_string(ref.part)},
                      {"instrument_id", ref.instrument_id},
                      {"chord_symbols", ref.chord_symbols}});
@@ -653,6 +668,8 @@ HostErrorCode host_code(engrave::ErrorCode code) noexcept {
 
 HostError api_error(const engrave::Error &e) {
     loia::String message = e.message;
+    auto field = e.field;
+    if (!field && e.position && !e.position->field.empty()) field = e.position->field;
     using Kind = engrave::IndexRange::Kind;
     auto range = e.range;
     if (!range && e.position) {
@@ -666,8 +683,8 @@ HostError api_error(const engrave::Error &e) {
             case Kind::STAFF:
             case Kind::VOICE: {
                 const loia::StrView noun = range->kind == Kind::MEASURE ? "measure" : range->kind == Kind::STAFF ? "staff" : "voice";
-                const auto field = e.field.value_or(e.position ? e.position->field : loia::String(noun));
-                message = loia::format("{}: the score has no {} {} ({} available)", field, noun, index, range->count);
+                message =
+                    loia::format("{}: the score has no {} {} ({} available)", field ? field->view() : noun, noun, index, range->count);
                 break;
             }
             case Kind::PAGE: message = loia::format("page {} is outside the score ({} available)", index, range->count); break;
@@ -687,7 +704,7 @@ HostError api_error(const engrave::Error &e) {
     result.export_warnings = e.export_warnings;
     if (e.poisoned) result.poisoned = true;
     result.reason = e.reason;
-    result.field = e.field ? e.field : e.position ? loia::Optional<loia::String>(e.position->field) : loia::nullopt;
+    result.field = loia::move(field);
     result.at = e.at;
     result.range = range;
     result.lock_conflicts = e.lock_conflicts;

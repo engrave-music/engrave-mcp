@@ -44,7 +44,7 @@ struct JsonCodec<engrave::ElementId> {
     static inline Json write_dom(const engrave::ElementId &id) { return Json(engrave::to_string(id)); }
 };
 
-// A string is an EID, an object with "kind" an address, and any other object a compact selector.
+// Strings name EIDs. Objects with "owner" name authored targets, those with "kind" addresses, and the rest compact selectors.
 template <>
 struct JsonCodec<music::api::detail::QueryTargetWire> {
     static constexpr auto json_kind_mask = JsonKindMask::String | JsonKindMask::Object;
@@ -114,8 +114,6 @@ Result<T> decode_as(loia::JsonRef j, loia::StrView path = {}) {
     return loia::move(*parsed);
 }
 
-inline Result<engrave::ElementId> eid(loia::JsonRef j, loia::StrView path = {}) { return decode_as<engrave::ElementId>(j, path); }
-
 inline Result<engrave::Fraction> fraction(loia::JsonRef j, loia::StrView path = {}) { return decode_as<engrave::Fraction>(j, path); }
 
 // ---------------------------------------------------------------------------
@@ -126,6 +124,7 @@ struct EditDecodeContext {
     usize index; // an OpRef may only name an operation before this one
     loia::StrView path;
     const BatchContext &batch;
+    bool parts_changed;
 };
 
 loia::String edit_child(loia::StrView path, loia::StrView key);

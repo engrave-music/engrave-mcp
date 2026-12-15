@@ -1406,6 +1406,30 @@ TEST("HostApiTest/ScoreEditRefusesGraceAnchorsAndOutOfRangeMarkingValues") {
     CHECK(count_marks(json_at(after, "measures")[0], "subtype", "c8") == 1u, "{}", music::dump_json(after));
 }
 
+TEST("HostApiTest/AddMarkRequiresTheAnchorsOfItsKindAndTremoloSubtype") {
+    HostApiTest fx;
+    auto &api = fx.session();
+    const auto doc = short_score(api, 1);
+    const auto a = pos(1), b = pos(1, "1/4");
+    const auto single = json_obj({{"op", "add_mark"}, {"type", "tremolo"}, {"subtype", "r16"}});
+    const auto paired = with(single, "subtype", "c16");
+    const loia::Pair<Json, loia::StrView> invalid[] = {
+        {json_obj({{"op", "add_mark"}, {"type", "dynamic"}, {"value", "mf"}}), "ops[0].at:"},
+        {marking("slur", "end", b), "ops[0].start:"},
+        {marking("slur", "start", a), "ops[0].end:"},
+        {single, "ops[0].at:"},
+        {with(with(single, "start", a), "end", b), "ops[0].at:"},
+        {with(paired, "at", a), "ops[0].start:"},
+        {with(paired, "start", a), "ops[0].end:"},
+        {with(paired, "end", b), "ops[0].start:"},
+        {with(with(paired, "at", a), "end", b), "conflicting position"},
+        {with(with(single, "end", b), "at", a), "conflicting position"},
+        {with(with(single, "start", a), "at", a), "conflicting position"},
+        {with(with(with(paired, "at", a), "start", a), "end", b), "conflicting position"},
+    };
+    for (const auto &[op, field] : invalid) refuse(api, doc, op, "InvalidArgument", field);
+}
+
 TEST("HostApiTest/ScoreEditAddMarkingChecksFieldsBarlinePropsAndLyricVerses") {
     HostApiTest fx;
     auto &api = fx.session();
@@ -2038,6 +2062,50 @@ TEST("EditCodec/PositionErrorsCountVoicesFromOne") {
     const auto wire = music::api::api_error(engine);
     CHECK(wire.code == HostErrorCode::EDIT_REJECTED);
     CHECK(wire.message == "at: the score has no voice 5 (4 available)");
+
+    engine.position->field.clear();
+    engine.at = engrave::Position{};
+    const auto failure = json_at(music::api::error_envelope(music::api::api_error(engine)), "error");
+    CHECK(!failure.contains("field"));
+    CHECK(json_at(failure["at"], "measure_id").is_null());
+}
+
+TEST("EditCodec/MixWithoutMatchingTrackHasNoPartNumber") {
+    engrave::DocumentMix mix;
+    mix.tracks.push_back({.track = {.part = {1, 2}, .instrument_id = "violin"}});
+    const auto encoded = music::api::encode(mix, engrave::AudioTracks{});
+    CHECK(json_at(encoded["tracks"][0], "part").is_null());
+}
+
+TEST("HostApiTest/SetMixRequiresPartEidsAfterPartEdits") {
+    HostApiTest fx;
+    auto &api = fx.session();
+    const auto doc = short_score(api, 1);
+    const auto tracks = [&] { return ok(api, "score_query", json_obj({{"document", doc}, {"mode", "audio_tracks"}})); };
+    const auto mute = [](const Json &part) {
+        return json_obj({{"op", "set_mix"}, {"tracks", music::json_array({json_obj({{"part", part}, {"mute", true}})})}});
+    };
+    const auto add = json_obj({{"op", "add_part"}, {"instrument_id", "violin"}, {"before", 1}});
+    const auto reject = [&](const Json &change) {
+        const auto before = tracks();
+        const auto failed = error(api, "score_edit", with(edit_ops(doc, {change, mute(1)}), "atomic", false), "InvalidArgument");
+        CHECK(json_at(failed["error"], "op_index") == 1);
+        CHECK(json_at(failed["error"], "applied") == 0);
+        CHECK(message_of(failed).contains("ops[1].tracks[0].part"));
+        CHECK(message_of(failed).contains("a part EID or a separate call"));
+        CHECK(tracks() == before);
+    };
+    reject(add);
+    const auto original = json_at(tracks()["audio_tracks"]["tracks"][0], "part_eid");
+    ok(api, "score_edit", edit_ops(doc, {add, mute(original)}));
+    const auto after = tracks();
+    const auto &parts = json_at(after["audio_tracks"], "tracks");
+    REQUIRE(parts.size() == 2u);
+    CHECK(json_at(parts[0]["mix"], "mute") == false);
+    CHECK(json_at(parts[1], "part_eid") == original);
+    CHECK(json_at(parts[1], "part") == 2);
+    CHECK(json_at(parts[1]["mix"], "mute") == true);
+    reject(json_obj({{"op", "remove_part"}, {"part", 1}}));
 }
 
 TEST("HostApiTest/MixLocksAuthoredTargetsAndStructuredErrors") {
@@ -2088,7 +2156,8 @@ TEST("HostApiTest/MixLocksAuthoredTargetsAndStructuredErrors") {
 
     // A tweak reaches an authored sub-element of a chord, here its stem, without an EID of its own.
     const auto entered = ok(api, "score_edit", with(edit_ops(doc, {enter_at(pos(1), 60)}), "include_ids", true));
-    const auto stem = json_obj({{"owner", json_as<Json>(entered["ops"][0]["created"][0])}, {"role", "stem"}});
+    const auto stem =
+        json_obj({{"owner", json_as<Json>(entered["ops"][0]["created"][0])}, {"role", "stem"}, {"ordinal", 1}, {"subordinal", 1}});
     ok(api, "score_tweak_dom",
        edit_ops(doc, {json_obj({{"op", "set_property"}, {"target", stem}, {"property", "visible"}, {"value", false}})}));
     const auto read =
@@ -2098,6 +2167,12 @@ TEST("HostApiTest/MixLocksAuthoredTargetsAndStructuredErrors") {
     error(api, "score_tweak_dom",
           edit_ops(doc, {json_obj({{"op", "reset_property"}, {"target", with(stem, "ordinal", 0)}, {"property", "visible"}})}),
           "InvalidArgument");
+
+    const auto removed = ok(api, "score_edit", edit_ops(doc, {json_obj({{"op", "remove"}, {"target", json_at(stem, "owner")}})}));
+    REQUIRE(json_at(removed, "dropped_overrides").size() == 1u, "{}", music::dump_json(removed));
+    for (const auto *key : loia::Array{"owner", "ordinal", "subordinal"}) {
+        CHECK(json_at(removed["dropped_overrides"][0], key) == json_at(stem, key));
+    }
 
     // Lint and layout drift are score_query modes; property metadata carries its mutation class.
     const auto lint = ok(api, "score_query", json_obj({{"document", doc}, {"mode", "lint"}}));

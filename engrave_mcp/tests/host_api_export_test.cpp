@@ -181,6 +181,14 @@ TEST("HostApi/Native470FailOnLoss") {
     CHECK(read(target) == read(first));
 }
 
+TEST("HostApi/ExportRejectsOutOfRangeReverbSendDuringDecode") {
+    const auto request = music::api::decode_export(
+        json_obj({{"document", "doc"}, {"format", "wav"}, {"path", "test.wav"}, {"options", json_obj({{"reverb_send", 2.5}})}}));
+    REQUIRE(!request);
+    CHECK(request.error().code == HostErrorCode::INVALID_ARGUMENT);
+    CHECK(request.error().message.contains("options.reverb_send"), "{}", request.error().message);
+}
+
 TEST("HostApi/UnsupportedAudioPreset") {
     auto request = music::api::decode_export(
         json_obj({{"document", "doc"},
@@ -777,7 +785,13 @@ TEST("HostApi/ExportPagesCountFromOneAndMsczReportsItsArchive") {
         });
         return result ? report : music::api::error_envelope(result.error());
     };
-    const auto second = run("svg", scratch.child("second"), json_obj({{"first_page", 2}, {"last_page", 2}}));
+    const auto query =
+        json_obj({{"types", music::json_array({"Measure"})}, {"first_measure", 2}, {"measure_count", 1}, {"layout_boxes", true}});
+    const auto bars = ok(host, "score_query", json_obj({{"document", doc}, {"mode", "elements"}, {"query", query}}));
+    REQUIRE(json_at(bars, "elements").size() == 1u, "{}", music::dump_json(bars));
+    const auto page = json_at(bars["elements"][0]["box"], "page");
+    REQUIRE(page == 2, "{}", music::dump_json(bars));
+    const auto second = run("svg", scratch.child("second"), json_obj({{"first_page", page}, {"last_page", page}}));
     REQUIRE(json_at(second, "ok") == true, "{}", music::dump_json(second));
     REQUIRE(json_at(second, "artifacts").size() == 1u);
     CHECK(loia::path::filename(music::json_sv(json_at(second["artifacts"][0], "path"))) == "page-0002.svg");

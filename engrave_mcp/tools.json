@@ -2891,6 +2891,8 @@
               "type": "boolean"
             },
             "reverb_send": {
+              "maximum": 1,
+              "minimum": 0,
               "type": "number"
             },
             "sample_rate": {

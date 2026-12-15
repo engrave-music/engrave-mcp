@@ -688,7 +688,7 @@ Json export_options_schema() {
         {"master_balance", balance_schema},
         {"tracks", export_track_schema},
         {"reverb", boolean_schema},
-        {"reverb_send", num_schema},
+        {"reverb_send", [] { return number_range(0, 1); }},
         {"sample_rate", [] { return integer(1, 384000); }},
     };
     return described(object_from(fields, {}), "Omitted mix values keep the document's mix (set_mix).");

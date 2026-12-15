@@ -35,7 +35,7 @@ HostError unknown_op(loia::StrView path, loia::StrView name, OpTool tool) {
     return detail::field_error(path, "unknown operation", loia::format("a {} operation", tool_name(tool)));
 }
 
-Result<engrave::Op> decode_op(loia::JsonRef j, usize index, const BatchContext &batch) {
+Result<engrave::Op> decode_op(loia::JsonRef j, usize index, const BatchContext &batch, bool parts_changed) {
     const auto path = loia::format("ops[{}]", index);
     const auto op_path = detail::edit_child(path, "op");
     if (!j.is_object() || !j.contains("op")) {
@@ -43,7 +43,7 @@ Result<engrave::Op> decode_op(loia::JsonRef j, usize index, const BatchContext &
     }
     const auto name = j["op"].try_str().value_or(loia::StrView{});
     Result<engrave::Op> out = loia::Unexpected(unknown_op(op_path, name, batch.tool));
-    const detail::EditDecodeContext ctx{index, path, batch};
+    const detail::EditDecodeContext ctx{index, path, batch, parts_changed};
     if (batch.tool != OpTool::EDIT || !detail::decode_op_range<EditOps, 0>(name, j, ctx, out, loia::MakeIndexSeq<edit_split>{})) {
         loia::ignore = detail::decode_late_op(name, j, ctx, out);
     }
@@ -58,13 +58,15 @@ Result<engrave::Batch> decode_batch(loia::Span<const Json> ops, const BatchConte
     }
     engrave::Batch batch{.scope = context.scope};
     batch.ops.reserve(ops.size());
+    bool parts_changed = false;
     for (usize i = 0; i < ops.size(); ++i) {
-        auto op = decode_op(loia::JsonRef(ops[i]), i, context);
+        auto op = decode_op(loia::JsonRef(ops[i]), i, context, parts_changed);
         if (!op) {
             auto err = loia::move(op.error());
             err.op_index = i;
             return loia::Unexpected(loia::move(err));
         }
+        if (loia::holds_alternative<engrave::AddPart>(*op) || loia::holds_alternative<engrave::RemovePart>(*op)) parts_changed = true;
         batch.ops.push_back(loia::move(*op));
     }
     return batch;

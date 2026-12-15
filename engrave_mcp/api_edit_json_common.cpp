@@ -250,6 +250,12 @@ Result<engrave::Op> decode_set_mix(JsonRef j, const EditDecodeContext &ctx) {
     for (usize i = 0; i < wire->tracks.size(); ++i) {
         const auto &t = wire->tracks[i];
         const auto path = edit_element(edit_child(ctx.path, "tracks"), i);
+        // Track resolution sees the document before any operation in this batch runs.
+        if (ctx.parts_changed && loia::holds_alternative<i32>(t.part)) {
+            return loia::Unexpected(field_error(edit_child(path, "part"),
+                                                "numeric part in set_mix cannot follow add_part or remove_part in the same batch",
+                                                "a part EID or a separate call"));
+        }
         if (t.soundfont) return loia::Unexpected(field_error(edit_child(path, "soundfont"), "export only", "a score_export track"));
         auto ref = resolve_track(*tracks, t, path);
         if (!ref) return loia::Unexpected(loia::move(ref.error()));
