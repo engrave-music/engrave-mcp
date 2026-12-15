@@ -571,26 +571,31 @@ HostErrorCode host_code(engrave::ErrorCode code) noexcept {
 
 HostError api_error(const engrave::Error &e) {
     loia::String message = e.message;
-    if (const auto &p = e.position) {
-        // The engine counts measures, staves and voices from 0; the wire counts from 1.
-        loia::StrView noun;
-        switch (p->kind) {
-            case engrave::PositionError::Kind::MEASURE: noun = "measure"; break;
-            case engrave::PositionError::Kind::STAFF: noun = "staff"; break;
-            case engrave::PositionError::Kind::VOICE: noun = "voice"; break;
-        }
-        message = loia::format("{}: the score has no {} {} ({} available)", p->field, noun, static_cast<i64>(p->index) + 1, p->count);
+    using Kind = engrave::IndexRange::Kind;
+    auto range = e.range;
+    if (!range && e.position) {
+        const auto &p = *e.position;
+        range = engrave::IndexRange{static_cast<Kind>(p.kind), p.index, p.count};
     }
-    if (const auto &selector = e.selector) {
-        using Kind = engrave::SelectorError::Kind;
-        switch (selector->kind) {
-            case Kind::NOTE_RANGE: message = loia::format("note (1-based) must be in 1..{}", selector->count); break;
-            case Kind::NOTE_REQUIRED: message += ". Use note (1-based), for example note: 1"; break;
-            case Kind::ELEMENT_RANGE:
-                message = loia::format("no matching element at index {} (1-based, {} available)", static_cast<i64>(selector->index) + 1,
-                                       selector->count);
+    if (range) {
+        const auto index = static_cast<i64>(range->index) + 1;
+        switch (range->kind) {
+            case Kind::MEASURE:
+            case Kind::STAFF:
+            case Kind::VOICE: {
+                const loia::StrView noun = range->kind == Kind::MEASURE ? "measure" : range->kind == Kind::STAFF ? "staff" : "voice";
+                const auto field = e.field.value_or(e.position ? e.position->field : loia::String(noun));
+                message = loia::format("{}: the score has no {} {} ({} available)", field, noun, index, range->count);
+                break;
+            }
+            case Kind::PAGE: message = loia::format("page {} is outside the score ({} available)", index, range->count); break;
+            case Kind::NOTE: message = loia::format("note (1-based) must be in 1..{}", range->count); break;
+            case Kind::ELEMENT:
+                message = loia::format("no matching element at index {} (1-based, {} available)", index, range->count);
                 break;
         }
+    } else if (e.reason == engrave::Reason::NOTE_SELECTOR_REQUIRED) {
+        message += ". Use note (1-based), for example note: 1";
     }
     if (e.poisoned && e.code != engrave::ErrorCode::POISONED) {
         if (!message.empty()) message += "; ";

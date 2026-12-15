@@ -206,53 +206,6 @@ Result<void> check_export_options_for_format(const ExportOptionsWire &opts, Expo
     return {};
 }
 
-// MCP selectors accept lexical source paths, including Windows case variants.
-loia::String soundfont_path_key(loia::StrView path) {
-    auto key = loia::path::lexically_normal(path);
-#if defined(_WIN32)
-    for (char &c : key) c = loia::to_ascii_lower(c);
-#endif
-    return key;
-}
-
-loia::String soundfont_source_key(loia::StrView path) {
-    if (!loia::path::is_absolute(path)) {
-        if (const auto absolute = loia::fs::absolute(path)) return soundfont_path_key(*absolute);
-    }
-    return soundfont_path_key(path);
-}
-
-// Bind MCP aliases against the engine selection even when the source has been deleted.
-struct SoundFontAliases {
-    HashMap<loia::String, i32> sources, copies, names;
-
-    explicit SoundFontAliases(const RuntimeOptions &runtime) {
-        for (usize i = 0; i < runtime.soundfonts.size(); ++i) {
-            const auto &font = runtime.soundfonts[i];
-            const auto index = static_cast<i32>(i);
-            sources.emplace(soundfont_source_key(font.source_path), index);
-            copies.emplace(soundfont_path_key(font.retained_path), index);
-            names.emplace(loia::String(loia::path::filename(font.source_path)), index);
-            names.emplace(loia::String(loia::path::stem(font.source_path)), index);
-        }
-    }
-
-    Result<i32> resolve(const loia::String &name, const RuntimeOptions &runtime) const {
-        // The earliest configured path match wins, then the earliest filename or stem.
-        i32 first = max_i32;
-        if (const auto it = sources.find(soundfont_source_key(name)); it != sources.end()) first = it->second;
-        if (const auto it = copies.find(soundfont_path_key(name));
-            it != copies.end() && loia::path::equal(name, runtime.soundfonts[it->second].retained_path)) {
-            first = loia::min(first, it->second);
-        }
-        if (first != max_i32) return first;
-        if (const auto it = names.find(name); it != names.end()) return it->second;
-        return loia::Unexpected(
-            host_error(HostErrorCode::NOT_FOUND,
-                       loia::format("SoundFont '{}' is not in the configured SoundFont list; call runtime_configure", name)));
-    }
-};
-
 Result<void> resolve_audio_overrides(engrave::Document &document, engrave::AudioOptions &options,
                                      loia::Span<const AudioTrackWire> overrides, const RuntimeOptions &runtime) {
     const auto tracks = document.audio_tracks(options.score);
@@ -264,7 +217,7 @@ Result<void> resolve_audio_overrides(engrave::Document &document, engrave::Audio
 
     // Public track numbers are zero-based indices. Check every index before looking up
     // SoundFonts, then resolve aliases in score order to preserve error precedence.
-    loia::Array<engrave::AudioTrackOptions *, max_tracks> by_track{};
+    loia::Array<const AudioTrackWire *, max_tracks> by_track{};
     options.tracks.reserve(loia::min(overrides.size(), max_tracks));
     for (const auto &t : overrides) {
         auto index = static_cast<usize>(t.track.value_or(0));
@@ -278,32 +231,27 @@ Result<void> resolve_audio_overrides(engrave::Document &document, engrave::Audio
         }
         if (index >= tracks->tracks.size()) return loia::Unexpected(invalid_error("audio track is out of range"));
         if (by_track[index]) return loia::Unexpected(invalid_error("duplicate audio track"));
+        by_track[index] = &t;
+    }
+    for (usize index = 0; index < tracks->tracks.size(); ++index) {
+        if (!by_track[index]) continue;
+        const auto &t = *by_track[index];
         auto &track = options.tracks.emplace_back();
-        track.track = static_cast<i32>(index);
-        track.volume_db = t.volume_db;
-        track.balance = t.balance;
+        track.track = tracks->tracks[index].ref;
+        track.gain_db = t.volume_db;
+        track.pan = t.balance;
         track.mute = t.mute;
         track.solo = t.solo;
         if (t.soundfont.has_value()) {
             if (const auto *idx = loia::get_if<i32>(&t.soundfont.value())) {
-                track.soundfont = *idx;
+                if (static_cast<usize>(*idx) >= runtime.soundfonts.size()) {
+                    return loia::Unexpected(
+                        invalid_error("SoundFont index is not in the configured SoundFont list; call runtime_configure"));
+                }
+                track.soundfont = engrave::AssetRef{runtime.soundfonts[*idx].retained_path};
             } else {
-                track.soundfont = loia::get<loia::String>(t.soundfont.value());
+                track.soundfont = engrave::AssetRef{loia::get<loia::String>(t.soundfont.value())};
             }
-        }
-        by_track[index] = &track;
-    }
-    loia::Optional<SoundFontAliases> aliases;
-    for (usize i = 0; i < tracks->tracks.size(); ++i) {
-        if (!by_track[i]) continue;
-        auto &selection = by_track[i]->soundfont;
-        if (const auto *name = loia::get_if<loia::String>(&selection)) {
-            if (!aliases) aliases.emplace(runtime);
-            auto index = aliases->resolve(*name, runtime);
-            if (!index) return loia::Unexpected(loia::move(index.error()));
-            selection = *index;
-        } else if (const auto *index = loia::get_if<i32>(&selection); index && static_cast<usize>(*index) >= runtime.soundfonts.size()) {
-            return loia::Unexpected(invalid_error("SoundFont index is not in the configured SoundFont list; call runtime_configure"));
         }
     }
     return {};
@@ -784,7 +732,11 @@ Result<PreparedAudioExport> prepare_audio_export(engrave::Document &document, co
     const auto poll = [&] { return context.poll(cancelled); };
     options.cancelled = engrave::FnRef<bool()>(poll);
     auto prepared = document.prepare_audio(options);
-    if (!prepared) return context.fail(api_error(prepared.error()), cancelled);
+    if (!prepared) {
+        auto error = api_error(prepared.error());
+        if (prepared.error().reason == engrave::Reason::ASSET_UNKNOWN) error.message += "; call runtime_configure";
+        return context.fail(loia::move(error), cancelled);
+    }
     state->source_revision = prepared->source_revision();
     state->mime = audio_mime(options.format);
     state->audio.emplace(loia::move(*prepared));
@@ -846,9 +798,7 @@ Result<Json> live_export(engrave::Document &document, const ExportRequest &reque
         auto output = document.export_score_with_warnings(options);
         if (!output) {
             auto error = api_error(output.error());
-            // Hard 4.70 refusals also carry warnings. Only replace the engine's C++ API hint.
-            if (options.fail_on_loss && error.code == HostErrorCode::UNSUPPORTED && !error.export_warnings.empty() &&
-                error.message == "this export has warnings; use export_score_with_warnings") {
+            if (output.error().reason == engrave::Reason::EXPORT_LOSSY_REFUSED) {
                 error.message = "4.70 export refused because fail_on_loss is set";
             }
             return fail(loia::move(error));
