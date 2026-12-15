@@ -13,46 +13,53 @@ namespace music::api {
 
 namespace detail {
 
-bool decode_op_second_half(loia::StrView name, loia::JsonRef j, const EditDecodeContext &ctx, Result<engrave::Op> &out);
+// The second half of score_edit's operations and every score_tweak_dom operation, decoded in api_edit_json_b.cpp.
+bool decode_late_op(loia::StrView name, loia::JsonRef j, const EditDecodeContext &ctx, Result<engrave::Op> &out);
 
 } // namespace detail
 
 namespace {
 
-constexpr usize op_split = wire_op_count / 2;
+constexpr usize edit_split = loia::tuple_size_v<EditOps> / 2;
 
-Result<engrave::Op> decode_op(loia::JsonRef j, usize index, const ValueCatalogue &catalogue) {
+constexpr loia::StrView tool_name(OpTool tool) { return tool == OpTool::EDIT ? "score_edit" : "score_tweak_dom"; }
+
+HostError unknown_op(loia::StrView path, loia::StrView name, OpTool tool) {
+    const auto other = tool == OpTool::EDIT ? OpTool::TWEAK : OpTool::EDIT;
+    for (const OpSpec &spec : op_specs(other)) {
+        if (spec.name == name) {
+            return detail::field_error(path, loia::format("{} is a {} operation", name, tool_name(other)),
+                                       loia::format("a {} operation", tool_name(tool)));
+        }
+    }
+    return detail::field_error(path, "unknown operation", loia::format("a {} operation", tool_name(tool)));
+}
+
+Result<engrave::Op> decode_op(loia::JsonRef j, usize index, const BatchContext &batch) {
     const auto path = loia::format("ops[{}]", index);
     const auto op_path = detail::edit_child(path, "op");
     if (!j.is_object() || !j.contains("op")) {
         return loia::Unexpected(detail::field_error(op_path, "missing operation", "an operation name"));
     }
-    Result<engrave::Op> out = loia::Unexpected(detail::field_error(op_path, "unknown operation", "a runtime_info ops entry"));
-    if (const auto name = j["op"].try_str()) {
-        const detail::EditDecodeContext ctx{index, path, catalogue};
-        if (!detail::decode_op_range<0>(*name, j, ctx, out, loia::MakeIndexSeq<op_split>{})) {
-            loia::ignore = detail::decode_op_second_half(*name, j, ctx, out);
-        }
+    const auto name = j["op"].try_str().value_or(loia::StrView{});
+    Result<engrave::Op> out = loia::Unexpected(unknown_op(op_path, name, batch.tool));
+    const detail::EditDecodeContext ctx{index, path, batch};
+    if (batch.tool != OpTool::EDIT || !detail::decode_op_range<EditOps, 0>(name, j, ctx, out, loia::MakeIndexSeq<edit_split>{})) {
+        loia::ignore = detail::decode_late_op(name, j, ctx, out);
     }
     return out;
 }
 
 } // namespace
 
-Result<engrave::Op> decode_add_marking(const Json &marking, loia::StrView path, const ValueCatalogue &catalogue, usize op_index) {
-    const loia::JsonRef j(marking);
-    if (!j.is_object()) return loia::Unexpected(detail::field_error(path, "wrong type", "a marking object"));
-    return detail::decode_marking(j, detail::EditDecodeContext{op_index, path, catalogue}, false);
-}
-
-Result<engrave::Batch> decode_batch(loia::Span<const Json> ops, const ValueCatalogue &catalogue) {
+Result<engrave::Batch> decode_batch(loia::Span<const Json> ops, const BatchContext &context) {
     if (ops.size() > batch_max_ops) {
         return loia::Unexpected(detail::invalid_error(loia::format("ops must be an array of at most {} operations", batch_max_ops)));
     }
-    engrave::Batch batch;
+    engrave::Batch batch{.scope = context.scope};
     batch.ops.reserve(ops.size());
     for (usize i = 0; i < ops.size(); ++i) {
-        auto op = decode_op(loia::JsonRef(ops[i]), i, catalogue);
+        auto op = decode_op(loia::JsonRef(ops[i]), i, context);
         if (!op) {
             auto err = loia::move(op.error());
             err.op_index = i;

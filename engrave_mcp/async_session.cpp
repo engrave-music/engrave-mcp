@@ -889,7 +889,7 @@ void AsyncSession::call(EventLoop &loop, loia::String name, Json arguments, loia
     const auto handler = spec->handler;
     const auto submitted = loia::SteadyClock::now();
     loia::Optional<loia::Arc<loia::Atomic<bool>>> request_cancel;
-    if (spec->handler == HandlerId::EXPORT || spec->handler == HandlerId::EDIT || spec->handler == HandlerId::WRITE_PHRASE ||
+    if (spec->handler == HandlerId::EXPORT || spec->handler == HandlerId::EDIT || spec->handler == HandlerId::TWEAK_DOM ||
         spec->handler == HandlerId::CHECKPOINT) {
         request_cancel = loia::make_arc<loia::Atomic<bool>>(false);
     }

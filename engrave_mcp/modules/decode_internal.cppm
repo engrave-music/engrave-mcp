@@ -62,6 +62,15 @@ struct JsonCodec<music::api::detail::QueryTargetWire> {
             err.detail.assign("wrong type; expected an EID, selector or address");
             return false;
         }
+        if (ref.contains("owner")) {
+            auto authored = from_json_dom<AuthoredTargetWire>(ref);
+            if (!authored) {
+                err = loia::move(authored.error());
+                return false;
+            }
+            out.ref = authored_from_wire(loia::move(*authored));
+            return true;
+        }
         if (ref.contains("kind")) {
             auto address = from_json_dom<AddressWire>(ref);
             if (!address) {
@@ -116,7 +125,7 @@ inline Result<engrave::Fraction> fraction(loia::JsonRef j, loia::StrView path = 
 struct EditDecodeContext {
     usize index; // an OpRef may only name an operation before this one
     loia::StrView path;
-    const ValueCatalogue &catalogue;
+    const BatchContext &batch;
 };
 
 loia::String edit_child(loia::StrView path, loia::StrView key);
@@ -138,6 +147,7 @@ Result<engrave::Ref> edit_ref_operand(loia::JsonRef j, OpFieldKind kind, loia::S
 Result<loia::String> edit_text(loia::JsonRef j, loia::StrView path, OpFieldKind kind);
 Result<engrave::Value> edit_property_value(loia::JsonRef object, loia::StrView descriptor, loia::StrView at,
                                            const ValueCatalogue &catalogue);
+Result<engrave::LockMeasureRange> edit_measure_group(loia::JsonRef j, loia::StrView path, usize before);
 
 template <class T, class Decode>
 Result<loia::Vec<T>> edit_list(loia::JsonRef j, loia::StrView path, Decode &&decode) {
@@ -209,11 +219,7 @@ Result<void> decode_edit_field(loia::JsonRef op, loia::JsonRef value, const OpFi
         target = *flag;
         return {};
     } else if constexpr (loia::SameAs<T, i32> || loia::SameAs<T, loia::Optional<i32>>) {
-        auto n = edit_integer(value, path, op_int_range(spec.kind));
-        if (!n) return loia::Unexpected(loia::move(n.error()));
-        // A verse is numbered from 1 on the wire and from 0 in the engine.
-        target = spec.kind == OpFieldKind::VERSE ? *n - 1 : *n;
-        return {};
+        return assign(edit_integer(value, path, op_int_range(spec.kind)));
     } else if constexpr (loia::SameAs<T, u8> || loia::SameAs<T, loia::Optional<u8>>) {
         auto n = edit_integer(value, path, op_int_range(spec.kind));
         if (!n) return loia::Unexpected(loia::move(n.error()));
@@ -221,10 +227,9 @@ Result<void> decode_edit_field(loia::JsonRef op, loia::JsonRef value, const OpFi
         return {};
     } else if constexpr (loia::SameAs<T, double> || loia::SameAs<T, loia::Optional<double>>) {
         const auto num = value.try_f64();
-        const bool finite = num && *num >= -loia::max_value<double>() && *num <= loia::max_value<double>();
-        if (!finite || (spec.kind == OpFieldKind::POSITIVE_REAL && *num <= 0.0)) {
-            return loia::Unexpected(field_error(path, "invalid number",
-                                                spec.kind == OpFieldKind::POSITIVE_REAL ? "a positive finite number" : "a finite number"));
+        const bool unit = spec.kind == OpFieldKind::UNIT_REAL;
+        if (!num || !(unit ? *num >= 0.0 && *num <= 1.0 : *num > 0.0 && *num <= loia::max_value<double>())) {
+            return loia::Unexpected(field_error(path, "invalid number", unit ? "a number from 0 to 1" : "a positive finite number"));
         }
         target = *num;
         return {};
@@ -239,6 +244,15 @@ Result<void> decode_edit_field(loia::JsonRef op, loia::JsonRef value, const OpFi
         return {};
     } else if constexpr (loia::SameAs<T, engrave::PitchDomain>) {
         return assign(edit_pitch_mode(value, path));
+    } else if constexpr (loia::SameAs<T, engrave::LockSystems::Mode>) {
+        const auto token = value.try_str();
+        const auto mode = token ? json_enum_find<engrave::LockSystems::Mode>(*token) : loia::nullopt;
+        if (!mode) return loia::Unexpected(field_error(path, "invalid choice", "current_layout or explicit"));
+        target = *mode;
+        return {};
+    } else if constexpr (loia::SameAs<T, loia::Vec<engrave::LockMeasureRange>>) {
+        return assign(edit_list<engrave::LockMeasureRange>(
+            value, path, [&](loia::JsonRef group, loia::StrView at) { return edit_measure_group(group, at, ctx.index); }));
     } else if constexpr (loia::SameAs<T, loia::Vec<engrave::Pitch>>) {
         return assign(edit_list<engrave::Pitch>(value, path, edit_entry_pitch));
     } else if constexpr (loia::SameAs<T, loia::Vec<engrave::DrumKey>>) {
@@ -250,18 +264,19 @@ Result<void> decode_edit_field(loia::JsonRef op, loia::JsonRef value, const OpFi
         return assign(
             edit_list<i32>(value, path, [&](loia::JsonRef n, loia::StrView at) { return edit_integer(n, at, op_int_range(spec.kind)); }));
     } else if constexpr (loia::SameAs<T, engrave::Value>) {
-        return assign(edit_property_value(op, spec.kind == OpFieldKind::STYLE_VALUE ? "style" : "property", ctx.path, ctx.catalogue));
+        return assign(edit_property_value(op, spec.kind == OpFieldKind::STYLE_VALUE ? "style" : "property", ctx.path, ctx.batch.catalogue));
     } else if constexpr (loia::SameAs<T, loia::Vec<loia::Pair<loia::String, engrave::Value>>>) {
         using Prop = loia::Pair<loia::String, engrave::Value>;
         return assign(edit_list<Prop>(value, path, [&](loia::JsonRef prop, loia::StrView at) -> Result<Prop> {
             auto wire = decode_as<NamedPropWire>(prop, at);
             if (!wire) return loia::Unexpected(loia::move(wire.error()));
-            auto decoded = edit_property_value(prop, "name", at, ctx.catalogue);
+            auto decoded = edit_property_value(prop, "name", at, ctx.batch.catalogue);
             if (!decoded) return loia::Unexpected(loia::move(decoded.error()));
             return Prop{loia::move(wire->name), loia::move(*decoded)};
         }));
     } else {
-        static_assert(sizeof(T) == 0, "unsupported op field type");
+        // A wire struct with its own codec: phrase lanes, the master mix and mix tracks.
+        return assign(decode_as<T>(value, path));
     }
 }
 
@@ -301,13 +316,19 @@ Result<OpT> decode_op_fields(loia::JsonRef j, const EditDecodeContext &ctx, bool
     return op;
 }
 
-// The add_marking object as the operation it lowers to: an AddMark, or an AddText for a tempo.
-Result<engrave::Op> decode_marking(loia::JsonRef j, const EditDecodeContext &ctx, bool tagged = true);
+// The operations a field table cannot describe: a typed mark, and the two that bind bars and tracks to the score.
+Result<engrave::Op> decode_mark(loia::JsonRef j, const EditDecodeContext &ctx);
+Result<engrave::Op> decode_write_phrase(loia::JsonRef j, const EditDecodeContext &ctx);
+Result<engrave::Op> decode_set_mix(loia::JsonRef j, const EditDecodeContext &ctx);
 
 template <class OpT>
 Result<engrave::Op> decode_typed_op(loia::JsonRef j, const EditDecodeContext &ctx) {
     if constexpr (loia::SameAs<OpT, engrave::AddMark>) {
-        return decode_marking(j, ctx);
+        return decode_mark(j, ctx);
+    } else if constexpr (loia::SameAs<OpT, engrave::WritePhrase>) {
+        return decode_write_phrase(j, ctx);
+    } else if constexpr (loia::SameAs<OpT, engrave::SetAudioMix>) {
+        return decode_set_mix(j, ctx);
     } else {
         auto op = decode_op_fields<OpT>(j, ctx);
         if (!op) return loia::Unexpected(loia::move(op.error()));
@@ -315,10 +336,11 @@ Result<engrave::Op> decode_typed_op(loia::JsonRef j, const EditDecodeContext &ct
     }
 }
 
-template <usize Offset, usize... I>
+// Decodes `name` when it is one of the Tuple's operations from Offset to Offset + sizeof...(I).
+template <class Tuple, usize Offset, usize... I>
 bool decode_op_range(loia::StrView name, loia::JsonRef j, const EditDecodeContext &ctx, Result<engrave::Op> &out, loia::IndexSeq<I...>) {
-    return ((name == OpTraits<loia::variant_alternative_t<Offset + I, engrave::Op>>::name &&
-             (out = decode_typed_op<loia::variant_alternative_t<Offset + I, engrave::Op>>(j, ctx), true)) ||
+    return ((name == OpTraits<loia::tuple_element_t<Offset + I, Tuple>>::name &&
+             (out = decode_typed_op<loia::tuple_element_t<Offset + I, Tuple>>(j, ctx), true)) ||
             ...);
 }
 

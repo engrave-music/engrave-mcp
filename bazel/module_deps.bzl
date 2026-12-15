@@ -515,8 +515,6 @@ SRC_IMPORTS = {
             "loia.containers.seq",
             "loia.core",
             "loia.json",
-            "loia.mem",
-            "loia.sys",
             "loia.test",
             "loia.text",
         ],

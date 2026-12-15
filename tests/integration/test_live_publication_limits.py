@@ -30,7 +30,7 @@ def prepare(c):
             "document": doc,
             "ops": [
                 {
-                    "op": "set_layout_break",
+                    "op": "set_break",
                     "measure": measure,
                     "kind": "page",
                     "on": True,

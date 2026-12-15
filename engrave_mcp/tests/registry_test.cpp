@@ -135,35 +135,34 @@ TEST("Registry/MusicSummaryAndTypedEvents") {
 TEST("Registry/DslSchemaDescribesItsEntryGrammar") {
     const auto tools = declared_tools();
     for (const auto &tool : tools.elements()) {
-        if (music::json_at(tool, "name") != "score_write_phrase") continue;
+        if (music::json_at(tool, "name") != "score_edit") continue;
         CHECK(music::json_as<bool>(music::json_at(music::json_at(tool, "annotations"), "destructiveHint")));
-        const auto &lane =
-            music::json_at(music::json_at(music::json_at(music::json_at(tool, "inputSchema"), "properties"), "lanes"), "items");
-        CHECK(music::json_at(lane, "required") == music::json_array({"measure", "content"}));
-        CHECK(!music::json_at(lane, "properties").contains("events"));
-        const auto &content = music::json_at(music::json_at(lane, "properties"), "content");
-        CHECK(music::json_at(content, "maxLength") == 65536);
-        const auto description = music::json_sv(music::json_at(content, "description"));
-        static constexpr const char *tokens[] = {"Eb4",         "F#5",         "C###4",       "d36",        "[C4~ E4]",
-                                                 "~C4",         "@1/4",        ":h..",        ":3/8",       "3:2(A4:e G4:e F4:e)",
-                                                 "nest",        "(elapsed=",   "|",           "acciac(D5)", "appog(E5)",
-                                                 "grace4(F5)",  "grace16(G5)", "grace32(A5)", "after8(D5)", "after16(E5)",
-                                                 "after32(F5)", "markings"};
-        for (const auto *token : tokens) {
-            CHECK(description.contains(token), "{}", token);
+        const auto &ops = music::json_at(music::json_at(music::json_at(tool, "inputSchema"), "properties"), "ops");
+        const auto &branches = music::json_at(music::json_at(ops, "items"), "anyOf");
+        for (const auto &branch : branches.elements()) {
+            const auto &props = music::json_at(branch, "properties");
+            if (music::json_at(music::json_at(props, "op"), "const") != "write_phrase") continue;
+            CHECK(music::json_at(branch, "required") == music::json_array({"op", "lanes"}));
+            const auto &lane = music::json_at(music::json_at(props, "lanes"), "items");
+            CHECK(music::json_at(lane, "required") == music::json_array({"measure", "content"}));
+            const auto &content = music::json_at(music::json_at(lane, "properties"), "content");
+            CHECK(music::json_at(content, "maxLength") == 65536);
+            const auto description = music::json_sv(music::json_at(content, "description"));
+            static constexpr const char *tokens[] = {"Eb4",         "F#5",         "C###4",       "d36",        "[C4~ E4]",
+                                                     "~C4",         "@1/4",        ":h..",        ":3/8",       "3:2(A4:e G4:e F4:e)",
+                                                     "nest",        "(elapsed=",   "|",           "acciac(D5)", "appog(E5)",
+                                                     "grace4(F5)",  "grace16(G5)", "grace32(A5)", "after8(D5)", "after16(E5)",
+                                                     "after32(F5)", "(ghost)"};
+            for (const auto *token : tokens) {
+                CHECK(description.contains(token), "{}", token);
+            }
+            // The grace defaults continue the grace sentence and close the description.
+            CHECK(description.contains("an optional duration suffix. Numbered kinds default to and require"), "{}", description);
+            CHECK(description.ends_with("any standard note value up to 1/4."), "{}", description);
+            return;
         }
-        // The grace defaults continue the grace sentence, and the note on companion markings closes the description.
-        CHECK(description.contains("an optional duration suffix. Numbered kinds default to and require"), "{}", description);
-        CHECK(description.contains("up to 1/4. Pass companion markings"), "{}", description);
-        CHECK(description.ends_with("atomically after lanes."), "{}", description);
-        const auto &props = music::json_at(music::json_at(tool, "inputSchema"), "properties");
-        REQUIRE(props.contains("markings"));
-        const auto &marking_item = music::json_at(music::json_at(props, "markings"), "items");
-        CHECK(music::json_at(marking_item, "required") == music::json_array({"type"}));
-        CHECK(!music::json_at(marking_item, "properties").contains("op"));
-        return;
     }
-    CHECK(false, "DSL phrase tool missing");
+    CHECK(false, "write_phrase op missing");
 }
 
 TEST("Registry/InvalidUtf8Replacement") {
@@ -241,9 +240,10 @@ TEST("Registry/ToolLookup") {
     const auto *exporter = find_tool("score_export");
     REQUIRE(exporter != nullptr);
     CHECK(exporter->handler == HandlerId::EXPORT);
-    const auto *phrase = find_tool("score_write_phrase");
-    REQUIRE(phrase != nullptr);
-    CHECK(phrase->handler == HandlerId::WRITE_PHRASE);
+    const auto *tweak = find_tool("score_tweak_dom");
+    REQUIRE(tweak != nullptr);
+    CHECK(tweak->handler == HandlerId::TWEAK_DOM);
+    CHECK(find_tool("score_write_phrase") == nullptr);
     CHECK(find_tool("runtime_job") == nullptr);
     CHECK(find_tool("unknown") == nullptr);
 }
@@ -319,8 +319,9 @@ TEST("Codecs/EnumTablesNameAndFindTokens") {
     CHECK(!(music::json_enum_find<HostErrorCode>("engine_failure").has_value()));
     CHECK(music::json_enum_find<QueryMode>("page_count") == loia::Optional<QueryMode>(QueryMode::PAGE_COUNT));
     CHECK(music::enum_choices<QueryMode>() ==
-          music::json_obj(
-              {{"type", "string"}, {"enum", music::json_array({"elements", "properties", "page_count", "layout", "audio_tracks"})}}));
+          music::json_obj({{"type", "string"},
+                           {"enum", music::json_array({"elements", "properties", "page_count", "layout", "audio_tracks", "audio_mix",
+                                                       "lint", "layout_drift"})}}));
 }
 
 TEST("Vocabulary/HostWireStructsAndEnumCodec") {
@@ -369,23 +370,27 @@ TEST("Vocabulary/HostWireStructsAndEnumCodec") {
     CHECK(decode_error(info_bad_selector.error()).message ==
           "query: invalid selector; expected scope instruments, styles, types, templates or ops");
 
-    // ExportOptionsWire + AudioTrackWire: variant SoundFontSelector, bit_depth check, range checks.
+    // ExportOptionsWire + TrackWire: a part and an asset selector, bit_depth check, range checks.
     const auto opts_ok = loia::from_json_dom<ExportOptionsWire>(
         music::json_obj({{"bit_depth", 24},
                          {"master_volume_db", -3.5},
-                         {"tracks", music::json_array({music::json_obj({{"track", 0}, {"soundfont", "piano.sf3"}, {"mute", true}}),
-                                                       music::json_obj({{"track", 1}, {"soundfont", 0}}),
-                                                       music::json_obj({{"track", 2}, {"soundfont", nullptr}})})}}));
+                         {"tracks", music::json_array({music::json_obj({{"part", 1}, {"soundfont", "piano.sf3"}, {"mute", true}}),
+                                                       music::json_obj({{"part", 2}, {"instrument_id", "violin"}, {"soundfont", 7}})})}}));
     REQUIRE(opts_ok, "{}", opts_ok.error().detail.c_str());
     REQUIRE(opts_ok->bit_depth.has_value());
     CHECK(opts_ok->bit_depth.value() == 24);
     REQUIRE(opts_ok->tracks.has_value());
-    REQUIRE(opts_ok->tracks.value().size() == 3u);
+    REQUIRE(opts_ok->tracks.value().size() == 2u);
     REQUIRE(opts_ok->tracks.value()[0].soundfont.has_value());
     CHECK(loia::get<loia::String>(opts_ok->tracks.value()[0].soundfont.value()) == "piano.sf3");
     REQUIRE(opts_ok->tracks.value()[1].soundfont.has_value());
-    CHECK(loia::get<music::i32>(opts_ok->tracks.value()[1].soundfont.value()) == 0);
-    CHECK(opts_ok->tracks.value()[2].soundfont.is_null());
+    CHECK(loia::get<music::u64>(opts_ok->tracks.value()[1].soundfont.value()) == 7u);
+    CHECK(loia::get<music::i32>(opts_ok->tracks.value()[1].part) == 2);
+    static constexpr const char *bad_tracks[] = {R"([{"track":0}])", R"([{"part":0}])", R"([{"part":1,"soundfont":null}])",
+                                                 R"([{"part":1,"soundfont":-1}])", R"([{"part":1,"soundfont":""}])"};
+    for (const auto *tracks : bad_tracks) {
+        CHECK(!loia::from_json_dom<ExportOptionsWire>(music::json_obj({{"tracks", *music::parse_json(tracks)}})), "{}", tracks);
+    }
 
     const auto opts_bad_depth = loia::from_json_dom<ExportOptionsWire>(music::json_obj({{"bit_depth", 12}}));
     REQUIRE(!opts_bad_depth);
@@ -397,7 +402,7 @@ TEST("Vocabulary/HostWireStructsAndEnumCodec") {
     CHECK(decode_error(opts_null_depth.error(), "options").message == "options.bit_depth: wrong type; expected an integer");
 
     const auto opts_null_mute = loia::from_json_dom<ExportOptionsWire>(
-        music::json_obj({{"tracks", music::json_array({music::json_obj({{"track", 0}, {"mute", nullptr}})})}}));
+        music::json_obj({{"tracks", music::json_array({music::json_obj({{"part", 1}, {"mute", nullptr}})})}}));
     REQUIRE(!opts_null_mute);
     CHECK(opts_null_mute.error().code == loia::JsonErrorCode::ExpectedBool);
     CHECK(decode_error(opts_null_mute.error(), "options").message == "options.tracks[0].mute: wrong type; expected true or false");

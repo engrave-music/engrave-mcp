@@ -114,12 +114,18 @@ def main() -> int:
             if payload["ok"]:
                 inputs[name].validate(arguments)
                 if name == "runtime_info" and arguments == {"scope": "ops"}:
-                    op_props = set(tools["score_edit"]["inputSchema"]["properties"]["ops"]["items"]["properties"])
                     for entry in payload["ops"]:
-                        fields = set(entry["fields"])
-                        assert fields <= op_props, (entry["op"], fields - op_props)
-                        assert set(entry["required"]) <= fields, (entry["op"], entry["required"])
-                        inputs["score_edit"].validate({"document": "doc-A-1", "ops": [entry["example"]]})
+                        # Each published operation schema is the one its tool lists, and its example satisfies both.
+                        tool = tools[entry["tool"]]["inputSchema"]
+                        schema = {k: v for k, v in entry["schema"].items() if k != "$defs"}
+                        branches = tool["properties"]["ops"]["items"]["anyOf"]
+                        assert schema in branches or all(b in branches for b in schema.get("anyOf", [None])), entry[
+                            "op"
+                        ]
+                        for key, value in entry["schema"].get("$defs", {}).items():
+                            assert tool["$defs"][key] == value, (entry["op"], key)
+                        Draft202012Validator(entry["schema"]).validate(entry["example"])
+                        inputs[entry["tool"]].validate({"document": "doc-A-1", "ops": [entry["example"]]})
                         ops_examples_checked += 1
             counts[name] += 1
     required = {
@@ -129,7 +135,7 @@ def main() -> int:
         "score_outline",
         "score_query",
         "score_read_music",
-        "score_write_phrase",
+        "score_tweak_dom",
         "runtime_configure",
         "score_edit",
         "runtime_info",

@@ -40,7 +40,7 @@ def main():
                 document=doc,
                 ops=[
                     dict(
-                        op="set_layout_break",
+                        op="set_break",
                         measure=measure,
                         kind="page",
                         on=True,

@@ -11,13 +11,16 @@ namespace music::api::detail {
 
 namespace {
 
-constexpr usize op_count = wire_op_count;
-constexpr usize op_split = op_count / 2;
+constexpr usize edit_count = loia::tuple_size_v<EditOps>;
+constexpr usize edit_split = edit_count / 2;
 
 } // namespace
 
-bool decode_op_second_half(loia::StrView name, loia::JsonRef j, const EditDecodeContext &ctx, Result<engrave::Op> &out) {
-    return decode_op_range<op_split>(name, j, ctx, out, loia::MakeIndexSeq<op_count - op_split>{});
+bool decode_late_op(loia::StrView name, loia::JsonRef j, const EditDecodeContext &ctx, Result<engrave::Op> &out) {
+    if (ctx.batch.tool == OpTool::EDIT) {
+        return decode_op_range<EditOps, edit_split>(name, j, ctx, out, loia::MakeIndexSeq<edit_count - edit_split>{});
+    }
+    return decode_op_range<TweakOps, 0>(name, j, ctx, out, loia::MakeIndexSeq<loia::tuple_size_v<TweakOps>>{});
 }
 
 } // namespace music::api::detail

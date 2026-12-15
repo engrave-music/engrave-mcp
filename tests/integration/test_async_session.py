@@ -259,7 +259,7 @@ async def run(args):
                 "document": partial_doc,
                 "ops": [
                     {
-                        "op": "set_layout_break",
+                        "op": "set_break",
                         "measure": measure,
                         "kind": "page",
                         "on": True,
@@ -273,7 +273,7 @@ async def run(args):
         (directory / "page-0002.png").mkdir(exist_ok=True)
         result = await client.tool(
             "score_export",
-            {"document": partial_doc, "format": "png", "path": str(directory), "options": {"dpi": 36, "last_page": 1}},
+            {"document": partial_doc, "format": "png", "path": str(directory), "options": {"dpi": 36, "last_page": 2}},
             error=True,
         )
         assert result["error"]["code"] == "Io" and len(result["error"]["published_artifacts"]) == 1, result

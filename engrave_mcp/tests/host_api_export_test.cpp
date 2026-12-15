@@ -154,18 +154,17 @@ TEST("HostApi/Native470FailOnLoss") {
     CHECK(read(target) == "original");
 
     const auto sung = short_score(host, 1);
-    ok(host, "score_write_phrase",
-       json_obj({{"document", sung}, {"lanes", music::json_array({json_obj({{"measure", 1}, {"content", "C4:w"}})})}}));
+    ok(host, "score_edit", phrase_ops(sung, music::json_array({json_obj({{"measure", 1}, {"content", "C4:w"}})})));
     ok(host, "score_edit",
-       edit_ops(sung, {json_obj({{"op", "add_marking"}, {"type", "lyric"}, {"anchor", pos(1)}, {"text", "blue"}}),
-                       json_obj({{"op", "add_marking"}, {"type", "mf"}, {"anchor", pos(1)}})}));
+       edit_ops(sung, {json_obj({{"op", "add_mark"}, {"type", "lyric"}, {"at", pos(1)}, {"text", "blue"}}),
+                       json_obj({{"op", "add_mark"}, {"type", "dynamic"}, {"value", "mf"}, {"at", pos(1)}})}));
     const auto lyrics_path = scratch.child("lyrics.mscx");
     const auto lyrics = run(sung, lyrics_path, lenient);
     REQUIRE(json_at(lyrics, "ok") == true, "{}", music::dump_json(lyrics));
     REQUIRE(lyrics["export_warnings"].size() == 1u);
     CHECK(lyrics["export_warnings"][0]["code"].str_or() == "B470_LYRICS_STACKING_STYLE_DROPPED");
     const auto restored = json_at(ok(host, "score_open", json_obj({{"path", path_text(lyrics_path)}})), "document");
-    const auto window = ok(host, "score_read_music", json_obj({{"document", restored}, {"count", 1}}));
+    const auto window = ok(host, "score_read_music", json_obj({{"document", restored}, {"format", "both"}, {"count", 1}}));
     CHECK(music::json_sv(json_at(window, "summary")).contains("blue"));
     const auto refused_path = scratch.child("lyrics-strict.mscx");
     const auto refused = run(sung, refused_path, strict);
@@ -187,7 +186,7 @@ TEST("HostApi/UnsupportedAudioPreset") {
         json_obj({{"document", "doc"},
                   {"format", "wav"},
                   {"path", "test.wav"},
-                  {"options", json_obj({{"tracks", music::json_array(json_obj({{"track", 0}, {"preset", "piano"}}))}})}}));
+                  {"options", json_obj({{"tracks", music::json_array(json_obj({{"part", 1}, {"preset", "piano"}}))}})}}));
     REQUIRE(!request);
     CHECK(request.error().code == HostErrorCode::INVALID_ARGUMENT);
 }
@@ -202,10 +201,9 @@ TEST("HostApi/AudioPartSelectorFollowsInstrumentWhenHarmonyAddsATrack") {
     const auto runtime = host.runtime_options();
     REQUIRE(runtime);
     ok(host, "score_edit", edit_ops(doc, {json_obj({{"op", "add_part"}, {"instrument_id", "violin"}})}));
-    ok(host, "score_write_phrase",
-       json_obj({{"document", doc},
-                 {"lanes", music::json_array({json_obj({{"measure", 1}, {"staff", 1}, {"content", "C4"}}),
-                                              json_obj({{"measure", 1}, {"staff", 2}, {"content", "G4"}})})}}));
+    ok(host, "score_edit",
+       phrase_ops(doc, music::json_array({json_obj({{"measure", 1}, {"staff", 1}, {"content", "C4"}}),
+                                          json_obj({{"measure", 1}, {"staff", 2}, {"content", "G4"}})})));
     const auto tracks = [&] {
         const auto response = ok(host, "score_query", json_obj({{"document", doc}, {"mode", "audio_tracks"}}));
         return json_at(response["audio_tracks"], "tracks");
@@ -235,17 +233,18 @@ TEST("HostApi/AudioPartSelectorFollowsInstrumentWhenHarmonyAddsATrack") {
     REQUIRE(render(music::json_array(solo)));
     const auto original = read(target);
     CHECK(original.starts_with("RIFF"));
-    ok(host, "score_edit", edit_ops(doc, {json_obj({{"op", "add_marking"}, {"type", "harmony"}, {"anchor", pos(1)}, {"text", "C7"}})}));
+    ok(host, "score_edit", edit_ops(doc, {json_obj({{"op", "add_mark"}, {"type", "harmony"}, {"at", pos(1)}, {"text", "C7"}})}));
     const auto after = tracks();
     REQUIRE(after.size() == 3u);
     CHECK(json_at(after[1], "part") == 1);
     CHECK(json_at(after[1], "chord_symbols") == true);
-    CHECK(json_at(after[2], "track") == 2);
     CHECK(json_at(after[2], "part") == 2);
-    CHECK(json_at(after[2], "part_id") == json_at(before[1], "part_id"));
+    CHECK(json_at(after[2], "part_eid") == json_at(before[1], "part_eid"));
     REQUIRE(render(music::json_array(solo)));
     CHECK(read(target) == original);
-    REQUIRE(render(music::json_array(json_obj({{"track", 2}, {"solo", true}}))));
+    // A track is the same with its part EID and instrument, however many tracks come before it.
+    REQUIRE(render(music::json_array(
+        json_obj({{"part", json_at(after[2], "part_eid")}, {"instrument_id", json_at(after[2], "instrument_id")}, {"solo", true}}))));
     CHECK(read(target) == original);
     const auto reject = [&](Json entries, loia::StrView reason) {
         const auto result = render(loia::move(entries));
@@ -253,11 +252,12 @@ TEST("HostApi/AudioPartSelectorFollowsInstrumentWhenHarmonyAddsATrack") {
         CHECK(result.error().code == HostErrorCode::INVALID_ARGUMENT);
         CHECK(result.error().message.contains(reason), "{}", result.error().message);
     };
-    reject(music::json_array(music::make_object()), "exactly one");
-    reject(music::json_array(json_obj({{"track", 0}, {"part", 1}})), "exactly one");
+    reject(music::json_array(music::make_object()), "part: missing field");
+    reject(music::json_array(json_obj({{"track", 0}, {"part", 1}})), "track: unknown field");
     reject(music::json_array(json_obj({{"part", 0}})), "part");
-    reject(music::json_array(json_obj({{"part", 3}})), "out of range");
-    reject(music::json_array(solo, json_obj({{"track", 2}})), "duplicate audio track");
+    reject(music::json_array(json_obj({{"part", 3}})), "no such track");
+    reject(music::json_array(json_obj({{"part", 1}, {"instrument_id", "violin"}})), "no such track");
+    reject(music::json_array(solo, json_obj({{"part", 2}})), "duplicate audio track");
     CHECK(read(target) == original);
 }
 
@@ -275,13 +275,12 @@ TEST("HostApi/AudioExportReportsPostMasterClippingOnlyAboveFullScale") {
     ScratchDir scratch("host-api-clipping");
     const auto doc = short_score(host, 1);
     ok(host, "runtime_configure", json_obj({{"soundfonts", music::json_array({path_text(contract_paths().original_sf)})}}));
-    ok(host, "score_write_phrase",
-       json_obj({{"document", doc}, {"lanes", music::json_array({json_obj({{"measure", 1}, {"staff", 1}, {"content", "C4:w"}})})}}));
+    ok(host, "score_edit", phrase_ops(doc, music::json_array({json_obj({{"measure", 1}, {"staff", 1}, {"content", "C4:w"}})})));
     const auto runtime = host.runtime_options();
     REQUIRE(runtime);
     for (auto [gain, depth] : loia::Array{loia::Pair{-60, 0}, loia::Pair{24, 0}, loia::Pair{24, 16}, loia::Pair{24, 32}}) {
         const auto path = scratch.child(loia::format("gain-{}-depth-{}.wav", gain, depth));
-        const auto tracks = music::json_array(json_obj({{"track", 0}, {"volume_db", 24}}));
+        const auto tracks = music::json_array(json_obj({{"part", 1}, {"volume_db", 24}}));
         auto options = json_obj({{"master_volume_db", gain}, {"tracks", tracks}, {"reverb", false}});
         if (depth > 0) music::json_set(options, "bit_depth", depth);
         const auto request =
@@ -319,7 +318,7 @@ TEST("HostApi/SoundFontSelectorBounds") {
             json_obj({{"document", "doc"},
                       {"format", "wav"},
                       {"path", "test.wav"},
-                      {"options", json_obj({{"tracks", music::json_array({json_obj({{"track", 0}, {"soundfont", selector}})})}})}}));
+                      {"options", json_obj({{"tracks", music::json_array({json_obj({{"part", 1}, {"soundfont", selector}})})}})}}));
         CHECK(request.has_value() == (selector.size() == 4096), "{}", selector.size());
     }
 }
@@ -407,7 +406,7 @@ TEST("HostApi/ToolContractOpenDataAndRecovery") {
              reborrowed),
             "document remained borrowed after engine error inside with_document");
     const Json style = json_obj({{"op", "set_style"}, {"style", "staffDistance"}, {"value", 9.0}});
-    ok(host, "score_edit", json_obj({{"document", recovery_doc}, {"ops", music::json_array({style})}}));
+    ok(host, "score_tweak_dom", json_obj({{"document", recovery_doc}, {"ops", music::json_array({style})}}));
     ok(host, "score_close", json_obj({{"document", recovery_doc}}));
     require_fs(loia::fs::remove(corrupt_path), "remove corrupt_path");
 }
@@ -497,11 +496,17 @@ TEST("HostApi/ToolContractRuntimeAssetsAndSoundFonts") {
           json_obj({{"add_font", path_text(add_font_input)}, {"soundfonts", music::json_array({path_text(invalid_sf)})}}), "InvalidInput");
     REQUIRE(host->runtime_options()->fonts.size() == 1u);
     ok(*host, "runtime_configure", json_obj({{"add_font", path_text(add_font_input)}}));
-    auto font_info = ok(*host, "runtime_info", music::make_object());
-    REQUIRE((json_at(font_info, "fonts").size() == 2), "runtime font missing");
+    const auto fonts = [&] {
+        Json out = music::make_array();
+        for (const auto &asset : json_at(ok(*host, "runtime_info", music::make_object()), "assets").elements()) {
+            if (json_at(asset, "kind") == "font") music::json_push(out, asset);
+        }
+        return out;
+    };
+    const auto font_info = fonts();
+    REQUIRE((font_info.size() == 2), "runtime font missing");
     ok(*host, "runtime_configure", json_obj({{"add_font", path_text(add_font_input)}}));
-    auto duplicate_font = ok(*host, "runtime_info", music::make_object());
-    REQUIRE((json_at(duplicate_font, "fonts") == json_at(font_info, "fonts")), "duplicate font was not idempotent");
+    REQUIRE((fonts() == font_info), "duplicate font was not idempotent");
     auto font_capture = host->runtime_options();
     REQUIRE(bool(font_capture), "font capture failed");
     const auto new_font = font_capture->fonts[1];
@@ -584,8 +589,7 @@ TEST("HostApi/ToolContractLiveExportAndCancellation") {
 
     const auto short_template = loia::path::join(paths.golden_root, "ghost_note.mscx");
     const auto export_doc = json_at(ok(host, "score_create", json_obj({{"template_path", path_text(short_template)}})), "document");
-    REQUIRE(
-        json_as<bool>(json_at(host.write_phrase(json_obj({{"document", export_doc}, {"lanes", music::json_array({phrase_lane})}})), "ok")));
+    REQUIRE(json_as<bool>(json_at(host.edit(phrase_ops(export_doc, music::json_array({phrase_lane}))), "ok")));
     loia::Vec<loia::String> selectors =
         loia::Vec<loia::String>::of(source, loia::path::join(loia::path::parent(source), ".", loia::path::filename(source)), selected_path,
                                     loia::String(loia::path::filename(source)), loia::String(loia::path::stem(source)));
@@ -603,7 +607,7 @@ TEST("HostApi/ToolContractLiveExportAndCancellation") {
             {{"document", export_doc},
              {"format", "wav"},
              {"path", path_text(target)},
-             {"options", json_obj({{"tracks", music::json_array({json_obj({{"track", 0}, {"soundfont", path_text(selector)}})})}})}}));
+             {"options", json_obj({{"tracks", music::json_array({json_obj({{"part", 1}, {"soundfont", path_text(selector)}})})}})}}));
         REQUIRE(request, "{}", request.error().message.c_str());
         const auto rendered =
             host.with_document(music::json_sv(export_doc), {}, [&](engrave::Document &document) -> music::api::Result<void> {
@@ -638,14 +642,15 @@ TEST("HostApi/ToolContractLiveExportAndCancellation") {
         CHECK(result.error().message == message);
         CHECK(!loia::fs::exists(target));
     };
-    const Json unknown_font = json_obj({{"track", 0}, {"soundfont", "missing-font"}});
+    const Json unknown_font = json_obj({{"part", 1}, {"soundfont", "missing-font"}});
     reject_tracks(music::json_array(unknown_font), HostErrorCode::NOT_FOUND,
                   "SoundFont 'missing-font' is not in the configured SoundFont list; call runtime_configure");
-    reject_tracks(music::json_array(unknown_font, unknown_font), HostErrorCode::INVALID_ARGUMENT, "duplicate audio track");
-    reject_tracks(music::json_array(unknown_font, json_obj({{"track", 256}})), HostErrorCode::INVALID_ARGUMENT,
-                  "audio track is out of range");
-    reject_tracks(music::json_array(json_obj({{"track", 0}, {"soundfont", 1}})), HostErrorCode::INVALID_ARGUMENT,
-                  "SoundFont index is not in the configured SoundFont list; call runtime_configure");
+    reject_tracks(music::json_array(unknown_font, unknown_font), HostErrorCode::INVALID_ARGUMENT,
+                  "options.tracks[1]: duplicate audio track");
+    reject_tracks(music::json_array(unknown_font, json_obj({{"part", 256}})), HostErrorCode::INVALID_ARGUMENT,
+                  "options.tracks[1]: no such track; expected a part of the score and one of its instruments");
+    reject_tracks(music::json_array(json_obj({{"part", 1}, {"soundfont", 4294967295}})), HostErrorCode::NOT_FOUND,
+                  "unknown SoundFont; call runtime_configure");
 
     // Publication gate rejection must preserve exact Cancelled vs DeadlineExceeded
     // status even when request_cancel has not yet flipped to true.
@@ -749,4 +754,46 @@ TEST("HostApi/ToolContractLiveExportAndCancellation") {
         CHECK(!loia::fs::exists(midi_limit_target));
     }
     ok(host, "score_close", json_obj({{"document", export_doc}}));
+}
+
+TEST("HostApi/ExportPagesCountFromOneAndMsczReportsItsArchive") {
+    HostApiTest fx;
+    auto &host = fx.session();
+    ScratchDir scratch("host-api-pages");
+    const auto doc = short_score(host, 2);
+    ok(host, "score_edit", edit_ops(doc, {json_obj({{"op", "set_break"}, {"measure", 1}, {"kind", "page"}, {"on", true}})}));
+    const auto run = [&](loia::StrView format, loia::StrView path, Json options) -> Json {
+        const auto request = music::api::decode_export(
+            json_obj({{"document", doc}, {"format", format}, {"path", path_text(path)}, {"options", loia::move(options)}}));
+        if (!request) return music::api::error_envelope(request.error());
+        Json report;
+        const auto result = host.with_document(music::json_sv(doc), {}, [&](engrave::Document &document) -> music::api::Result<void> {
+            music::api::ExportTiming timing("test", loia::String(path));
+            auto output =
+                music::api::live_export(document, *request, {}, [] { return false; }, music::api::ExportTiming::Clock::now(), timing);
+            if (!output) return loia::Unexpected(loia::move(output.error()));
+            report = loia::move(*output);
+            return {};
+        });
+        return result ? report : music::api::error_envelope(result.error());
+    };
+    const auto second = run("svg", scratch.child("second"), json_obj({{"first_page", 2}, {"last_page", 2}}));
+    REQUIRE(json_at(second, "ok") == true, "{}", music::dump_json(second));
+    REQUIRE(json_at(second, "artifacts").size() == 1u);
+    CHECK(loia::path::filename(music::json_sv(json_at(second["artifacts"][0], "path"))) == "page-0002.svg");
+    CHECK(json_at(json_at(run("svg", scratch.child("zero"), json_obj({{"first_page", 0}})), "error"), "code") == "InvalidArgument");
+    const auto past = run("svg", scratch.child("past"), json_obj({{"first_page", 3}}));
+    CHECK(music::json_sv(json_at(json_at(past, "error"), "message")).contains("(2 pages)"), "{}", music::dump_json(past));
+
+    // An .mscz export reports what it did with each member of the archive.
+    const auto saved = run("mscz", scratch.child("score.mscz"), music::make_object());
+    REQUIRE(json_at(saved, "ok") == true, "{}", music::dump_json(saved));
+    REQUIRE(saved.contains("archive"), "{}", music::dump_json(saved));
+    static constexpr loia::StrView action_names[] = {"PRESERVED", "PATCHED", "REGENERATED", "DROPPED_STALE", "DROPPED_ORPHAN"};
+    const loia::Span<const loia::StrView> actions(action_names);
+    for (const auto &member : saved["archive"].elements()) {
+        CHECK(!music::json_sv(json_at(member, "path")).empty());
+        CHECK(loia::find(actions.begin(), actions.end(), music::json_sv(json_at(member, "action"))) != actions.end(), "{}",
+              music::dump_json(member));
+    }
 }

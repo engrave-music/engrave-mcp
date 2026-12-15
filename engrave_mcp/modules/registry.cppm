@@ -6,18 +6,16 @@ import loia.text;
 
 export namespace music::api {
 
-// Published in this order: phrase_grammar ends on the grace sentence that phrase_grace_defaults continues, and
-// phrase_markings_note closes the description.
+// The phrase grammar a write_phrase lane's content follows: phrase_grammar ends on the grace sentence that
+// phrase_grace_defaults continues.
 inline constexpr auto phrase_grace_defaults =
     "Numbered kinds default to and require the reciprocal of their number (1/4, 1/8, 1/16 or 1/32). "
     "The two unnumbered kinds default to 1/8 and accept any standard note value up to 1/4.";
-inline constexpr auto phrase_markings_note =
-    "Pass companion markings in the top-level markings array to attach dynamics, articulations, lyrics, slurs and other markings "
-    "atomically after lanes.";
 inline constexpr auto phrase_grammar =
     "Give each lane a whitespace-separated content string. Use Eb4, F#5 or C###4 for pitches (up to three # or b), d36 for a drum key (0 "
     "through 127), r for a rest, and [C4 E4 G4] for a chord. Use [C4~ E4] for selective outgoing ties, ~ after a note or chord for a full "
     "outgoing tie, and leading ~ (~C4, [~C4 E4], ~[C4 E4]) for incoming ties from the preceding event (rests and graces cannot be tied). "
+    "Follow a pitch with (ghost), (dead) or (head=<name>) for a note attribute. "
     "Duration suffixes are :w :h :q :e :s :32 :64 (whole through 64th), with up to two dots (:q. or :h..), or positive fractions "
     "such as :3/8 whose reduced denominator is a power of two up to 1024 (use tuplets for triplets). Main events default to :q. "
     "Use | to check a measure boundary, @<fraction> (e.g. @1/4) to seek forward to a bar-local offset, and 3:2(A4:e G4:e F4:e) for an "
@@ -40,7 +38,7 @@ enum class HandlerId {
     CHECKPOINT,
     RESTORE_CHECKPOINT,
     DROP_CHECKPOINT,
-    WRITE_PHRASE,
+    TWEAK_DOM,
     CONFIGURE,
     COUNT
 };
@@ -58,6 +56,9 @@ struct ToolSpec {
 loia::Span<const ToolSpec> registry() noexcept;
 const ToolSpec *find_tool(loia::StrView name) noexcept;
 Json tools_json();
+
+// One operation's published object schema, with the $defs it refers to.
+Json op_schema(const OpSpec &spec);
 
 // The schema table (declared_tools) and the handler table are written separately;
 // returns an error unless they name the same tools exactly once.

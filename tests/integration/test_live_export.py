@@ -171,7 +171,7 @@ def main():
                 "document": doc,
                 "ops": [
                     {
-                        "op": "set_layout_break",
+                        "op": "set_break",
                         "measure": measure,
                         "kind": "page",
                         "on": True,
@@ -223,7 +223,7 @@ def main():
         # must give the same bytes as one call per page.
         c.tool("score_edit", {"document": doc, "ops": [{"op": "insert_measures", "count": 20}]})
         measures = c.tool("score_outline", {"document": doc})["outline"]["measures"]
-        breaks = [{"op": "set_layout_break", "measure": m["id"], "kind": "page", "on": True} for m in measures[:20]]
+        breaks = [{"op": "set_break", "measure": m["id"], "kind": "page", "on": True} for m in measures[:20]]
         c.tool("score_edit", {"document": doc, "ops": breaks})
         page_count = c.tool("score_query", {"document": doc, "mode": "page_count"})["pages"]
         assert page_count > 16, page_count
@@ -231,7 +231,7 @@ def main():
         batched.mkdir(exist_ok=True)
         r = c.tool(
             "score_export",
-            {"document": doc, "format": "png", "path": str(batched), "options": {"dpi": 36, "last_page": -1}},
+            {"document": doc, "format": "png", "path": str(batched), "options": {"dpi": 36}},
         )
         assert [Path(a["path"]).name for a in r["artifacts"]] == [f"page-{i:04d}.png" for i in range(1, page_count + 1)]
         for page in range(page_count):
@@ -243,7 +243,7 @@ def main():
                     "document": doc,
                     "format": "png",
                     "path": str(single),
-                    "options": {"dpi": 36, "first_page": page, "last_page": page},
+                    "options": {"dpi": 36, "first_page": page + 1, "last_page": page + 1},
                 },
             )
             name = f"page-{page + 1:04d}.png"

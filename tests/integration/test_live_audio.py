@@ -96,7 +96,7 @@ def main():
                 {
                     "master_volume_db": -6,
                     "master_balance": 0.3,
-                    "tracks": [{"track": 0, "volume_db": -3, "soundfont": 0}],
+                    "tracks": [{"part": 1, "volume_db": -3, "soundfont": "default"}],
                 },
             ),
         ]

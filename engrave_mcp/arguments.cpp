@@ -24,12 +24,6 @@ Result<args_wire::RuntimeInfoArgs> decode_runtime_info(const Json &j) { return d
 
 Result<args_wire::CheckpointArgs> decode_checkpoint(const Json &j) { return decode_as<args_wire::CheckpointArgs>(j); }
 
-Result<args_wire::ScoreWritePhraseArgs> decode_score_write_phrase(const Json &j) { return decode_as<args_wire::ScoreWritePhraseArgs>(j); }
-
 Result<args_wire::RuntimeConfigureArgs> decode_runtime_configure(const Json &j) { return decode_as<args_wire::RuntimeConfigureArgs>(j); }
-
-Result<args_wire::PhraseLaneWire> decode_phrase_lane(const Json &j, loia::StrView path) {
-    return decode_as<args_wire::PhraseLaneWire>(j, path);
-}
 
 } // namespace music::api::detail

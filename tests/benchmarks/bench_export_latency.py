@@ -53,7 +53,7 @@ def main():
                             "document": doc,
                             "ops": [
                                 {
-                                    "op": "set_layout_break",
+                                    "op": "set_break",
                                     "measure": measure,
                                     "kind": "page",
                                     "on": True,
@@ -101,7 +101,7 @@ def main():
                         "document": doc,
                         "ops": [
                             {
-                                "op": "set_layout_break",
+                                "op": "set_break",
                                 "measure": measure,
                                 "kind": "page",
                                 "on": bool(_ % 2),

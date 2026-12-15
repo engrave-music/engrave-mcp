@@ -97,20 +97,6 @@ struct QueryResultWire {
     loia::Optional<usize> next_cursor{};
 };
 
-struct OpResultWire {
-    loia::Span<const loia::Optional<engrave::ElementId>> created{};
-};
-
-struct EditResultWire {
-    loia::String revision{};
-    usize applied = 0;
-    loia::Optional<loia::Vec<OpResultWire>> ops{};
-    loia::Span<const engrave::ElementId> created{};
-    loia::Span<const engrave::ElementId> removed{};
-    loia::Span<const engrave::ElementId> replaced{};
-    loia::Span<const engrave::Diagnostic> diagnostics{};
-};
-
 struct TemplateInfoWire {
     loia::String id{};
     loia::String title{};
@@ -197,16 +183,6 @@ struct JsonMeta<music::api::json_wire::QueryResultWire> {
 };
 
 template <>
-struct JsonMeta<music::api::json_wire::OpResultWire> {
-    static constexpr auto order = JsonFieldOrder::Sorted;
-};
-
-template <>
-struct JsonMeta<music::api::json_wire::EditResultWire> {
-    static constexpr auto order = JsonFieldOrder::Sorted;
-};
-
-template <>
 struct JsonMeta<music::api::json_wire::TemplateInfoWire> {
     static constexpr auto order = JsonFieldOrder::Sorted;
 };
@@ -246,14 +222,18 @@ engrave::Address address_from_wire(AddressWire &&wire) {
             if constexpr (loia::SameAs<T, SegmentAddressWire>) {
                 return segment_from_wire(loia::move(w));
             } else if constexpr (loia::SameAs<T, PageAddressWire>) {
-                return engrave::PageAddress{engrave::ScoreSel{w.excerpt}, w.index};
+                return engrave::PageAddress{engrave::ScoreSel{w.excerpt}, w.index - 1};
             } else if constexpr (loia::SameAs<T, SystemAddressWire>) {
-                return engrave::SystemAddress{engrave::ScoreSel{w.excerpt}, w.page, w.index};
+                return engrave::SystemAddress{engrave::ScoreSel{w.excerpt}, w.page - 1, w.index - 1};
             } else {
-                return engrave::SpannerSegmentAddress{w.spanner, w.index};
+                return engrave::SpannerSegmentAddress{w.spanner, w.index - 1};
             }
         },
         loia::move(wire));
+}
+
+engrave::AuthoredTargetRef authored_from_wire(AuthoredTargetWire &&w) {
+    return engrave::AuthoredTargetRef{w.owner, loia::move(w.role), w.ordinal - 1, w.subordinal - 1};
 }
 
 loia::Expected<engrave::Pitch, TokenError> pitch_from_wire(const PitchWire &wire) {
@@ -427,7 +407,7 @@ Json encode(const engrave::Outline &o) {
         .key = o.key,
         .duration = o.duration,
     };
-    // Parts, staves and bars are numbered from 1, as score_edit and score_write_phrase take them.
+    // Parts, staves and bars are numbered from 1, as score_edit takes them.
     wire.parts.reserve(o.parts.size());
     for (const auto &p : o.parts) {
         json_wire::PartWire pw{
@@ -499,26 +479,128 @@ Json encode(const engrave::QueryResult &q) {
     return loia::to_json_dom(wire);
 }
 
-Json encode(const engrave::EditResult &r, bool detail) {
-    json_wire::EditResultWire wire{
-        .revision = loia::format("{}", r.revision),
-        .applied = r.applied,
-        .created = r.created,
-        .removed = r.removed,
-        .replaced = r.replaced,
-        .diagnostics = r.diagnostics,
-    };
-    if (detail) {
-        auto &ops = wire.ops.emplace();
-        ops.reserve(r.ops.size());
-        for (const auto &o : r.ops) ops.push_back({o.created});
-    }
-    return loia::to_json_dom(wire);
+Json encode(const engrave::Position &p) {
+    return json_obj({{"measure", detail::one_based(p.measure_index)},
+                     {"offset", detail::format_fraction(p.offset)},
+                     {"staff", detail::one_based(p.staff)},
+                     {"voice", detail::one_based(p.voice)},
+                     {"measure_id", engrave::to_string(p.measure)}});
 }
 
+Json encode(const engrave::LintFinding &f) {
+    Json out = json_obj({{"rule", json_enum_name(f.rule)},
+                         {"severity", json_enum_name(f.severity)},
+                         {"at", encode(f.at)},
+                         {"elements", loia::to_json_dom(f.elements)},
+                         {"message", f.message}});
+    if (f.end) json_set(out, "end", encode(*f.end));
+    return out;
+}
+
+Json encode(const engrave::LayoutDrift &d) {
+    Json items = make_array();
+    for (const auto &item : d.items) {
+        Json j = json_obj({{"kind", json_enum_name(item.kind)}, {"at", encode(item.at)}, {"detail", item.detail}});
+        if (item.end) json_set(j, "end", encode(*item.end));
+        if (item.element) json_set(j, "element", engrave::to_string(*item.element));
+        json_push(items, loia::move(j));
+    }
+    return json_obj({{"has_baseline", d.has_baseline},
+                     {"baseline_revision", loia::format("{}", d.baseline_revision)},
+                     {"current_revision", loia::format("{}", d.current_revision)},
+                     {"items", loia::move(items)}});
+}
+
+Json encode(const engrave::EditResult &r, bool ids) {
+    Json out = json_obj({{"revision", loia::format("{}", r.revision)},
+                         {"applied", r.applied},
+                         {"created_count", r.created.size()},
+                         {"removed_count", r.removed.size()},
+                         {"replaced_count", r.replaced.size()},
+                         {"diagnostics", loia::to_json_dom(r.diagnostics)}});
+    if (ids) {
+        Json ops = make_array();
+        for (const auto &o : r.ops) json_push(ops, json_obj({{"created", loia::to_json_dom(o.created)}}));
+        json_set(out, "created", loia::to_json_dom(r.created));
+        json_set(out, "removed", loia::to_json_dom(r.removed));
+        json_set(out, "replaced", loia::to_json_dom(r.replaced));
+        json_set(out, "ops", loia::move(ops));
+    }
+    if (!r.findings.empty()) {
+        Json findings = make_array();
+        for (const auto &f : r.findings) json_push(findings, encode(f));
+        json_set(out, "findings", loia::move(findings));
+    }
+    if (!r.dropped_overrides.empty()) {
+        Json dropped = make_array();
+        for (const auto &d : r.dropped_overrides) {
+            json_push(dropped, json_obj({{"owner", engrave::to_string(d.owner)},
+                                         {"role", d.role},
+                                         {"ordinal", d.ordinal},
+                                         {"direction", d.direction},
+                                         {"subordinal", d.subordinal},
+                                         {"property", d.property}}));
+        }
+        json_set(out, "dropped_overrides", loia::move(dropped));
+    }
+    return out;
+}
+
+namespace {
+
+Json mix_json(double volume_db, double balance, bool mute, bool solo) {
+    return json_obj({{"volume_db", volume_db}, {"balance", balance}, {"mute", mute}, {"solo", solo}});
+}
+
+// A track as score_export and set_mix select it: its 1-based part number, the part's EID and its instrument.
+Json track_json(const engrave::TrackRef &ref, i32 part) {
+    return json_obj({{"part", part + 1},
+                     {"part_eid", engrave::to_string(ref.part)},
+                     {"instrument_id", ref.instrument_id},
+                     {"chord_symbols", ref.chord_symbols}});
+}
+
+} // namespace
+
 Json encode(engrave::AudioTracks tracks) {
-    for (auto &track : tracks.tracks) ++track.part;
-    return loia::to_json_dom(tracks);
+    Json list = make_array();
+    for (const auto &t : tracks.tracks) {
+        Json j = track_json(t.ref, t.part);
+        json_set(j, "part_name", t.part_name);
+        json_set(j, "instrument_name", t.instrument_name);
+        json_set(j, "mix", mix_json(t.mix.volume_db, t.mix.balance, t.mix.mute, t.mix.solo));
+        json_push(list, loia::move(j));
+    }
+    const auto &m = tracks.master;
+    return json_obj({{"tracks", loia::move(list)}, {"master", mix_json(m.volume_db, m.balance, m.mute, m.solo)}});
+}
+
+Json encode(const engrave::DocumentMix &mix, const engrave::AudioTracks &tracks) {
+    Json list = make_array();
+    for (const auto &t : mix.tracks) {
+        const auto info = loia::find_if(tracks.tracks.begin(), tracks.tracks.end(), [&](const auto &i) { return i.ref == t.track; });
+        Json j = track_json(t.track, info == tracks.tracks.end() ? -1 : info->part);
+        json_merge(j, mix_json(t.gain_db, t.pan, t.mute, t.solo));
+        json_push(list, loia::move(j));
+    }
+    const auto &m = mix.master;
+    return json_obj({{"master", mix_json(m.volume_db, m.balance, m.mute, m.solo)},
+                     {"tracks", loia::move(list)},
+                     {"reverb", mix.reverb},
+                     {"reverb_send", mix.reverb_send}});
+}
+
+Result<engrave::TrackRef> resolve_track(const engrave::AudioTracks &tracks, const TrackWire &wire, loia::StrView path) {
+    const auto *number = loia::get_if<i32>(&wire.part);
+    const auto *eid = loia::get_if<engrave::ElementId>(&wire.part);
+    for (const auto &info : tracks.tracks) {
+        if (number ? info.part != *number - 1 : info.ref.part != *eid) continue;
+        if (info.chord_symbols != wire.chord_symbols) continue;
+        // Without instrument_id the part's first instrument plays: the list is chronological.
+        if (wire.instrument_id && info.instrument_id != *wire.instrument_id) continue;
+        return info.ref;
+    }
+    return loia::Unexpected(detail::field_error(path, "no such track", "a part of the score and one of its instruments"));
 }
 
 Json encode(const engrave::TypeInfo &t) { return loia::to_json_dom(t); }
@@ -604,6 +686,11 @@ HostError api_error(const engrave::Error &e) {
     HostError result{.code = host_code(e.code), .message = loia::move(message), .op_index = e.op_index};
     result.export_warnings = e.export_warnings;
     if (e.poisoned) result.poisoned = true;
+    result.reason = e.reason;
+    result.field = e.field ? e.field : e.position ? loia::Optional<loia::String>(e.position->field) : loia::nullopt;
+    result.at = e.at;
+    result.range = range;
+    result.lock_conflicts = e.lock_conflicts;
     return result;
 }
 
@@ -624,7 +711,29 @@ Json error_envelope(const HostError &e) {
     if (!e.diagnostics.empty()) body.diagnostics = e.diagnostics;
     if (!e.published_artifacts.empty()) body.published_artifacts = e.published_artifacts;
     if (!e.export_warnings.empty()) body.export_warnings = e.export_warnings;
-    return json_obj({{"ok", false}, {"error", loia::to_json_dom(body)}});
+    Json error = loia::to_json_dom(body);
+    if (e.counts) {
+        json_set(error, "created_count", e.counts->created);
+        json_set(error, "removed_count", e.counts->removed);
+        json_set(error, "replaced_count", e.counts->replaced);
+    }
+    if (e.reason != engrave::Reason::NONE) json_set(error, "reason", json_enum_name(e.reason));
+    if (e.field) json_set(error, "field", *e.field);
+    if (e.at) json_set(error, "at", encode(*e.at));
+    if (e.range) {
+        json_set(
+            error, "range",
+            json_obj(
+                {{"kind", json_enum_name(e.range->kind)}, {"index", static_cast<i64>(e.range->index) + 1}, {"count", e.range->count}}));
+    }
+    if (!e.lock_conflicts.empty()) {
+        Json conflicts = make_array();
+        for (const auto &c : e.lock_conflicts) {
+            json_push(conflicts, json_obj({{"kind", json_enum_name(c.kind)}, {"at", encode(c.at)}, {"detail", c.detail}}));
+        }
+        json_set(error, "lock_conflicts", loia::move(conflicts));
+    }
+    return json_obj({{"ok", false}, {"error", loia::move(error)}});
 }
 
 } // namespace music::api

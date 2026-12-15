@@ -202,22 +202,9 @@ Json marking(const Mark &mark, bool ids) {
     const auto &at = mark.start.at;
     loia::JsonObject j = loia::JsonObject::sorted();
     j.set("offset", format_fraction(at.offset));
-    switch (mark.scope) {
-        case MarkScope::SYSTEM: j.set("scope", "system"); break;
-        case MarkScope::INSTRUMENT:
-            j.set("scope", "instrument");
-            if (at.staff >= 0) j.set("staff", at.staff + 1);
-            break;
-        case MarkScope::STAFF:
-            j.set("scope", "staff");
-            j.set("staff", at.staff + 1);
-            break;
-        case MarkScope::VOICE:
-            j.set("scope", "voice");
-            j.set("staff", at.staff + 1);
-            j.set("voice", at.voice + 1);
-            break;
-    }
+    j.set("scope", json_enum_name(mark.scope));
+    if (mark.scope != MarkScope::SYSTEM && at.staff >= 0) j.set("staff", at.staff + 1);
+    if (mark.scope == MarkScope::VOICE) j.set("voice", at.voice + 1);
     if (ids && mark.id) j.set("id", to_string(*mark.id));
     loia::JsonObject attachment = loia::JsonObject::sorted();
     if (ids && mark.start.event) attachment.set("event", to_string(*mark.start.event));
@@ -246,21 +233,9 @@ loia::JsonObject span(const Position &start, const Position &end, bool ids) {
     return j;
 }
 
-// The summary repairs invalid UTF-8 before its cap, since serialization replaces each invalid byte with a 3-byte U+FFFD.
-loia::String summary(const MusicWindow &w, bool ids) {
-    constexpr loia::StrView marker = "\n... [truncated]";
-    constexpr usize limit = 32768;
-    auto text = print_window(w, {.ids = ids}).text;
-    if (!valid_utf8(text)) text = replace_invalid_utf8(text);
-    if (text.size() > limit) {
-        text.resize(utf8_prefix(text, limit - marker.size()));
-        text += marker;
-    }
-    return text;
-}
 } // namespace
 
-Json music_result(const engrave::MusicWindow &w, bool ids) {
+Json music_events(const engrave::MusicWindow &w, bool ids) {
     loia::JsonArray staves_arr;
     staves_arr.reserve(w.staves.size());
     loia::JsonArray tuplets_arr;
@@ -400,14 +375,9 @@ Json music_result(const engrave::MusicWindow &w, bool ids) {
         voltas_arr.emplace_back(loia::move(j));
     }
     loia::JsonObject out = loia::JsonObject::sorted();
-    out.set("excerpt", w.score.excerpt ? Json(to_string(*w.score.excerpt)) : Json(nullptr));
     out.set("measures", Json(loia::move(measures_arr)));
-    out.set("ok", true);
-    out.set("revision", loia::format("{}", w.revision));
-    out.set("score", w.score.excerpt ? "excerpt" : "master");
     out.set("spanners", Json(loia::move(spanners_arr)));
     out.set("staves", Json(loia::move(staves_arr)));
-    out.set("summary", summary(w, ids));
     out.set("tuplets", Json(loia::move(tuplets_arr)));
     out.set("voltas", Json(loia::move(voltas_arr)));
     return Json(loia::move(out));

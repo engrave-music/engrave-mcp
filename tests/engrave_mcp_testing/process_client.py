@@ -201,7 +201,7 @@ def summary(samples):
 def export_args(doc, fmt, path, all_pages=False):
     options = {}
     if fmt != "mscz":
-        options.update(first_page=0, last_page=-1 if all_pages else 0)
+        options.update(first_page=1) if all_pages else options.update(first_page=1, last_page=1)
     return dict(
         document=doc,
         format=fmt,

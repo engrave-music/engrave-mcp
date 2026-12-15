@@ -61,19 +61,23 @@ async def phrase_session(binary, resources, env):
             tools = {t.name: t for t in (await session.list_tools()).tools}
             assert len(tools) == 14
             assert "content string" in init.instructions
-            lane_schema = tools["score_write_phrase"].input_schema["properties"]["lanes"]["items"]
+            ops = tools["score_edit"].input_schema["properties"]["ops"]["items"]["anyOf"]
+            phrase = next(op for op in ops if op["properties"]["op"]["const"] == "write_phrase")
+            lane_schema = phrase["properties"]["lanes"]["items"]
             assert set(lane_schema["required"]) == {"measure", "content"}
             assert "events" not in lane_schema["properties"]
             document = (await session.call_tool("score_create", {})).structured_content["document"]
             lane = {"measure": 1, "content": "Eb4:q"}
-            edit = await session.call_tool("score_write_phrase", {"document": document, "lanes": [lane]})
+            edit = await session.call_tool(
+                "score_edit", {"document": document, "ops": [{"op": "write_phrase", "lanes": [lane]}]}
+            )
             assert not edit.is_error, edit
-            response = await session.call_tool("score_read_music", {"document": document, "count": 1})
+            response = await session.call_tool("score_read_music", {"document": document, "count": 1, "format": "both"})
             assert "Bar 1" in response.content[0].text and "Eb4" in response.content[0].text, response
             note = response.structured_content["measures"][0]["voices"][0]["events"][0]["notes"][0]
             assert note["concert"] == "Eb4" and "id" not in note
             response = await session.call_tool(
-                "score_read_music", {"document": document, "count": 1, "include_ids": True}
+                "score_read_music", {"document": document, "count": 1, "include_ids": True, "format": "events"}
             )
             assert response.structured_content["measures"][0]["voices"][0]["events"][0]["notes"][0]["id"]
 

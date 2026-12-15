@@ -99,29 +99,29 @@ Json supported_versions() { return json_array(modern_version, latest_legacy_vers
 loia::String server_instructions() {
     loia::String instructions =
         "Start with score_create or score_open. Keep the document handle and revision, then inspect the returned outline for "
-        "measure lengths, staves, signatures and excerpts. Bars, staves and voices start at 1. Use score_write_phrase for "
-        "note entry, then score_read_music to check the result in short windows. Compact positions use exact whole-note offsets "
-        "relative to the start of the measure: 0, 1/4 and 3/8 are valid offsets (explicit segment addresses use score-wide tick). "
-        "A pickup uses its actual duration. "
+        "measure lengths, staves, signatures and excerpts. Bars, staves, voices, parts, notes and pages start at 1; only "
+        "positions in a request (ops[i], from_op, item) start at 0. Enter notes with the score_edit write_phrase op, then "
+        "score_read_music to check the result in short windows, following next_cursor when a window is long. Compact positions "
+        "use exact whole-note offsets relative to the start of the measure: 0, 1/4 and 3/8 are valid offsets (explicit segment "
+        "addresses use score-wide tick). A pickup uses its actual duration. "
         "Pitch defaults to concert. Choose written pitch_mode on a lane when copying a transposed part. ";
     instructions += api::phrase_grammar;
     instructions += " ";
     instructions += api::phrase_grace_defaults;
-    instructions += " ";
-    instructions += api::phrase_markings_note;
-    instructions += " Echo the last revision as expected_revision to guard writes and reads. Phrase writes and default score_edit "
-                    "batches are atomic. Save a named checkpoint before experimenting and use restore_checkpoint to return to it. "
-                    "Use runtime_info with scope ops for detailed edit operations or instruments to find instrument IDs. "
+    instructions += " Echo the last revision as expected_revision to guard writes and reads. score_edit batches are atomic by "
+                    "default. Save a named checkpoint before experimenting and use restore_checkpoint to return to it. "
+                    "score_edit holds the musical operations and score_tweak_dom the property, style and layout overrides; "
+                    "runtime_info scope ops shows each operation's schema, and scope instruments finds instrument IDs. "
                     "score_edit numbers resolve against the live score as each op runs, so a later op sees bars and staves an "
                     "earlier one inserted. Use set_pickup with duration (e.g. 1/4) before writing a pickup bar. The measure defaults to 1. "
                     "Address a position as {measure, staff?, voice?, offset?}; set top-level excerpt to "
                     "scope a whole batch to one excerpt. score_read_music lists dynamics, articulations, lyrics, text and other "
-                    "markings on each bar's marks: line. Add them with score_write_phrase markings or the score_edit add_marking op, and "
+                    "markings on each bar's marks: line. Add them with the score_edit add_mark op after the notes, and "
                     "use scope 'staff' on dynamics, hairpins and paired expressions to keep piano hands independent and aligned. "
                     "Change or remove what a "
                     "window shows by naming it as {measure, offset?, staff?, voice?, note?|pitch?, type?, index?}: note or pitch "
-                    "picks a chord note, type and index pick an attached marking. Request include_ids on a music window only "
-                    "when an edit needs an element ID. "
+                    "picks a chord note, type and index pick an attached marking. Request include_ids on a music window or an "
+                    "edit only when a later call needs an element ID. "
                     "Export the finished document with score_export by supplying format and path. Use mscz for an editable score. "
                     "Close the document when finished.";
     return instructions;

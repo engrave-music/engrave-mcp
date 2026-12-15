@@ -90,6 +90,9 @@ Result<loia::String> nonce() {
     return result;
 }
 
+// A music window's summary stops on the bar boundary before this many bytes; next_cursor resumes after it.
+constexpr usize read_text_budget = 32768;
+
 template <class F>
 Json boundary(F &&fn) {
     Result<Json> out = fn();
@@ -176,93 +179,28 @@ Result<Json> run_checkpoint_op(loia::StrView name, engrave::Document &doc, const
     return json_obj({{"ok", true}, {"revision", revision_json(doc.revision())}});
 }
 
-const char *default_op_field_doc(OpFieldKind kind) {
-    switch (kind) {
-        case OpFieldKind::EDIT_REF:
-            return "EID, selector {measure, offset?, staff?, voice?, note?|pitch?, type?, index?}, segment address or {from_op,item}. A "
-                   "selector is 1-based and names what is at that onset when the operation runs: the chord or rest, one of its notes by "
-                   "note number (lowest first) or pitch (MIDI or spelled), or the index-th attached element of a type (lyric, "
-                   "articulation, dynamic, slur, barline, ... or an engine type name)";
-        case OpFieldKind::NOTE_REF:
-            return "note EID, {measure, offset?, staff?, voice?, note?|pitch?} (1-based, resolved when the operation runs; note counts "
-                   "the chord's notes from the lowest, pitch is MIDI or spelled, and a single-note chord needs neither), segment "
-                   "address or {from_op,item}";
-        case OpFieldKind::CHORD_REF:
-            return "chord or rest EID, {measure, offset?, staff?, voice?} (1-based, resolved when the operation runs), segment address "
-                   "or {from_op,item}";
-        case OpFieldKind::PART_REF:
-            return "1-based part number, part EID or {from_op,item}; a number names the part when the operation runs";
-        case OpFieldKind::MEASURE_REF:
-            return "1-based bar number, measure EID or {from_op,item}; a number names the bar when the operation runs";
-        case OpFieldKind::STAFF_REF:
-            return "1-based staff number, staff EID or {from_op,item}; a number names the staff when the operation runs";
-        case OpFieldKind::ANCHOR:
-        case OpFieldKind::ANCHOR_OR_MEASURE:
-            return "{measure, offset?, staff?, voice?} (1-based, resolved when the operation runs), EID, segment address or "
-                   "{from_op,item}";
-        case OpFieldKind::AT_POS:
-        case OpFieldKind::ENTRY_AT_POS:
-            return "{measure, offset?, staff?, voice?} (1-based, resolved when the operation runs) or segment address";
-        case OpFieldKind::SCORE_EXCERPT:
-            return "excerpt EID; omit to use the score_edit excerpt or the master, and it must match a score_edit excerpt";
-        case OpFieldKind::FRACTION:
-        case OpFieldKind::TIME_SIG: return "exact whole-note fraction string";
-        case OpFieldKind::TEXT: return "string";
-        case OpFieldKind::XML_LONG_TEXT: return "XML-compatible string";
-        case OpFieldKind::LAYOUT_KIND: return "line | page | section | nobreak";
-        case OpFieldKind::MEASURE_KIND: return "Measure | VBox | HBox | TBox | FBox";
-        case OpFieldKind::GRACE_KIND: return "acciac | appog | grace4 | grace16 | grace32 | after8 | after16 | after32";
-        case OpFieldKind::BOOL: return "boolean";
-        case OpFieldKind::KEY_INT: return "integer, -7 through 7";
-        case OpFieldKind::PITCH: return "MIDI integer, 0 through 127, or spelled pitch such as Eb4 (up to three # or b)";
-        case OpFieldKind::PITCH_MODE: return "concert | written; how a spelled pitch is read on a transposing staff. Defaults to concert";
-        case OpFieldKind::TPC_INT: return "tonal pitch class integer, -8 through 40";
-        case OpFieldKind::INT_1_1024: return "integer, 1 through 1024";
-        case OpFieldKind::INT_2_1024: return "integer, 2 through 1024";
-        case OpFieldKind::VERSE: return "verse number, 1 through 64";
-        case OpFieldKind::DOTS: return "integer, 0 through 2";
-        case OpFieldKind::POSITIVE_REAL: return "positive number";
-        case OpFieldKind::PITCH_LIST: return "array of spelled pitch such as Eb4, or {pitch, tpc?} with a MIDI pitch";
-        case OpFieldKind::DRUM_KEY_LIST: return "array of MIDI integer, 0 through 127, or drum key such as d36";
-        case OpFieldKind::PART_REF_LIST: return "array of 1-based part number, part EID or {from_op,item}";
-        case OpFieldKind::INT_1_1024_LIST: return "array of integer, 1 through 1024";
-        case OpFieldKind::PROP_VALUE:
-        case OpFieldKind::STYLE_VALUE: return "native value of the named property or style";
-        case OpFieldKind::NAMED_PROPS: return "array of {name, value}";
-    }
-    loia::unreachable();
-}
-
-loia::StrView op_field_doc(const OpFieldSpec &field) { return field.doc_override ? field.doc_override : default_op_field_doc(field.kind); }
-
+// Each operation as its tool publishes it: the object schema, with the $defs it refers to, and an example.
 Result<Json> operation_catalogue(loia::StrView requested, loia::StrView query) {
     loia::JsonArray entries;
     bool known = requested.empty();
-    for (const OpSpec &spec : op_specs()) {
-        if (!requested.empty() && requested != spec.name) continue;
-        known = true;
-        const auto matches_field = [&](const OpFieldSpec &field) {
-            return matches(field.name, query) || matches(op_field_doc(field), query);
-        };
-        const bool relevant = matches(spec.name, query) || (spec.doc && matches(spec.doc, query)) ||
-                              loia::any_of(spec.fields.begin(), spec.fields.end(), matches_field);
-        if (!relevant) continue;
-        loia::JsonObject fields = loia::JsonObject::sorted();
-        loia::JsonArray required;
-        for (const OpFieldSpec &field : spec.fields) {
-            fields.set(field.name, op_field_doc(field));
-            if (field.required) required.emplace_back(field.name);
+    constexpr OpTool tools[] = {OpTool::EDIT, OpTool::TWEAK};
+    for (const OpTool tool : tools) {
+        for (const OpSpec &spec : op_specs(tool)) {
+            if (!requested.empty() && requested != spec.name) continue;
+            known = true;
+            const bool relevant =
+                matches(spec.name, query) || (spec.doc && matches(spec.doc, query)) ||
+                loia::any_of(spec.fields.begin(), spec.fields.end(), [&](const auto &f) { return matches(f.name, query); });
+            if (!relevant) continue;
+            Json example = spec.example();
+            json_set(example, "op", spec.name);
+            entries.push_back(json_obj({{"op", spec.name},
+                                        {"tool", tool == OpTool::EDIT ? "score_edit" : "score_tweak_dom"},
+                                        {"schema", op_schema(spec)},
+                                        {"example", loia::move(example)}}));
         }
-        Json example = spec.example();
-        json_set(example, "op", spec.name);
-        Json entry = json_obj({{"op", spec.name},
-                               {"fields", Json(loia::move(fields))},
-                               {"required", Json(loia::move(required))},
-                               {"example", loia::move(example)}});
-        if (spec.doc) json_set(entry, "doc", spec.doc);
-        entries.push_back(loia::move(entry));
     }
-    if (!known) return loia::Unexpected(invalid_error("op: unknown operation; expected a registered edit operation"));
+    if (!known) return loia::Unexpected(invalid_error("op: unknown operation; expected a score_edit or score_tweak_dom operation"));
     return Json(loia::move(entries));
 }
 
@@ -306,12 +244,19 @@ Result<Json> build_runtime_info(engrave::Engine &engine, ExportLimits limits, co
         json_set(catalog, "instruments", Json(loia::move(instruments)));
     }
     auto caps = engine.capabilities();
-    loia::JsonArray fonts;
-    for (const auto &font : engine.assets(engrave::AssetKind::FONT)) fonts.emplace_back(detail::path_text(font.retained_path));
+    loia::JsonArray assets;
+    for (const auto &asset : engine.assets()) {
+        assets.push_back(json_obj({{"id", asset.id.value},
+                                   {"kind", asset.kind == engrave::AssetKind::FONT ? "font" : "soundfont"},
+                                   {"name", asset.name},
+                                   {"path", detail::path_text(asset.source_path)},
+                                   {"is_default", asset.is_default},
+                                   {"selected", asset.selected}}));
+    }
     Json result = json_obj({{"ok", true},
-                            {"tool_revision", "4"},
+                            {"tool_revision", "5"},
                             {"capabilities", encode(caps)},
-                            {"fonts", Json(loia::move(fonts))},
+                            {"assets", Json(loia::move(assets))},
                             {"limits", json_obj({{"input_bytes", engrave::max_input_bytes},
                                                  {"uncompressed_file_bytes", engrave::max_uncompressed_file_bytes},
                                                  {"base64_chars", base64_max_chars},
@@ -457,7 +402,7 @@ Json HostApi::call(HandlerId handler, const Json &arguments, const loia::Atomic<
         case HandlerId::CHECKPOINT: return checkpoint(arguments, cancelled);
         case HandlerId::RESTORE_CHECKPOINT: return restore_checkpoint(arguments);
         case HandlerId::DROP_CHECKPOINT: return drop_checkpoint(arguments);
-        case HandlerId::WRITE_PHRASE: return write_phrase(arguments, cancelled);
+        case HandlerId::TWEAK_DOM: return edit(arguments, cancelled, OpTool::TWEAK);
         case HandlerId::CONFIGURE: return configure(arguments);
         case HandlerId::EXPORT:
         case HandlerId::COUNT: break;
@@ -580,6 +525,29 @@ Json HostApi::query(const Json &j) {
                 json_set(result, "audio_tracks", encode(loia::move(out)));
                 break;
             }
+            case args_wire::QueryMode::AUDIO_MIX: {
+                const auto score = opt_score(args.excerpt);
+                LOIA_TRY_LET(auto tracks, unwrap_doc(doc.audio_tracks(score), args.document));
+                LOIA_TRY_LET(auto mix, unwrap_doc(doc.audio_mix(score), args.document));
+                json_set(result, "audio_mix", encode(mix, tracks));
+                break;
+            }
+            case args_wire::QueryMode::LINT: {
+                LOIA_TRY_LET(auto report,
+                             unwrap_doc(doc.lint({.geometry = args.geometry, .score = opt_score(args.excerpt)}), args.document));
+                Json findings = make_array();
+                for (const auto &f : report.findings) json_push(findings, encode(f));
+                Json skipped = make_array();
+                for (const auto rule : report.skipped_rules) json_push(skipped, json_enum_name(rule));
+                json_set(result, "findings", loia::move(findings));
+                json_set(result, "skipped_rules", loia::move(skipped));
+                break;
+            }
+            case args_wire::QueryMode::LAYOUT_DRIFT: {
+                LOIA_TRY_LET(auto drift, unwrap_doc(doc.layout_drift(opt_score(args.excerpt), args.rebase), args.document));
+                json_set(result, "layout_drift", encode(drift));
+                break;
+            }
         }
         return result;
     });
@@ -588,6 +556,7 @@ Json HostApi::query(const Json &j) {
 Json HostApi::read_music(const Json &j) {
     return impl_->with_doc(
         j, detail::decode_score_read_music, [&](args_wire::ScoreReadMusicArgs &args, engrave::Document &doc) -> Result<Json> {
+            using args_wire::ReadFormat;
             engrave::MusicRange range;
             range.score = opt_score(args.excerpt);
             range.first_measure = args.measure - 1;
@@ -596,67 +565,52 @@ Json HostApi::read_music(const Json &j) {
             // refused.
             range.measure_count = args.count.has_value() ? args.count.value() : args_wire::ScoreReadMusicArgs::default_count;
             range.clamp_to_score_end = !args.count.has_value();
+            if (args.cursor) {
+                const i64 end = static_cast<i64>(range.first_measure) + range.measure_count;
+                const i32 resume = *args.cursor - 1;
+                if (resume < range.first_measure || resume >= end) {
+                    return loia::Unexpected(invalid_error("cursor: outside the requested bars; expected a next_cursor of this read"));
+                }
+                range.measure_count = static_cast<i32>(end - resume);
+                range.first_measure = resume;
+            }
             range.staves.reserve(args.staves.size());
             for (const auto &s : args.staves) range.staves.push_back(s.value - 1);
             range.voices.reserve(args.voices.size());
             for (const auto &v : args.voices) range.voices.push_back(v.value - 1);
             LOIA_TRY_LET(auto window, unwrap_doc(doc.read_music(range), args.document));
-            return music_result(window, args.include_ids);
+            // Pages end on a bar boundary, so the pages of one read concatenate to the whole read.
+            auto text = engrave::print_window(window, {.ids = args.include_ids, .max_bytes = read_text_budget});
+            if (text.next_measure && args.format != ReadFormat::TEXT) {
+                range.measure_count = *text.next_measure - range.first_measure;
+                LOIA_TRY_ASSIGN(window, unwrap_doc(doc.read_music(range), args.document));
+            }
+            Json out = json_obj({{"ok", true},
+                                 {"revision", revision_json(window.revision)},
+                                 {"score", window.score.excerpt ? "excerpt" : "master"},
+                                 {"excerpt", window.score.excerpt ? Json(engrave::to_string(*window.score.excerpt)) : Json(nullptr)}});
+            if (args.format != ReadFormat::EVENTS) json_set(out, "summary", replace_invalid_utf8(text.text));
+            if (args.format != ReadFormat::TEXT) json_merge(out, music_events(window, args.include_ids));
+            if (text.next_measure) json_set(out, "next_cursor", static_cast<i64>(*text.next_measure) + 1);
+            return out;
         });
 }
 
-Json HostApi::write_phrase(const Json &j, const loia::Atomic<bool> *cancelled) {
-    return impl_->with_doc(
-        j, detail::decode_score_write_phrase, [&](args_wire::ScoreWritePhraseArgs &args, engrave::Document &doc) -> Result<Json> {
-            if (cancelled && cancelled->load(loia::MemoryOrder::Acquire)) {
-                return document_error(HostErrorCode::CANCELLED, "phrase write cancelled before execution", args.document);
-            }
-            const auto score = opt_score(args.excerpt);
-            const auto markings = args.markings ? args.markings->elements : loia::Span<const Json>{};
-            const ValueCatalogue empty_catalogue;
-            const ValueCatalogue *catalogue = &empty_catalogue;
-            if (!markings.empty()) {
-                LOIA_TRY_LET(catalogue, impl_->value_catalogue());
-            }
-            LOIA_TRY_LET(auto phrase, decode_phrase(args.lanes.elements, score));
-            LOIA_TRY_LET(auto marks, decode_phrase_markings(markings, *catalogue));
-            LOIA_TRY_LET(auto ids, unwrap_doc(doc.measure_ids(score), args.document));
-            LOIA_TRY(resolve_phrase_measures(phrase, ids));
-            // One batch: the phrase, then each marking as the operation it lowers to.
-            engrave::Batch batch{.scope = score};
-            batch.ops.reserve(marks.size() + 1);
-            batch.ops.emplace_back(engrave::WritePhrase{loia::move(phrase)});
-            for (auto &mark : marks) batch.ops.push_back(loia::move(mark));
-            const CancelPoll cancel{cancelled};
-            auto edited = doc.edit(batch, {opt_revision(args.expected_revision), engrave::EditMode::Atomic, cancel.fn()});
-            if (!edited || edited->rejection) {
-                const auto &refused = edited ? edited->rejection->error : edited.error();
-                auto error = api_error(refused);
-                if (refused.op_index && *refused.op_index > 0) {
-                    error.message = loia::format("markings[{}]: {}", *refused.op_index - 1, error.message);
-                }
-                error.document = args.document;
-                error.op_index.reset();
-                return loia::Unexpected(loia::move(error));
-            }
-            return json_obj(
-                {{"ok", true}, {"revision", revision_json(edited->revision)}, {"diagnostics", encoded_array(edited->diagnostics)}});
-        });
-}
-
-Json HostApi::edit(const Json &j, const loia::Atomic<bool> *cancelled) {
+Json HostApi::edit(const Json &j, const loia::Atomic<bool> *cancelled, OpTool tool) {
     return impl_->with_doc(j, detail::decode_score_edit, [&](args_wire::ScoreEditArgs &args, engrave::Document &doc) -> Result<Json> {
         if (cancelled && cancelled->load(loia::MemoryOrder::Acquire)) {
             return document_error(HostErrorCode::CANCELLED, "batch cancelled before edit", args.document);
         }
         LOIA_TRY_LET(const auto *catalogue, impl_->value_catalogue());
-        auto batch = decode_batch(args.ops.elements, *catalogue);
+        loia::Optional<engrave::ScoreSel> scope;
+        if (args.excerpt.has_value()) scope = engrave::ScoreSel{args.excerpt.value()};
+        auto batch = decode_batch(args.ops.elements, {.tool = tool, .catalogue = *catalogue, .document = &doc, .scope = scope});
         if (!batch) {
             auto err = loia::move(batch.error());
             err.applied = 0;
+            err.document = args.document;
             return loia::Unexpected(loia::move(err));
         }
-        if (args.excerpt.has_value()) batch->scope = engrave::ScoreSel{args.excerpt.value()};
         const auto mode = args.atomic ? engrave::EditMode::Atomic : engrave::EditMode::Prefix;
         const CancelPoll cancel{cancelled};
         auto out = doc.edit(*batch, engrave::EditOptions{opt_revision(args.expected_revision), mode, cancel.fn()});
@@ -676,13 +630,16 @@ Json HostApi::edit(const Json &j, const loia::Atomic<bool> *cancelled) {
             e.op_index = out->rejection->op_index;
             e.applied = out->applied;
             e.revision = out->revision;
-            e.created = loia::move(out->created);
-            e.removed = loia::move(out->removed);
-            e.replaced = loia::move(out->replaced);
+            e.counts = EditCounts{out->created.size(), out->removed.size(), out->replaced.size()};
+            if (args.include_ids) {
+                e.created = loia::move(out->created);
+                e.removed = loia::move(out->removed);
+                e.replaced = loia::move(out->replaced);
+            }
             e.diagnostics = loia::move(out->diagnostics);
             return loia::Unexpected(loia::move(e));
         }
-        auto result = encode(*out, args.detail);
+        auto result = encode(*out, args.include_ids);
         json_set(result, "ok", true);
         return result;
     });
@@ -727,8 +684,12 @@ Json HostApi::configure(const Json &j) {
         if (args.soundfonts) {
             config.soundfonts.emplace();
             for (auto &item : *args.soundfonts) {
-                LOIA_TRY_VOID(check_utf8_path(item.value));
-                config.soundfonts->emplace_back(loia::move(item.value));
+                if (auto *name = loia::get_if<loia::String>(&item)) {
+                    LOIA_TRY_VOID(check_utf8_path(*name));
+                    config.soundfonts->emplace_back(loia::move(*name));
+                } else {
+                    config.soundfonts->emplace_back(engrave::AssetId{loia::get<u64>(item)});
+                }
             }
         }
         LOIA_TRY_VOID(unwrap_engine(engine.configure_assets(config)));

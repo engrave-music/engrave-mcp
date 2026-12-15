@@ -37,7 +37,7 @@ HostError content_error(StrView path, PhraseTextError::Kind kind, usize item, lo
             break;
         case PhraseTextError::Kind::REPEAT_BARLINE: what = "repeat barlines use score_edit set_repeat_barlines, not phrase content"; break;
         case PhraseTextError::Kind::MEASURE_REPEAT:
-            what = "measure repeats (repeat(n)) cannot be written in score_write_phrase; enter the repeated notes directly";
+            what = "measure repeats (repeat(n)) cannot be written by write_phrase; enter the repeated notes directly";
             break;
         case PhraseTextError::Kind::SYNTAX: what = loia::format("{}; expected {}", reason, expected); break;
     }
@@ -59,61 +59,46 @@ Result<loia::Vec<PhraseItem>> content(StrView text, const loia::String &path) {
     return loia::move(*items);
 }
 
-Result<PhraseLane> lane(const Json &j, const loia::String &path) {
-    auto wire = detail::decode_phrase_lane(j, path);
-    if (!wire) return loia::Unexpected(loia::move(wire.error()));
+Result<PhraseLane> lane(const PhraseLaneWire &wire, const loia::String &path) {
     PhraseLane result;
-    result.start.measure_index = wire->measure - 1;
-    if (wire->offset) {
-        if (!phrase_terms(*wire->offset)) {
+    result.start.measure_index = wire.measure - 1;
+    if (wire.offset) {
+        if (!phrase_terms(*wire.offset)) {
             return reject(path + ".offset", "a nonnegative fraction such as 3/8 with canonical decimal terms");
         }
-        result.start.offset = *wire->offset;
+        result.start.offset = *wire.offset;
     }
-    if (wire->staff) result.start.staff = *wire->staff - 1;
-    if (wire->voice) result.start.voice = *wire->voice - 1;
-    if (wire->pitch_mode == detail::args_wire::PitchModeWire::WRITTEN) result.domain = PitchDomain::Written;
-    auto parsed = content(wire->content, path + ".content");
+    if (wire.staff) result.start.staff = *wire.staff - 1;
+    if (wire.voice) result.start.voice = *wire.voice - 1;
+    result.domain = wire.pitch_mode;
+    auto parsed = content(wire.content, path + ".content");
     if (!parsed) return loia::Unexpected(loia::move(parsed.error()));
     result.items = loia::move(*parsed);
     return result;
 }
 } // namespace
 
-Result<engrave::Phrase> decode_phrase(loia::Span<const Json> lanes, engrave::ScoreSel score) {
+Result<engrave::Phrase> decode_phrase(loia::Span<const PhraseLaneWire> lanes, loia::StrView path, engrave::ScoreSel score,
+                                      loia::Span<const engrave::ElementId> measures) {
     engrave::Phrase phrase{score, {}, {}};
-    if (lanes.empty()) return reject("lanes", "at least one lane");
+    if (lanes.empty()) return reject(path, "at least one lane");
     phrase.lanes.reserve(lanes.size());
     for (usize i = 0; i < lanes.size(); ++i) {
-        auto parsed = lane(lanes[i], loia::format("lanes[{}]", i));
+        auto parsed = lane(lanes[i], loia::format("{}[{}]", path, i));
         if (!parsed) return loia::Unexpected(loia::move(parsed.error()));
         phrase.lanes.push_back(loia::move(*parsed));
     }
-    return phrase;
-}
-
-Result<loia::Vec<engrave::Op>> decode_phrase_markings(loia::Span<const Json> markings, const ValueCatalogue &catalogue) {
-    if (markings.size() > batch_max_ops) {
-        return loia::Unexpected(detail::invalid_error(loia::format("markings must be an array of at most {} markings", batch_max_ops)));
-    }
-    loia::Vec<engrave::Op> ops;
-    ops.reserve(markings.size());
-    for (usize i = 0; i < markings.size(); ++i) {
-        auto mark = decode_add_marking(markings[i], loia::format("markings[{}]", i), catalogue, 0);
-        if (!mark) return loia::Unexpected(loia::move(mark.error()));
-        ops.push_back(loia::move(*mark));
-    }
-    return ops;
-}
-
-Result<void> resolve_phrase_measures(engrave::Phrase &phrase, loia::Span<const engrave::ElementId> ids) {
-    for (usize i = 0; i < phrase.lanes.size(); ++i) {
+    // Every lane parses before any bar is bound.
+    for (usize i = 0; i < lanes.size(); ++i) {
         auto &start = phrase.lanes[i].start;
         const auto index = static_cast<usize>(start.measure_index);
-        if (index >= ids.size()) return reject(loia::format("lanes[{}].measure", i), "an integer in range");
-        start.measure = ids[index];
+        if (index >= measures.size()) {
+            return loia::Unexpected(detail::invalid_error(
+                loia::format("{}[{}].measure: the score has no measure {} ({} available)", path, i, lanes[i].measure, measures.size())));
+        }
+        start.measure = measures[index];
     }
-    return {};
+    return phrase;
 }
 
 } // namespace music::api

@@ -55,14 +55,19 @@ is available for MuseScore 4.x interop where the score stays inside its document
   legacy session mode (`2025-11-25` / `2025-06-18`).
 - Open MSCZ/MSCX, MusicXML/MXL, MIDI, Guitar Pro (GP1–GP7/GPX/PTB) and MNX.
 - Create a score from an engine template.
-- Read score outlines, inspect bar-aligned music windows (`score_read_music`),
-  query elements/properties/page counts/audio tracks (`score_query`), and
-  discover templates, instruments, types, styles and edit operations
-  (`runtime_info`).
-- Write musical phrases with compact notation (`score_write_phrase`) and apply
-  edit batches (29 operations) with strict revisions (`score_edit`). Batches
-  are atomic by default (`atomic: false` opts into prefix-commit). Named
-  checkpoints give explicit rollback.
+- Read score outlines, inspect bar-aligned music windows as text and/or
+  events with cursor paging (`score_read_music`), query elements, properties,
+  page counts, layout, audio tracks, the saved mix, lint findings and layout
+  drift (`score_query`), and discover templates, instruments, types, styles
+  and edit operations (`runtime_info`).
+- Edit the music (26 operations, including compact-notation `write_phrase`,
+  typed `add_mark`, `lock_systems` and `set_mix`) with strict revisions
+  (`score_edit`), and override catalogue properties, styles and authored
+  sub-elements (6 operations, `score_tweak_dom`). Batches are atomic by
+  default (`atomic: false` opts into prefix-commit) and return counts unless
+  `include_ids` is set. Named checkpoints give explicit rollback.
+- Bars, staves, voices, parts, notes and pages count from 1; only positions in
+  a request (`ops[i]`, `from_op`, `item`) count from 0.
 - Export score files, PDF/PNG/SVG vector and raster pages, synthesized audio
   (WAV/FLAC/Opus/MP3) and layout position data directly from the **live**
   in-memory document, with durable publication.
@@ -105,22 +110,22 @@ A packaged build finds its sibling `assets/` directory automatically:
 
 ## Tools
 
-| Tool                 | What it does                                                                                                                                   |
-| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| `score_open`         | Open from `path` or base64 `data` (+ `format`, `filename_hint`, `strict_ids`).                                                                 |
-| `score_create`       | Create from `template_id` or `template_path` (+ `title`, `subtitle`, `composer`, `lyricist`).                                                  |
-| `score_close`        | Close a document and free its memory.                                                                                                          |
-| `score_outline`      | Title/metadata, parts, measures, signatures, page count, revision.                                                                             |
-| `score_read_music`   | Read a bar-aligned music window (`measure`, `count`, optional `staves`, `voices`, `excerpt`, `include_ids`).                                   |
-| `score_write_phrase` | Enter compact musical notation into measure/staff/voice `lanes` (+ optional companion `markings`, per-lane `pitch_mode`, `expected_revision`). |
-| `score_query`        | `mode`: `elements`, `properties`, `page_count`, or `audio_tracks`.                                                                             |
-| `score_edit`         | Apply up to 1,024 `ops` (atomic by default; set `atomic: false` for prefix-commit) with `expected_revision`.                                   |
-| `score_export`       | Export `format` (`mscz`, `pdf`, `png`, `svg`, `wav`, `flac`, `opus`, `mp3`, positions, etc.) to `path`.                                        |
-| `runtime_info`       | Inspect capabilities, limits, and catalogs (`scope`: `overview`, `templates`, `instruments`, `types`, `type`, `styles`, `ops`).                |
-| `runtime_configure`  | Hot-load a font (`add_font`) and/or replace the ordered `soundfonts` list at runtime.                                                          |
-| `checkpoint`         | Save a named in-memory snapshot of a document.                                                                                                 |
-| `restore_checkpoint` | Restore a named snapshot; clears a poisoned document.                                                                                          |
-| `drop_checkpoint`    | Delete a named snapshot.                                                                                                                       |
+| Tool                 | What it does                                                                                                                                             |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `score_open`         | Open from `path` or base64 `data` (+ `format`, `filename_hint`, `strict_ids`).                                                                           |
+| `score_create`       | Create from `template_id` or `template_path` (+ `title`, `subtitle`, `composer`, `lyricist`).                                                            |
+| `score_close`        | Close a document and free its memory.                                                                                                                    |
+| `score_outline`      | Title/metadata, parts, measures, signatures, page count, revision.                                                                                       |
+| `score_read_music`   | Read a bar-aligned music window (`measure`, `count`, `format`: `text`/`events`/`both`, `cursor`, optional `staves`, `voices`, `excerpt`, `include_ids`). |
+| `score_query`        | `mode`: `elements`, `properties`, `page_count`, `layout`, `audio_tracks`, `audio_mix`, `lint`, or `layout_drift`.                                        |
+| `score_edit`         | Apply up to 1,024 musical `ops` (`write_phrase`, notes, measures, signatures, marks, parts, locks, mix) with `expected_revision`.                        |
+| `score_tweak_dom`    | Apply up to 1,024 property, style and generic-element `ops`; targets may be authored sub-elements (`{owner, role}`).                                     |
+| `score_export`       | Export `format` (`mscz`, `pdf`, `png`, `svg`, `wav`, `flac`, `opus`, `mp3`, positions, etc.) to `path`.                                                  |
+| `runtime_info`       | Inspect capabilities, limits, and catalogs (`scope`: `overview`, `templates`, `instruments`, `types`, `type`, `styles`, `ops`).                          |
+| `runtime_configure`  | Hot-load a font (`add_font`) and/or replace the ordered `soundfonts` list at runtime.                                                                    |
+| `checkpoint`         | Save a named in-memory snapshot of a document.                                                                                                           |
+| `restore_checkpoint` | Restore a named snapshot; clears a poisoned document.                                                                                                    |
+| `drop_checkpoint`    | Delete a named snapshot.                                                                                                                                 |
 
 Every successful result carries `ok: true`. Failures carry
 `ok: false` and `error: {code, message, ...}` and set the MCP `isError` flag.

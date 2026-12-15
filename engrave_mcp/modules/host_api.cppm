@@ -297,20 +297,28 @@ struct RequestExecution {
 
 namespace api {
 
-// Leaves Batch::scope unset; score_edit applies its top-level excerpt.
-Result<engrave::Batch> decode_batch(loia::Span<const Json> ops, const ValueCatalogue &catalogue = {});
-// One marking object: score_edit's add_marking without its "op" key, as the operation it lowers to (an AddMark,
-// or an AddText for a tempo). `path` prefixes diagnostics; verse is 1-based and anchor, start and end take the
-// score_edit selectors. {from_op,item} may only name one of the `op_index` operations before it, so the default
-// accepts none.
-Result<engrave::Op> decode_add_marking(const Json &marking, loia::StrView path, const ValueCatalogue &catalogue = {}, usize op_index = 0);
+// The operations of one edit tool, as a batch scoped to `scope`. write_phrase binds its bars and set_mix its
+// tracks against `document`, which a batch without those operations may leave unset.
+struct BatchContext {
+    OpTool tool = OpTool::EDIT;
+    const ValueCatalogue &catalogue;
+    engrave::Document *document = nullptr;
+    loia::Optional<engrave::ScoreSel> scope{};
+};
+
+Result<engrave::Batch> decode_batch(loia::Span<const Json> ops, const BatchContext &context);
 Result<engrave::Ref> decode_ref(const Json &);
 Result<u64> decode_revision(const Json &);
 
 Json encode(const engrave::Outline &);
 Json encode(const engrave::QueryResult &);
-Json encode(const engrave::EditResult &, bool detail = true);
+// Counts of what the batch created, removed and replaced; their IDs and each operation's items with ids.
+Json encode(const engrave::EditResult &, bool ids);
 Json encode(engrave::AudioTracks);
+Json encode(const engrave::DocumentMix &, const engrave::AudioTracks &);
+Json encode(const engrave::Position &);
+Json encode(const engrave::LintFinding &);
+Json encode(const engrave::LayoutDrift &);
 
 Json encode(const engrave::Value &);
 Json encode(const engrave::PropertyRead &);
@@ -324,14 +332,14 @@ Json error_envelope(const HostError &);
 Json encode(const loia::Vec<engrave::ExportWarning> &);
 HostError api_error(const engrave::Error &);
 
-// The score_read_music result: structured bars plus the one-line-per-row text summary.
-Json music_result(const engrave::MusicWindow &, bool ids);
+// The score_read_music events: staves, bars with their voices and marks, tuplets, lines and voltas.
+Json music_events(const engrave::MusicWindow &, bool ids);
 
-// Decoding records zero-based bar indices. Bind their EIDs before passing the phrase to the engine.
-Result<engrave::Phrase> decode_phrase(loia::Span<const Json> lanes, engrave::ScoreSel score);
-Result<void> resolve_phrase_measures(engrave::Phrase &phrase, loia::Span<const engrave::ElementId> ids);
-// score_write_phrase markings as the operations that follow the phrase in its batch.
-Result<loia::Vec<engrave::Op>> decode_phrase_markings(loia::Span<const Json> markings, const ValueCatalogue &catalogue = {});
+// write_phrase lanes, their bar numbers bound to the score's measure EIDs.
+Result<engrave::Phrase> decode_phrase(loia::Span<const PhraseLaneWire> lanes, loia::StrView path, engrave::ScoreSel score,
+                                      loia::Span<const engrave::ElementId> measures);
+// The playback track a wire selector names among the score's tracks.
+Result<engrave::TrackRef> resolve_track(const engrave::AudioTracks &tracks, const TrackWire &wire, loia::StrView path);
 
 namespace detail {
 
@@ -341,6 +349,7 @@ loia::String path_text(loia::StrView value);
 engrave::Query query_from_wire(QueryFilterWire &&wire);
 engrave::SegmentAddress segment_from_wire(SegmentAddressWire &&wire);
 engrave::Address address_from_wire(AddressWire &&wire);
+engrave::AuthoredTargetRef authored_from_wire(AuthoredTargetWire &&wire);
 engrave::RelativePosition relative_from_wire(const RelativePositionWire &wire);
 
 // Why a pitch or drum token is refused, worded for "<path>: <reason>; expected <expected>".
@@ -360,9 +369,7 @@ Result<args_wire::ScoreReadMusicArgs> decode_score_read_music(const Json &j);
 Result<args_wire::ScoreEditArgs> decode_score_edit(const Json &j);
 Result<args_wire::RuntimeInfoArgs> decode_runtime_info(const Json &j);
 Result<args_wire::CheckpointArgs> decode_checkpoint(const Json &j);
-Result<args_wire::ScoreWritePhraseArgs> decode_score_write_phrase(const Json &j);
 Result<args_wire::RuntimeConfigureArgs> decode_runtime_configure(const Json &j);
-Result<args_wire::PhraseLaneWire> decode_phrase_lane(const Json &j, loia::StrView path);
 
 } // namespace detail
 
@@ -413,7 +420,7 @@ struct ExportRequest {
     engrave::ExportOptions score_options;
     engrave::RenderOptions render_options;
     engrave::AudioOptions audio_options;
-    loia::Vec<detail::AudioTrackWire> audio_tracks; // Resolve part selectors against the live score.
+    loia::Vec<TrackWire> audio_tracks; // Resolve part selectors against the live score.
     // Score, render and audio selections live in their public options above.
     // Positions use Document::positions(position_kind, position_score).
     engrave::ScoreSel position_score;
@@ -503,9 +510,8 @@ public:
     Json outline(const Json &);
     Json query(const Json &);
     Json read_music(const Json &);
-    Json write_phrase(const Json &, const loia::Atomic<bool> *cancelled = nullptr);
     Json configure(const Json &);
-    Json edit(const Json &, const loia::Atomic<bool> *cancelled = nullptr);
+    Json edit(const Json &, const loia::Atomic<bool> *cancelled = nullptr, OpTool tool = OpTool::EDIT);
     Json checkpoint(const Json &, const loia::Atomic<bool> *cancelled = nullptr);
     Json restore_checkpoint(const Json &);
     Json drop_checkpoint(const Json &);

@@ -1,5 +1,5 @@
-// The add_marking wire object lowered to the engine's typed AddMark: shorthand types are expanded, each type
-// takes only its own fields, and the fields become the mark's body.
+// add_mark: the engine's typed Mark, discriminated on type. engrave::mark_vocabulary() names each kind's fields;
+// the engine checks their tokens and anchors.
 
 module engrave_mcp.decode_internal;
 
@@ -16,178 +16,152 @@ namespace music::api::detail {
 namespace {
 
 using loia::StrView;
-using Wire = AddMarkingWire;
 
-loia::Unexpected<HostError> invalid(loia::String message) { return loia::Unexpected(invalid_error(loia::move(message))); }
+// The fields of every kind, filled from the request; each kind reads the ones its vocabulary lists.
+struct MarkFields {
+    loia::Optional<loia::String> value, custom_text, subtype, kind, text, symbol, syllabic, clef, direction;
+    loia::Optional<loia::String> begin_text, continue_text, end_text, begin_hook, end_hook;
+    bool niente = false;
+    loia::Optional<i32> verse;
+    loia::Optional<engrave::Fraction> melisma_ticks;
 
-// A dynamic, a hairpin subtype, a text kind or an articulation alias given as the type names the whole marking.
-Result<void> expand(Wire &mark) {
-    const auto implied = [&](StrView field) { return invalid(loia::format("'{}' already implies '{}'", mark.type, field)); };
-    const auto shorthand = [&](loia::Optional<loia::String> &field, StrView name, StrView kind) -> Result<void> {
-        if (field) return implied(name);
-        field = loia::move(mark.type);
-        mark.type = kind;
-        return {};
-    };
-    const StrView type = mark.type;
-    if (engrave::mark_token("dynamic", "value", type)) return shorthand(mark.value, "value", "dynamic");
-    if (engrave::mark_token("hairpin", "subtype", type)) return shorthand(mark.subtype, "subtype", "hairpin");
-    if (engrave::parse_text_kind(type)) return shorthand(mark.kind, "kind", "text");
-    if (type == "trill" && !mark.anchor) return {}; // The line, unless it is anchored like an ornament.
-    if (engrave::mark_token("articulation", "symbol", type)) return shorthand(mark.symbol, "symbol", "articulation");
-    if (engrave::mark_token("ornament", "symbol", type)) return shorthand(mark.symbol, "symbol", "ornament");
-    return {};
-}
+    loia::Optional<loia::String> *text_field(StrView name) {
+        struct Entry {
+            StrView name;
+            loia::Optional<loia::String> MarkFields::*field;
+        };
 
-// The element a line type creates, by its token or its element name; empty for a point marking.
-StrView line_element(StrView type) {
-    for (const auto &kind : engrave::mark_vocabulary()) {
-        if (kind.line && !kind.element.empty() && (type == kind.kind || type == kind.element)) return kind.element;
+        static constexpr Entry entries[] = {
+            {"value", &MarkFields::value},
+            {"custom_text", &MarkFields::custom_text},
+            {"subtype", &MarkFields::subtype},
+            {"kind", &MarkFields::kind},
+            {"text", &MarkFields::text},
+            {"symbol", &MarkFields::symbol},
+            {"syllabic", &MarkFields::syllabic},
+            {"clef", &MarkFields::clef},
+            {"direction", &MarkFields::direction},
+            {"begin_text", &MarkFields::begin_text},
+            {"continue_text", &MarkFields::continue_text},
+            {"end_text", &MarkFields::end_text},
+            {"begin_hook", &MarkFields::begin_hook},
+            {"end_hook", &MarkFields::end_hook},
+        };
+        for (const auto &entry : entries) {
+            if (entry.name == name) return &(this->*entry.field);
+        }
+        return nullptr;
     }
-    return {};
-}
-
-Result<void> check_fields(const Wire &mark, StrView line, bool paired) {
-    const StrView type = mark.type;
-    const bool endpoints = !line.empty() || paired;
-    const bool clef = type == "clef";
-    const bool lyric = type == "lyric";
-    const bool articulation = type == "articulation" || type == "ornament";
-    const bool subtype = clef || type == "arpeggio" || type == "tremolo" || type == "barline" || line == "HairPin" || line == "Ottava" ||
-                         line == "Trill" || line == "Glissando";
-    const bool text =
-        type == "dynamic" || type == "text" || type == "harmony" || type == "tempo" || lyric || line == "Glissando" || line == "TextLine";
-
-    struct Field {
-        StrView name;
-        bool present;
-        bool allowed;
-    };
-
-    const Field fields[] = {{"anchor", mark.anchor.has_value(), !endpoints},
-                            {"start", mark.start.has_value(), endpoints},
-                            {"end", mark.end.has_value(), endpoints},
-                            {"value", mark.value.has_value(), type == "dynamic" || clef},
-                            {"symbol", mark.symbol.has_value(), articulation || type == "fermata"},
-                            {"ornament", mark.ornament.has_value(), articulation},
-                            {"kind", mark.kind.has_value(), type == "text"},
-                            {"scope", mark.scope.has_value(),
-                             type == "dynamic" || line == "HairPin" || (type == "text" && mark.kind && *mark.kind == "expression")},
-                            {"subtype", mark.subtype.has_value(), subtype},
-                            {"text", mark.text.has_value(), text},
-                            {"rich", mark.rich, text},
-                            {"clef", mark.clef.has_value(), clef},
-                            {"verse", mark.verse.has_value(), lyric},
-                            {"syllabic", mark.syllabic.has_value(), lyric},
-                            {"melisma", mark.melisma.has_value(), lyric}};
-    for (const auto &field : fields) {
-        if (!field.present || field.allowed) continue;
-        if (field.name == "value" && subtype) return invalid(loia::format("{} uses 'subtype', not 'value'", type));
-        if (field.name == "anchor") return invalid(loia::format("{} uses 'start' and 'end', not 'anchor'", type));
-        if (field.name == "start" || field.name == "end") return invalid(loia::format("{} uses 'anchor', not '{}'", type, field.name));
-        return invalid(loia::format("unexpected field '{}' for {}", field.name, type));
-    }
-    if (type == "ornament" && !mark.ornament.value_or(true)) return invalid("ornament cannot set 'ornament' to false");
-    if (clef && int(mark.clef.has_value()) + int(mark.value.has_value()) + int(mark.subtype.has_value()) != 1) {
-        return invalid("clef requires exactly one of 'clef', 'value' or 'subtype'");
-    }
-    if (endpoints && (!mark.start || !mark.end)) return invalid(loia::format("{} requires start and end", type));
-    if (!endpoints && !mark.anchor) return invalid(loia::format("{} requires anchor", type));
-    return {};
-}
-
-// A tempo marking is the tempo text style at a position.
-Result<engrave::Op> tempo(Wire &mark) {
-    if (!mark.text || mark.text->empty()) return invalid("tempo needs text");
-    if (!mark.props.empty()) return invalid("tempo takes no props; set them on the created element");
-    engrave::AddText text{.style = "tempo", .text = loia::move(*mark.text), .rich = mark.rich};
-    if (const auto *address = loia::get_if<engrave::Address>(&*mark.anchor)) {
-        text.at = *address;
-    } else if (const auto *at = loia::get_if<engrave::ElementAt>(&*mark.anchor);
-               at && !at->note_index && !at->pitch && !at->type && !at->index) {
-        text.at = at->at;
-    } else {
-        return invalid("anchor: tempo takes a position or a segment address");
-    }
-    return engrave::Op{loia::move(text)};
-}
+};
 
 loia::String take(loia::Optional<loia::String> &field) { return field ? loia::move(*field) : loia::String{}; }
 
-Result<engrave::MarkBody> body(Wire &mark, StrView line, bool paired) {
-    using namespace engrave;
-    const StrView type = mark.type;
-    if (line == "Slur") return MarkBody{SlurMark{}};
-    if (line == "HairPin") return MarkBody{HairpinMark{take(mark.subtype)}};
-    if (line == "Glissando") return MarkBody{GlissandoMark{take(mark.subtype), loia::move(mark.text)}};
-    if (line == "Trill") return MarkBody{TrillMark{take(mark.subtype)}};
-    if (line == "Ottava") return MarkBody{OttavaMark{take(mark.subtype)}};
-    if (line == "Pedal") return MarkBody{PedalMark{}};
-    if (line == "TextLine") return MarkBody{TextLineMark{.begin_text = loia::move(mark.text)}};
-    if (type == "dynamic") return MarkBody{DynamicMark{take(mark.value), loia::move(mark.text)}};
-    if (type == "fermata") return MarkBody{FermataMark{take(mark.symbol)}};
-    if (type == "articulation" || type == "ornament") {
-        return MarkBody{ArticulationMark{take(mark.symbol), type == "ornament" || mark.ornament.value_or(false)}};
+Result<void> read_field(MarkFields &fields, StrView name, loia::JsonRef value, StrView path) {
+    if (name == "niente") {
+        const auto flag = value.try_bool();
+        if (!flag.has_value()) return loia::Unexpected(field_error(path, "wrong type", "true or false"));
+        fields.niente = *flag;
+    } else if (name == "verse") {
+        auto verse = edit_integer(value, path, {1, 64});
+        if (!verse) return loia::Unexpected(loia::move(verse.error()));
+        fields.verse = *verse - 1;
+    } else if (name == "melisma_ticks") {
+        auto ticks = fraction(value, path);
+        if (!ticks) return loia::Unexpected(loia::move(ticks.error()));
+        fields.melisma_ticks = *ticks;
+    } else if (auto *slot = fields.text_field(name)) {
+        auto text = edit_text(value, path, OpFieldKind::XML_LONG_TEXT);
+        if (!text) return loia::Unexpected(loia::move(text.error()));
+        *slot = loia::move(*text);
+    } else {
+        return loia::Unexpected(field_error(path, "unsupported mark field", "a field this host writes"));
     }
-    if (type == "text" || type == "harmony") {
-        if (!mark.text || mark.text->empty()) return invalid("text is required");
-        if (type == "harmony") return MarkBody{HarmonyMark{loia::move(*mark.text)}};
-        const auto kind = parse_text_kind(mark.kind ? mark.kind->view() : StrView("staff_text"));
-        if (!kind) return invalid("unknown text kind");
-        return MarkBody{TextMark{*kind, loia::move(*mark.text)}};
-    }
-    if (type == "lyric") {
-        if (!mark.text) return invalid("lyric needs text");
-        return MarkBody{LyricMark{mark.verse, loia::move(*mark.text), take(mark.syllabic), mark.melisma}};
-    }
-    if (type == "arpeggio") return MarkBody{ArpeggioMark{take(mark.subtype)}};
-    if (type == "tremolo") return MarkBody{TremoloMark{take(mark.subtype), paired}};
-    if (type == "clef") return MarkBody{ClefMark{take(mark.clef ? mark.clef : mark.value ? mark.value : mark.subtype)}};
-    if (type == "barline") return MarkBody{BarlineMark{take(mark.subtype)}};
-    return invalid(loia::format("unknown marking type '{}'", type));
+    return {};
 }
 
-Result<engrave::Op> lower(Wire mark) {
-    if (auto expanded = expand(mark); !expanded) return loia::Unexpected(loia::move(expanded.error()));
-    const auto line = line_element(mark.type);
-    bool paired = false;
-    if (mark.type == "tremolo") {
-        if (!mark.subtype) return invalid("tremolo needs a subtype");
-        if (!engrave::mark_token("tremolo", "subtype", *mark.subtype)) return invalid("unknown tremolo subtype");
-        paired = mark.subtype->starts_with('c');
+Result<engrave::MarkBody> body(StrView kind, MarkFields &f, StrView path) {
+    using namespace engrave;
+    if (kind == "dynamic") return MarkBody{DynamicMark{take(f.value), loia::move(f.custom_text)}};
+    if (kind == "hairpin") return MarkBody{HairpinMark{take(f.subtype), f.niente, loia::move(f.begin_text), loia::move(f.continue_text)}};
+    if (kind == "text") {
+        const auto text_kind = parse_text_kind(f.kind ? f.kind->view() : StrView("staff_text"));
+        if (!text_kind) return loia::Unexpected(field_error(edit_child(path, "kind"), "invalid choice", "a listed text kind"));
+        return MarkBody{TextMark{*text_kind, take(f.text)}};
     }
-    if (auto checked = check_fields(mark, line, paired); !checked) return loia::Unexpected(loia::move(checked.error()));
-    engrave::AddMark op{.rich = mark.rich};
-    if (mark.scope) {
-        if (*mark.scope == "instrument") {
-            op.mark.scope = engrave::MarkScope::INSTRUMENT;
-        } else if (*mark.scope == "staff") {
-            op.mark.scope = engrave::MarkScope::STAFF;
-        } else if (*mark.scope == "voice") {
-            op.mark.scope = engrave::MarkScope::VOICE;
-        } else {
-            return invalid("scope must be instrument, staff or voice");
-        }
+    if (kind == "articulation" || kind == "ornament") return MarkBody{ArticulationMark{take(f.symbol), kind == "ornament"}};
+    if (kind == "fermata") return MarkBody{FermataMark{take(f.symbol)}};
+    if (kind == "harmony") return MarkBody{HarmonyMark{take(f.text)}};
+    if (kind == "lyric") return MarkBody{LyricMark{f.verse, take(f.text), take(f.syllabic), f.melisma_ticks}};
+    if (kind == "arpeggio") return MarkBody{ArpeggioMark{take(f.subtype)}};
+    if (kind == "tremolo") {
+        const bool two_chord = f.subtype && f.subtype->starts_with('c');
+        return MarkBody{TremoloMark{take(f.subtype), two_chord}};
     }
-    if (mark.type == "tempo") return tempo(mark);
-    auto made = body(mark, line, paired);
-    if (!made) return loia::Unexpected(loia::move(made.error()));
-    op.mark.body = loia::move(*made);
-    op.start = mark.anchor ? loia::move(mark.anchor) : loia::move(mark.start);
-    op.end = loia::move(mark.end);
-    op.props = loia::move(mark.props);
-    return engrave::Op{loia::move(op)};
+    if (kind == "clef") return MarkBody{ClefMark{take(f.clef)}};
+    if (kind == "barline") return MarkBody{BarlineMark{take(f.subtype)}};
+    if (kind == "slur") return MarkBody{SlurMark{loia::move(f.direction)}};
+    if (kind == "glissando") return MarkBody{GlissandoMark{take(f.subtype), loia::move(f.text)}};
+    if (kind == "trill") return MarkBody{TrillMark{take(f.subtype)}};
+    if (kind == "ottava") {
+        return MarkBody{OttavaMark{take(f.subtype), loia::move(f.begin_text), loia::move(f.continue_text), loia::move(f.end_text)}};
+    }
+    PedalMark line{loia::move(f.begin_text), loia::move(f.continue_text), loia::move(f.end_text), loia::move(f.begin_hook),
+                   loia::move(f.end_hook)};
+    if (kind == "pedal") return MarkBody{loia::move(line)};
+    return MarkBody{TextLineMark{loia::move(line.begin_text), loia::move(line.continue_text), loia::move(line.end_text),
+                                 loia::move(line.begin_hook), loia::move(line.end_hook)}};
+}
+
+const engrave::MarkKindSpec *writable_kind(StrView name) {
+    for (const auto &spec : engrave::mark_vocabulary()) {
+        if (spec.writable && spec.kind == name) return &spec;
+    }
+    return nullptr;
 }
 
 } // namespace
 
-Result<engrave::Op> decode_marking(loia::JsonRef j, const EditDecodeContext &ctx, bool tagged) {
-    auto wire = decode_op_fields<AddMarkingWire>(j, ctx, tagged);
-    if (!wire) return loia::Unexpected(loia::move(wire.error()));
-    auto op = lower(loia::move(*wire));
-    // A marking outside a batch has no operation index to place it, so its path does.
-    if (!op && !tagged) op.error().message = loia::format("{}: {}", ctx.path, op.error().message);
-    return op;
+Result<engrave::Op> decode_mark(loia::JsonRef j, const EditDecodeContext &ctx) {
+    const auto type_path = edit_child(ctx.path, "type");
+    const auto type = j["type"].try_str();
+    if (!type) return loia::Unexpected(field_error(type_path, "missing mark type", "a mark_vocabulary kind"));
+    const auto *kind = writable_kind(*type);
+    if (!kind) return loia::Unexpected(field_error(type_path, "unknown mark type", "a writable mark_vocabulary kind"));
+    engrave::AddMark op;
+    MarkFields fields;
+    for (const auto &[key, value] : j.members()) {
+        const StrView name = key.view();
+        if (name == "op" || name == "type") continue;
+        const auto path = edit_child(ctx.path, name);
+        if (!mark_takes(*kind, name)) {
+            return loia::Unexpected(field_error(path, loia::format("{} takes no such field", kind->kind), "a mark_vocabulary field"));
+        }
+        const loia::JsonRef field(value);
+        if (name == "at" || name == "start" || name == "end") {
+            // A tremolo takes either at or start: the members are in key order, so a start after at conflicts.
+            if (name == "start" && op.start) return loia::Unexpected(field_error(path, "conflicting position", "at or start and end"));
+            auto ref = edit_ref_operand(field, name == "start" ? OpFieldKind::ANCHOR : OpFieldKind::ANCHOR_OR_MEASURE, path, ctx.index);
+            if (!ref) return loia::Unexpected(loia::move(ref.error()));
+            (name == "end" ? op.end : op.start) = loia::move(*ref);
+        } else if (name == "scope") {
+            const auto scope = field.try_str();
+            const auto parsed = scope ? json_enum_find<engrave::MarkScope>(*scope) : loia::nullopt;
+            if (!parsed || *parsed == engrave::MarkScope::SYSTEM) {
+                return loia::Unexpected(field_error(path, "invalid choice", "instrument, staff or voice"));
+            }
+            op.mark.scope = *parsed;
+        } else if (name == "rich") {
+            const auto rich = field.try_bool();
+            if (!rich.has_value()) return loia::Unexpected(field_error(path, "wrong type", "true or false"));
+            op.rich = *rich;
+        } else if (auto read = read_field(fields, name, field, path); !read) {
+            return loia::Unexpected(loia::move(read.error()));
+        }
+    }
+    auto made = body(kind->kind, fields, ctx.path);
+    if (!made) return loia::Unexpected(loia::move(made.error()));
+    op.mark.body = loia::move(*made);
+    return engrave::Op{loia::move(op)};
 }
 
 } // namespace music::api::detail

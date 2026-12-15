@@ -99,7 +99,7 @@ class Host:
                     document=self.doc,
                     ops=[
                         dict(
-                            op="set_layout_break",
+                            op="set_break",
                             measure=measure,
                             kind="page",
                             on=True,
@@ -555,7 +555,7 @@ def writer_backpressure_owner_progress(a):
                 arguments=dict(
                     document=h.doc,
                     expected_revision=str(base_rev),
-                    ops=[dict(op="set_layout_break", measure=measure, kind="page", on=True)],
+                    ops=[dict(op="set_break", measure=measure, kind="page", on=True)],
                 ),
             ),
             11,

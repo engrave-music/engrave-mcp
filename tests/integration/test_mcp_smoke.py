@@ -78,7 +78,7 @@ async def main():
                     return payload
 
                 info = await call("runtime_info", {})
-                assert info["tool_revision"] == "4" and info["limits"]["transport_request_bytes"] == 4194304
+                assert info["tool_revision"] == "5" and info["limits"]["transport_request_bytes"] == 4194304
                 opened = await call(
                     "score_open", {"path": str(REPO_ROOT / "vendor/engrave/tests/data/inputs/evening.musicxml")}
                 )
@@ -196,7 +196,7 @@ async def main():
                         "document": sketch_doc,
                         "ops": [
                             {"op": "enter_notes", "at": {"measure": 1}, "duration": "1/4", "pitches": ["C4", "Eb4"]},
-                            {"op": "add_marking", "type": "mf", "anchor": {"measure": 1}},
+                            {"op": "add_mark", "type": "dynamic", "value": "mf", "at": {"measure": 1}},
                             {"op": "set_pitch", "note": {"measure": 1, "pitch": "Eb4"}, "pitch": "E4"},
                         ],
                     },
@@ -221,8 +221,9 @@ async def main():
                     },
                 )
                 assert top["properties"][0]["value"] == 64
-                ops = await call("runtime_info", {"scope": "ops", "op": "add_marking"})
-                assert "staccato" in ops["ops"][0]["fields"]["type"]
+                ops = await call("runtime_info", {"scope": "ops", "op": "add_mark"})
+                kinds = [kind["properties"]["type"]["const"] for kind in ops["ops"][0]["schema"]["anyOf"]]
+                assert "articulation" in kinds and "lyric" in kinds, kinds
                 await call("score_close", {"document": sketch_doc})
                 for _ in range(20):
                     item = await call("score_create", {"template_id": "Treble_Clef"})

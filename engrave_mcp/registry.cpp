@@ -17,12 +17,12 @@ constexpr loia::Array specs = {ToolSpec{"score_open", HandlerId::OPEN},
                                ToolSpec{"score_query", HandlerId::QUERY},
                                ToolSpec{"score_read_music", HandlerId::READ_MUSIC},
                                ToolSpec{"score_edit", HandlerId::EDIT},
+                               ToolSpec{"score_tweak_dom", HandlerId::TWEAK_DOM},
                                ToolSpec{"score_export", HandlerId::EXPORT},
                                ToolSpec{"runtime_info", HandlerId::RUNTIME_INFO},
                                ToolSpec{"checkpoint", HandlerId::CHECKPOINT},
                                ToolSpec{"restore_checkpoint", HandlerId::RESTORE_CHECKPOINT},
                                ToolSpec{"drop_checkpoint", HandlerId::DROP_CHECKPOINT},
-                               ToolSpec{"score_write_phrase", HandlerId::WRITE_PHRASE},
                                ToolSpec{"runtime_configure", HandlerId::CONFIGURE}};
 
 consteval bool complete() {

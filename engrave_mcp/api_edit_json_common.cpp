@@ -124,9 +124,9 @@ Result<engrave::DrumKey> edit_drum_key(JsonRef j, StrView path) {
 
 Result<engrave::PitchDomain> edit_pitch_mode(JsonRef j, StrView path) {
     const auto token = j.try_str();
-    const auto mode = token ? json_enum_find<args_wire::PitchModeWire>(*token) : loia::nullopt;
+    const auto mode = token ? json_enum_find<engrave::PitchDomain>(*token) : loia::nullopt;
     if (!mode) return loia::Unexpected(field_error(path, "invalid choice", "concert or written"));
-    return *mode == args_wire::PitchModeWire::WRITTEN ? engrave::PitchDomain::Written : engrave::PitchDomain::Concert;
+    return *mode;
 }
 
 Result<engrave::Ref> edit_ref(JsonRef j, StrView path, usize before) {
@@ -158,6 +158,12 @@ Result<engrave::Ref> edit_ref_operand(JsonRef j, OpFieldKind kind, StrView path,
         case OpFieldKind::PART_REF:
         case OpFieldKind::PART_REF_LIST: return j.is_number() ? number<engrave::PartIndex>(j, path) : edit_ref(j, path, before);
         case OpFieldKind::ANCHOR_OR_MEASURE: return j.is_number() ? number<engrave::MeasureIndex>(j, path) : selector(j, path, before);
+        case OpFieldKind::DOM_TARGET: {
+            if (!j.is_object() || !j.contains("owner")) return selector(j, path, before);
+            auto wire = decode_as<AuthoredTargetWire>(j, path);
+            if (!wire) return loia::Unexpected(loia::move(wire.error()));
+            return engrave::Ref{authored_from_wire(loia::move(*wire))};
+        }
         // The engine decides which selector keys each operand admits.
         case OpFieldKind::EDIT_REF:
         case OpFieldKind::NOTE_REF:
@@ -190,6 +196,66 @@ Result<engrave::Value> edit_property_value(JsonRef object, StrView descriptor, S
         return loia::Unexpected(invalid_error(loia::format("{}.{}: unknown descriptor; expected a catalogue entry", at, descriptor)));
     }
     return value(object["value"], found->second, loia::format("{}.value", at));
+}
+
+Result<engrave::LockMeasureRange> edit_measure_group(JsonRef j, StrView path, usize before) {
+    if (!j.is_object() || !j.contains("first") || !j.contains("last")) {
+        return loia::Unexpected(field_error(path, "invalid group", "{first, last}"));
+    }
+    for (const auto &[key, value] : j.members()) {
+        if (key.view() != "first" && key.view() != "last") {
+            return loia::Unexpected(field_error(edit_child(path, key.view()), "unknown field", "first or last"));
+        }
+    }
+    auto first = ordinal<engrave::MeasureIndex>(j["first"], edit_child(path, "first"), before);
+    if (!first) return loia::Unexpected(loia::move(first.error()));
+    auto last = ordinal<engrave::MeasureIndex>(j["last"], edit_child(path, "last"), before);
+    if (!last) return loia::Unexpected(loia::move(last.error()));
+    return engrave::LockMeasureRange{loia::move(*first), loia::move(*last)};
+}
+
+namespace {
+
+// write_phrase binds its bars and set_mix its tracks against the document the batch edits.
+Result<engrave::Document *> bound_document(const EditDecodeContext &ctx, StrView op) {
+    if (ctx.batch.document) return ctx.batch.document;
+    return loia::Unexpected(invalid_error(loia::format("{}: {} needs an open document", ctx.path, op)));
+}
+
+} // namespace
+
+Result<engrave::Op> decode_write_phrase(JsonRef j, const EditDecodeContext &ctx) {
+    auto wire = decode_op_fields<WritePhraseWire>(j, ctx);
+    if (!wire) return loia::Unexpected(loia::move(wire.error()));
+    auto document = bound_document(ctx, "write_phrase");
+    if (!document) return loia::Unexpected(loia::move(document.error()));
+    const auto score = ctx.batch.scope.value_or(engrave::ScoreSel{});
+    auto measures = (*document)->measure_ids(score);
+    if (!measures) return loia::Unexpected(api_error(measures.error()));
+    auto phrase = decode_phrase(wire->lanes, edit_child(ctx.path, "lanes"), score, *measures);
+    if (!phrase) return loia::Unexpected(loia::move(phrase.error()));
+    return engrave::Op{engrave::WritePhrase{loia::move(*phrase)}};
+}
+
+Result<engrave::Op> decode_set_mix(JsonRef j, const EditDecodeContext &ctx) {
+    auto wire = decode_op_fields<SetMixWire>(j, ctx);
+    if (!wire) return loia::Unexpected(loia::move(wire.error()));
+    engrave::SetAudioMix op{.score = wire->excerpt, .reverb = wire->reverb, .reverb_send = wire->reverb_send};
+    if (const auto &m = wire->master) op.master = engrave::MixPatch{m->volume_db, m->balance, m->mute, m->solo};
+    if (wire->tracks.empty()) return engrave::Op{loia::move(op)};
+    auto document = bound_document(ctx, "set_mix");
+    if (!document) return loia::Unexpected(loia::move(document.error()));
+    auto tracks = (*document)->audio_tracks(wire->excerpt ? *wire->excerpt : ctx.batch.scope.value_or(engrave::ScoreSel{}));
+    if (!tracks) return loia::Unexpected(api_error(tracks.error()));
+    for (usize i = 0; i < wire->tracks.size(); ++i) {
+        const auto &t = wire->tracks[i];
+        const auto path = edit_element(edit_child(ctx.path, "tracks"), i);
+        if (t.soundfont) return loia::Unexpected(field_error(edit_child(path, "soundfont"), "export only", "a score_export track"));
+        auto ref = resolve_track(*tracks, t, path);
+        if (!ref) return loia::Unexpected(loia::move(ref.error()));
+        op.tracks.push_back({.track = loia::move(*ref), .gain_db = t.volume_db, .pan = t.balance, .mute = t.mute, .solo = t.solo});
+    }
+    return engrave::Op{loia::move(op)};
 }
 
 } // namespace music::api::detail

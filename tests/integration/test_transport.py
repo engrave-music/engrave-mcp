@@ -378,13 +378,15 @@ def _check_music_round_trip(call) -> str:
     opened, _ = call("score_create", {})
     document = opened["document"]
     call(
-        "score_write_phrase",
+        "score_edit",
         {
             "document": document,
-            "lanes": [{"measure": 1, "content": "acciac(D5) C###4 3:2(D4:e E4:e F4:e)"}],
+            "ops": [
+                {"op": "write_phrase", "lanes": [{"measure": 1, "content": "acciac(D5) C###4 3:2(D4:e E4:e F4:e)"}]}
+            ],
         },
     )
-    window, text = call("score_read_music", {"document": document, "count": 1, "include_ids": True})
+    window, text = call("score_read_music", {"document": document, "count": 1, "include_ids": True, "format": "both"})
     assert window["score"] == "master" and window["excerpt"] is None
     assert "summary" not in window
     events = window["measures"][0]["voices"][0]["events"]
@@ -444,7 +446,9 @@ def _check_modern_protocol(exe: str, output: Path, initialize_params: dict) -> d
         check_cache(listed)
         assert [tool["name"] for tool in listed["tools"]] == EXPECTED_TOOLS
         document = _check_music_round_trip(call)
-        error, _ = call("score_write_phrase", {"document": document, "lanes": "invalid"}, is_error=True)
+        error, _ = call(
+            "score_edit", {"document": document, "ops": [{"op": "write_phrase", "lanes": "invalid"}]}, is_error=True
+        )
         assert error["ok"] is False and error["error"]["code"] == "InvalidArgument", error
         path = output / "stateless.mscz"
         exported, _ = call("score_export", export_args(document, "mscz", path))
@@ -463,7 +467,7 @@ def _check_modern_protocol(exe: str, output: Path, initialize_params: dict) -> d
         check_cache(discovered)
         assert discovered["supportedVersions"] == SUPPORTED_VERSIONS
         assert discovered["capabilities"] == {"tools": {}}
-        assert "score_write_phrase" in discovered["instructions"]
+        assert "write_phrase" in discovered["instructions"]
         assert ping["_meta"] == listed["_meta"] == discovered["_meta"]
 
         for method in ("server/discover", "tools/list", "tools/call"):
@@ -574,13 +578,13 @@ def main() -> int:
         assert run["returncode"] == 0, run
         reply = json.loads(run["stdout"])
         assert reply["result"]["protocolVersion"] == negotiated
-        assert "score_write_phrase" in reply["result"]["instructions"]
+        assert "write_phrase" in reply["result"]["instructions"]
         for term in ("content string", "C###4", "acciac(D5)", "after16", "3:2", "|"):
             assert term in reply["result"]["instructions"], term
-        # The grace defaults continue the grace sentence; the note on companion markings follows them.
+        # The grace defaults continue the grace sentence.
         grace_rules = "an optional duration suffix. Numbered kinds default to and require"
         assert grace_rules in reply["result"]["instructions"]
-        assert "up to 1/4. Pass companion markings" in reply["result"]["instructions"]
+        assert "score_tweak_dom" in reply["result"]["instructions"]
         if requested == negotiated:
             _check_legacy_music(exe, output_path.parent / f"{output_path.stem}.{requested}", requested)
 
