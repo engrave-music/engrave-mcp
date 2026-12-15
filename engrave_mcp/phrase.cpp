@@ -60,9 +60,9 @@ Result<loia::Vec<PhraseItem>> content(StrView text, const loia::String &path) {
     return loia::move(*items);
 }
 
-Result<PhraseLane> lane(const PhraseLaneWire &wire, const loia::String &path, loia::Span<const usize> before) {
+Result<PhraseLane> lane(const PhraseLaneWire &wire, const loia::String &path, usize op_index) {
     PhraseLane result;
-    auto measure = detail::edit_ref_operand(loia::JsonRef(wire.measure), OpFieldKind::MEASURE_REF, path + ".measure", before);
+    auto measure = detail::edit_ref_operand(loia::JsonRef(wire.measure), OpFieldKind::MEASURE_REF, path + ".measure", op_index);
     if (!measure) return loia::Unexpected(loia::move(measure.error()));
     result.start_measure = loia::move(*measure);
     if (wire.offset) {
@@ -81,13 +81,12 @@ Result<PhraseLane> lane(const PhraseLaneWire &wire, const loia::String &path, lo
 }
 } // namespace
 
-Result<engrave::Phrase> decode_phrase(loia::Span<const PhraseLaneWire> lanes, loia::StrView path, engrave::ScoreSel score,
-                                      loia::Span<const usize> before) {
+Result<engrave::Phrase> decode_phrase(loia::Span<const PhraseLaneWire> lanes, loia::StrView path, engrave::ScoreSel score, usize op_index) {
     engrave::Phrase phrase{score, {}, {}};
     if (lanes.empty()) return reject(path, "at least one lane");
     phrase.lanes.reserve(lanes.size());
     for (usize i = 0; i < lanes.size(); ++i) {
-        auto parsed = lane(lanes[i], loia::format("{}[{}]", path, i), before);
+        auto parsed = lane(lanes[i], loia::format("{}[{}]", path, i), op_index);
         if (!parsed) return loia::Unexpected(loia::move(parsed.error()));
         phrase.lanes.push_back(loia::move(*parsed));
     }

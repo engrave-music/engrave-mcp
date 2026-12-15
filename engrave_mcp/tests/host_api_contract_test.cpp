@@ -52,7 +52,7 @@ TEST("HostApiTest/RuntimeOperationExamplesDecodeAndAddAnArticulation") {
         CHECK(music::api::op_name(decoded->ops[0]) == spec.name);
     }
     CHECK(ops.size() == published);
-    // add_mark publishes engrave::mark_vocabulary(): one object per writable kind, discriminated by its type.
+    // add_mark publishes engrave::mark_vocabulary(): one object per writable kind and anchor form.
     const auto mark = json_at(ok(api, "runtime_info", json_obj({{"scope", "ops"}, {"op", "add_mark"}})), "ops");
     REQUIRE(mark.size() == 1u);
     const auto &kinds = json_at(json_at(mark[0], "schema"), "anyOf");
@@ -65,16 +65,30 @@ TEST("HostApiTest/RuntimeOperationExamplesDecodeAndAddAnArticulation") {
     const auto tokens = [&](loia::StrView name, loia::StrView field) -> const Json & {
         return json_at(json_at(json_at(kind(name), "properties"), field), "enum");
     };
-    CHECK(kinds.size() == 18u);
+    CHECK(kinds.size() == 19u);
     CHECK(json_at(kind("barline"), "required") == music::json_array({"op", "type", "at"}));
     CHECK(json_at(kind("slur"), "required") == music::json_array({"op", "type", "start", "end"}));
-    CHECK(json_at(kind("tremolo"), "required") == music::json_array({"op", "type", "subtype"}));
+
     static constexpr const char *barlines[] = {"end", "double-heavy", "reverse-end"};
     for (const auto *token : barlines) {
         const auto list = tokens("barline", "subtype").elements();
         CHECK(loia::find(list.begin(), list.end(), Json(loia::StrView(token))) != list.end(), "{}", token);
     }
-    CHECK(tokens("tremolo", "subtype").size() == 13u);
+    loia::usize tremolo_tokens = 0;
+    for (const auto &branch : kinds.elements()) {
+        const auto &props = json_at(branch, "properties");
+        if (json_at(props["type"], "const") != "tremolo") continue;
+        const bool paired = props.contains("start");
+        CHECK(props.contains("end") == paired);
+        CHECK(props.contains("at") != paired);
+        CHECK(json_at(branch, "required") ==
+              (paired ? music::json_array({"op", "type", "start", "end", "subtype"}) : music::json_array({"op", "type", "at", "subtype"})));
+        for (const auto &token : props["subtype"]["enum"].elements()) {
+            CHECK(music::json_sv(token).starts_with('c') == paired);
+            ++tremolo_tokens;
+        }
+    }
+    CHECK(tremolo_tokens == 13u);
     CHECK(json_at(json_at(json_at(kind("lyric"), "properties"), "verse"), "maximum") == 64);
     CHECK(music::json_sv(json_at(json_at(json_at(kind("articulation"), "properties"), "symbol"), "description")).contains("staccato"));
     CHECK(!json_at(kind("articulation"), "properties").contains("props"));

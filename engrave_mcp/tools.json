@@ -1953,6 +1953,37 @@
                   "at": {
                     "$ref": "#/$defs/ref"
                   },
+                  "op": {
+                    "const": "add_mark"
+                  },
+                  "set": {
+                    "$ref": "#/$defs/set"
+                  },
+                  "subtype": {
+                    "enum": [
+                      "r8",
+                      "r16",
+                      "r32",
+                      "r64",
+                      "r128",
+                      "r256",
+                      "buzzroll"
+                    ]
+                  },
+                  "type": {
+                    "const": "tremolo"
+                  }
+                },
+                "required": [
+                  "op",
+                  "type",
+                  "at",
+                  "subtype"
+                ]
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
                   "end": {
                     "$ref": "#/$defs/anchor"
                   },
@@ -1967,13 +1998,6 @@
                   },
                   "subtype": {
                     "enum": [
-                      "r8",
-                      "r16",
-                      "r32",
-                      "r64",
-                      "r128",
-                      "r256",
-                      "buzzroll",
                       "c8",
                       "c16",
                       "c32",
@@ -1989,6 +2013,8 @@
                 "required": [
                   "op",
                   "type",
+                  "start",
+                  "end",
                   "subtype"
                 ]
               },
@@ -2082,7 +2108,10 @@
                       "dotted",
                       "reverse-end",
                       "heavy",
-                      "double-heavy"
+                      "double-heavy",
+                      "final",
+                      "reverse_end",
+                      "double_heavy"
                     ]
                   },
                   "type": {
@@ -2792,6 +2821,266 @@
     "description": "Write a score, image, audio file or position map. PNG and SVG paths name directories of page files.",
     "inputSchema": {
       "additionalProperties": false,
+      "anyOf": [
+        {
+          "properties": {
+            "format": {
+              "enum": [
+                "mscz",
+                "mscx"
+              ]
+            },
+            "options": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "native_version": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "fail_on_loss": {
+                      "description": "native_version 4.70 only: refuse the export on a degradation warning.",
+                      "type": "boolean"
+                    },
+                    "native_version": {
+                      "const": "4.70"
+                    }
+                  },
+                  "required": [
+                    "native_version"
+                  ],
+                  "type": "object"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "properties": {
+            "format": {
+              "enum": [
+                "midi"
+              ]
+            },
+            "options": {
+              "additionalProperties": false,
+              "properties": {
+                "midi_expand_repeats": {
+                  "type": "boolean"
+                },
+                "midi_rpns": {
+                  "type": "boolean"
+                }
+              },
+              "type": "object"
+            }
+          }
+        },
+        {
+          "properties": {
+            "format": {
+              "enum": [
+                "pdf",
+                "svg"
+              ]
+            },
+            "options": {
+              "additionalProperties": false,
+              "properties": {
+                "background": {
+                  "type": "boolean"
+                },
+                "first_page": {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "last_page": {
+                  "description": "Defaults to the last page.",
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              },
+              "type": "object"
+            }
+          }
+        },
+        {
+          "properties": {
+            "format": {
+              "enum": [
+                "png"
+              ]
+            },
+            "options": {
+              "additionalProperties": false,
+              "properties": {
+                "background": {
+                  "type": "boolean"
+                },
+                "dpi": {
+                  "maximum": 1200,
+                  "minimum": 36,
+                  "type": "integer"
+                },
+                "first_page": {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "last_page": {
+                  "description": "Defaults to the last page.",
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "transparent": {
+                  "type": "boolean"
+                }
+              },
+              "type": "object"
+            }
+          }
+        },
+        {
+          "properties": {
+            "format": {
+              "enum": [
+                "wav",
+                "flac",
+                "opus",
+                "mp3"
+              ]
+            },
+            "options": {
+              "additionalProperties": false,
+              "description": "Omitted mix values keep the document's mix (set_mix).",
+              "properties": {
+                "bit_depth": {
+                  "description": "WAV defaults to 0 (32-bit float); FLAC to 16.",
+                  "enum": [
+                    0,
+                    16,
+                    24,
+                    32
+                  ],
+                  "type": "integer"
+                },
+                "bitrate_kbps": {
+                  "maximum": 512,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "master_balance": {
+                  "maximum": 1,
+                  "minimum": -1,
+                  "type": "number"
+                },
+                "master_volume_db": {
+                  "maximum": 24,
+                  "minimum": -120,
+                  "type": "number"
+                },
+                "reverb": {
+                  "type": "boolean"
+                },
+                "reverb_send": {
+                  "maximum": 1,
+                  "minimum": 0,
+                  "type": "number"
+                },
+                "sample_rate": {
+                  "maximum": 384000,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "tracks": {
+                  "description": "Defaults to the first instrument.",
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "balance": {
+                        "maximum": 1,
+                        "minimum": -1,
+                        "type": "number"
+                      },
+                      "chord_symbols": {
+                        "type": "boolean"
+                      },
+                      "instrument_id": {
+                        "type": "string"
+                      },
+                      "mute": {
+                        "type": "boolean"
+                      },
+                      "part": {
+                        "anyOf": [
+                          {
+                            "minimum": 1,
+                            "type": "integer"
+                          },
+                          {
+                            "type": "string"
+                          }
+                        ]
+                      },
+                      "solo": {
+                        "type": "boolean"
+                      },
+                      "soundfont": {
+                        "anyOf": [
+                          {
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          {
+                            "type": "string"
+                          }
+                        ],
+                        "description": "Asset ID, or SoundFont name, path or default."
+                      },
+                      "volume_db": {
+                        "maximum": 24,
+                        "minimum": -120,
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "part"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "use_repeats": {
+                  "type": "boolean"
+                }
+              },
+              "type": "object"
+            }
+          }
+        },
+        {
+          "properties": {
+            "format": {
+              "enum": [
+                "musicxml",
+                "mxl",
+                "measure_positions",
+                "segment_positions"
+              ]
+            },
+            "options": {
+              "additionalProperties": false,
+              "properties": {},
+              "type": "object"
+            }
+          }
+        }
+      ],
       "properties": {
         "document": {
           "type": "string"
@@ -2808,161 +3097,9 @@
           ]
         },
         "format": {
-          "enum": [
-            "mscz",
-            "mscx",
-            "musicxml",
-            "mxl",
-            "midi",
-            "pdf",
-            "png",
-            "svg",
-            "wav",
-            "flac",
-            "opus",
-            "mp3",
-            "measure_positions",
-            "segment_positions"
-          ],
           "type": "string"
         },
         "options": {
-          "additionalProperties": false,
-          "description": "Omitted mix values keep the document's mix (set_mix).",
-          "properties": {
-            "background": {
-              "type": "boolean"
-            },
-            "bit_depth": {
-              "description": "WAV defaults to 0 (32-bit float); FLAC to 16.",
-              "enum": [
-                0,
-                16,
-                24,
-                32
-              ],
-              "type": "integer"
-            },
-            "bitrate_kbps": {
-              "maximum": 512,
-              "minimum": 0,
-              "type": "integer"
-            },
-            "dpi": {
-              "maximum": 1200,
-              "minimum": 36,
-              "type": "integer"
-            },
-            "fail_on_loss": {
-              "description": "native_version 4.70 only: refuse the export on a degradation warning.",
-              "type": "boolean"
-            },
-            "first_page": {
-              "minimum": 1,
-              "type": "integer"
-            },
-            "last_page": {
-              "description": "Defaults to the last page.",
-              "minimum": 1,
-              "type": "integer"
-            },
-            "master_balance": {
-              "maximum": 1,
-              "minimum": -1,
-              "type": "number"
-            },
-            "master_volume_db": {
-              "maximum": 24,
-              "minimum": -120,
-              "type": "number"
-            },
-            "midi_expand_repeats": {
-              "type": "boolean"
-            },
-            "midi_rpns": {
-              "type": "boolean"
-            },
-            "native_version": {
-              "type": "string"
-            },
-            "reverb": {
-              "type": "boolean"
-            },
-            "reverb_send": {
-              "maximum": 1,
-              "minimum": 0,
-              "type": "number"
-            },
-            "sample_rate": {
-              "maximum": 384000,
-              "minimum": 1,
-              "type": "integer"
-            },
-            "tracks": {
-              "description": "Defaults to the first instrument.",
-              "items": {
-                "additionalProperties": false,
-                "properties": {
-                  "balance": {
-                    "maximum": 1,
-                    "minimum": -1,
-                    "type": "number"
-                  },
-                  "chord_symbols": {
-                    "type": "boolean"
-                  },
-                  "instrument_id": {
-                    "type": "string"
-                  },
-                  "mute": {
-                    "type": "boolean"
-                  },
-                  "part": {
-                    "anyOf": [
-                      {
-                        "minimum": 1,
-                        "type": "integer"
-                      },
-                      {
-                        "type": "string"
-                      }
-                    ]
-                  },
-                  "solo": {
-                    "type": "boolean"
-                  },
-                  "soundfont": {
-                    "anyOf": [
-                      {
-                        "minimum": 0,
-                        "type": "integer"
-                      },
-                      {
-                        "type": "string"
-                      }
-                    ],
-                    "description": "Asset ID, or SoundFont name, path or default."
-                  },
-                  "volume_db": {
-                    "maximum": 24,
-                    "minimum": -120,
-                    "type": "number"
-                  }
-                },
-                "required": [
-                  "part"
-                ],
-                "type": "object"
-              },
-              "type": "array"
-            },
-            "transparent": {
-              "type": "boolean"
-            },
-            "use_repeats": {
-              "type": "boolean"
-            }
-          },
           "type": "object"
         },
         "path": {

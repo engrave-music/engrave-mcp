@@ -303,20 +303,7 @@ struct BatchContext {
     loia::Optional<engrave::ScoreSel> scope{};
 };
 
-// Some wire operations need more than one engine step. Only wire indexes are public.
-struct DecodedBatch {
-    engrave::Batch batch;
-    loia::Vec<usize> first_step;
-
-    usize wire_index(usize step) const {
-        if (step >= batch.ops.size()) return first_step.size();
-        usize i = 0;
-        while (i + 1 < first_step.size() && first_step[i + 1] <= step) ++i;
-        return i;
-    }
-};
-
-Result<DecodedBatch> decode_batch(loia::Span<const Json> ops, const BatchContext &context);
+Result<engrave::Batch> decode_batch(loia::Span<const Json> ops, const BatchContext &context);
 Result<engrave::Ref> decode_ref(const Json &);
 Result<u64> decode_revision(const Json &);
 
@@ -345,8 +332,7 @@ HostError api_error(const engrave::Error &);
 // The score_read_music events: staves, bars with their voices and marks, tuplets, lines and voltas.
 Json music_events(const engrave::MusicWindow &, bool ids);
 
-Result<engrave::Phrase> decode_phrase(loia::Span<const PhraseLaneWire> lanes, loia::StrView path, engrave::ScoreSel score,
-                                      loia::Span<const usize> before);
+Result<engrave::Phrase> decode_phrase(loia::Span<const PhraseLaneWire> lanes, loia::StrView path, engrave::ScoreSel score, usize op_index);
 // The playback track a wire selector names among the score's tracks.
 Result<engrave::TrackRef> resolve_track(const engrave::AudioTracks &tracks, const TrackWire &wire, loia::StrView path);
 

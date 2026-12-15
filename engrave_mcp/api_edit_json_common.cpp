@@ -25,17 +25,17 @@ Result<engrave::Ref> number(JsonRef j, StrView path) {
 }
 
 template <class Index>
-Result<engrave::Ref> ordinal(JsonRef j, StrView path, loia::Span<const usize> before) {
+Result<engrave::Ref> ordinal(JsonRef j, StrView path, usize op_index) {
     if (j.is_number()) return number<Index>(j, path);
     if (j.is_object() && j.contains("kind")) {
         return loia::Unexpected(field_error(path, "address not accepted", "a 1-based number, EID or {from_op,item}"));
     }
-    return edit_ref(j, path, before);
+    return edit_ref(j, path, op_index);
 }
 
 // An object is a segment address when it has "kind", an earlier op's item when it has "from_op", and otherwise a
 // compact selector, which the engine resolves against the live score when the operation runs.
-Result<engrave::Ref> selector(JsonRef j, StrView path, loia::Span<const usize> before) {
+Result<engrave::Ref> selector(JsonRef j, StrView path, usize op_index) {
     if (j.is_object() && !j.contains("kind") && !j.contains("from_op")) {
         auto wire = decode_as<ElementAtWire>(j, path);
         if (!wire) return loia::Unexpected(loia::move(wire.error()));
@@ -43,7 +43,7 @@ Result<engrave::Ref> selector(JsonRef j, StrView path, loia::Span<const usize> b
         if (!ref) return loia::Unexpected(field_error(edit_child(path, "pitch"), ref.error().reason, ref.error().expected));
         return loia::move(*ref);
     }
-    return edit_ref(j, path, before);
+    return edit_ref(j, path, op_index);
 }
 
 loia::Unexpected<HostError> token_error(StrView path, const TokenError &error) {
@@ -129,7 +129,7 @@ Result<engrave::PitchDomain> edit_pitch_mode(JsonRef j, StrView path) {
     return *mode;
 }
 
-Result<engrave::Ref> edit_ref(JsonRef j, StrView path, loia::Span<const usize> before) {
+Result<engrave::Ref> edit_ref(JsonRef j, StrView path, usize op_index) {
     if (j.is_string()) {
         auto id = decode_as<engrave::ElementId>(j, path);
         if (!id) return loia::Unexpected(loia::move(id.error()));
@@ -143,23 +143,23 @@ Result<engrave::Ref> edit_ref(JsonRef j, StrView path, loia::Span<const usize> b
     auto wire = decode_as<OpRefWire>(j, path);
     if (!wire) return loia::Unexpected(loia::move(wire.error()));
     const auto op = static_cast<usize>(wire->from_op);
-    if (op >= before.size()) {
+    if (op >= op_index) {
         return loia::Unexpected(
             invalid_error(loia::format("{}: OpRef must refer to an earlier operation; expected an EID or earlier op", path)));
     }
-    return engrave::Ref{engrave::OpRef{before[op], static_cast<usize>(wire->item)}};
+    return engrave::Ref{engrave::OpRef{op, static_cast<usize>(wire->item)}};
 }
 
-Result<engrave::Ref> edit_ref_operand(JsonRef j, OpFieldKind kind, StrView path, loia::Span<const usize> before) {
+Result<engrave::Ref> edit_ref_operand(JsonRef j, OpFieldKind kind, StrView path, usize op_index) {
     switch (kind) {
-        case OpFieldKind::MEASURE_REF: return ordinal<engrave::MeasureIndex>(j, path, before);
-        case OpFieldKind::STAFF_REF: return ordinal<engrave::StaffIndex>(j, path, before);
+        case OpFieldKind::MEASURE_REF: return ordinal<engrave::MeasureIndex>(j, path, op_index);
+        case OpFieldKind::STAFF_REF: return ordinal<engrave::StaffIndex>(j, path, op_index);
         // A part keeps the plain reference forms, so an address reports its own kind.
         case OpFieldKind::PART_REF:
-        case OpFieldKind::PART_REF_LIST: return j.is_number() ? number<engrave::PartIndex>(j, path) : edit_ref(j, path, before);
-        case OpFieldKind::ANCHOR_OR_MEASURE: return j.is_number() ? number<engrave::MeasureIndex>(j, path) : selector(j, path, before);
+        case OpFieldKind::PART_REF_LIST: return j.is_number() ? number<engrave::PartIndex>(j, path) : edit_ref(j, path, op_index);
+        case OpFieldKind::ANCHOR_OR_MEASURE: return j.is_number() ? number<engrave::MeasureIndex>(j, path) : selector(j, path, op_index);
         case OpFieldKind::DOM_TARGET: {
-            if (!j.is_object() || !j.contains("owner")) return selector(j, path, before);
+            if (!j.is_object() || !j.contains("owner")) return selector(j, path, op_index);
             auto wire = decode_as<AuthoredTargetWire>(j, path);
             if (!wire) return loia::Unexpected(loia::move(wire.error()));
             return engrave::Ref{authored_from_wire(loia::move(*wire))};
@@ -168,8 +168,8 @@ Result<engrave::Ref> edit_ref_operand(JsonRef j, OpFieldKind kind, StrView path,
         case OpFieldKind::EDIT_REF:
         case OpFieldKind::NOTE_REF:
         case OpFieldKind::CHORD_REF:
-        case OpFieldKind::ANCHOR: return selector(j, path, before);
-        default: return edit_ref(j, path, before);
+        case OpFieldKind::ANCHOR: return selector(j, path, op_index);
+        default: return edit_ref(j, path, op_index);
     }
 }
 
@@ -198,7 +198,7 @@ Result<engrave::Value> edit_property_value(JsonRef object, StrView descriptor, S
     return value(object["value"], found->second, loia::format("{}.value", at));
 }
 
-Result<engrave::LockMeasureRange> edit_measure_group(JsonRef j, StrView path, loia::Span<const usize> before) {
+Result<engrave::LockMeasureRange> edit_measure_group(JsonRef j, StrView path, usize op_index) {
     if (!j.is_object() || !j.contains("first") || !j.contains("last")) {
         return loia::Unexpected(field_error(path, "invalid group", "{first, last}"));
     }
@@ -207,9 +207,9 @@ Result<engrave::LockMeasureRange> edit_measure_group(JsonRef j, StrView path, lo
             return loia::Unexpected(field_error(edit_child(path, key.view()), "unknown field", "first or last"));
         }
     }
-    auto first = ordinal<engrave::MeasureIndex>(j["first"], edit_child(path, "first"), before);
+    auto first = ordinal<engrave::MeasureIndex>(j["first"], edit_child(path, "first"), op_index);
     if (!first) return loia::Unexpected(loia::move(first.error()));
-    auto last = ordinal<engrave::MeasureIndex>(j["last"], edit_child(path, "last"), before);
+    auto last = ordinal<engrave::MeasureIndex>(j["last"], edit_child(path, "last"), op_index);
     if (!last) return loia::Unexpected(loia::move(last.error()));
     return engrave::LockMeasureRange{loia::move(*first), loia::move(*last)};
 }
@@ -245,7 +245,7 @@ Result<engrave::Op> decode_write_phrase(JsonRef j, const EditDecodeContext &ctx)
     auto wire = decode_op_fields<WritePhraseWire>(j, ctx);
     if (!wire) return loia::Unexpected(loia::move(wire.error()));
     const auto score = ctx.batch.scope.value_or(engrave::ScoreSel{});
-    auto phrase = decode_phrase(wire->lanes, edit_child(ctx.path, "lanes"), score, ctx.before);
+    auto phrase = decode_phrase(wire->lanes, edit_child(ctx.path, "lanes"), score, ctx.op_index);
     if (!phrase) return loia::Unexpected(loia::move(phrase.error()));
     return engrave::Op{engrave::WritePhrase{loia::move(*phrase)}};
 }
@@ -258,7 +258,7 @@ Result<engrave::Op> decode_set_mix(JsonRef j, const EditDecodeContext &ctx) {
     for (usize i = 0; i < wire->tracks.size(); ++i) {
         const auto &t = wire->tracks[i];
         const auto path = edit_element(edit_child(ctx.path, "tracks"), i);
-        auto part = ordinal<engrave::PartIndex>(JsonRef(t.part), edit_child(path, "part"), ctx.before);
+        auto part = ordinal<engrave::PartIndex>(JsonRef(t.part), edit_child(path, "part"), ctx.op_index);
         if (!part) return loia::Unexpected(loia::move(part.error()));
         op.tracks.push_back(
             {.track = {.instrument_id = t.instrument_id.value_or(loia::String{}), .chord_symbols = t.chord_symbols.value_or(false)},

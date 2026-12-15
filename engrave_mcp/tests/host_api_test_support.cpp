@@ -129,9 +129,7 @@ Json error(HostApi &host, loia::StrView tool, const Json &arg, loia::StrView cod
 }
 
 music::api::Result<engrave::Batch> decode_ops(const Json &ops, const music::api::ValueCatalogue &catalogue) {
-    auto decoded = music::api::decode_batch(ops.elements(), {.catalogue = catalogue});
-    if (!decoded) return loia::Unexpected(loia::move(decoded.error()));
-    return loia::move(decoded->batch);
+    return music::api::decode_batch(ops.elements(), {.catalogue = catalogue});
 }
 
 Json pos(int measure, const char *offset, int staff, int voice) {

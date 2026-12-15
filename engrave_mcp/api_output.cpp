@@ -169,39 +169,18 @@ loia::Optional<engrave::AudioFormat> audio_format(ExportFormatWire fmt) noexcept
     }
 }
 
-Result<void> check_export_options_for_format(const ExportOptionsWire &opts, ExportFormatWire fmt) {
-    const bool is_midi = fmt == ExportFormatWire::MIDI;
-    const bool is_native = fmt == ExportFormatWire::MSCX || fmt == ExportFormatWire::MSCZ;
-    const bool is_png = fmt == ExportFormatWire::PNG;
-    const bool is_render = render_format(fmt).has_value();
-    const bool is_audio = audio_format(fmt).has_value();
-    const auto unsupported = [&](loia::StrView key) -> Result<void> {
-        return loia::Unexpected(
-            invalid_error(loia::format("options.{}: unsupported for {}; expected a format-specific option", key, json_enum_name(fmt))));
-    };
-    if (opts.midi_expand_repeats.has_value() && !is_midi) return unsupported("midi_expand_repeats");
-    if (opts.midi_rpns.has_value() && !is_midi) return unsupported("midi_rpns");
-    if (opts.native_version.has_value() && !is_native) return unsupported("native_version");
-    if (opts.fail_on_loss.has_value()) {
-        if (!is_native) return unsupported("fail_on_loss");
-        if (!opts.native_version || *opts.native_version != "4.70") {
-            return loia::Unexpected(invalid_error("options.fail_on_loss: expected options.native_version to be 4.70"));
+Result<void> check_export_options_for_format(loia::JsonRef options, const ExportOptionsWire &opts, ExportFormatWire fmt) {
+    const auto &capabilities = detail::export_capabilities(fmt);
+    for (const auto &[name, value] : options.members()) {
+        // The wire codec treats null optional fields as omitted.
+        if (!value.is_null() && !capabilities.allows(name.view())) {
+            return loia::Unexpected(invalid_error(
+                loia::format("options.{}: unsupported for {}; expected a format-specific option", name.view(), json_enum_name(fmt))));
         }
     }
-    if (opts.dpi.has_value() && !is_png) return unsupported("dpi");
-    if (opts.transparent.has_value() && !is_png) return unsupported("transparent");
-    if (opts.first_page.has_value() && !is_render) return unsupported("first_page");
-    if (opts.last_page.has_value() && !is_render) return unsupported("last_page");
-    if (opts.background.has_value() && !is_render) return unsupported("background");
-    if (opts.bitrate_kbps.has_value() && !is_audio) return unsupported("bitrate_kbps");
-    if (opts.bit_depth.has_value() && !is_audio) return unsupported("bit_depth");
-    if (opts.use_repeats.has_value() && !is_audio) return unsupported("use_repeats");
-    if (opts.master_volume_db.has_value() && !is_audio) return unsupported("master_volume_db");
-    if (opts.master_balance.has_value() && !is_audio) return unsupported("master_balance");
-    if (opts.tracks.has_value() && !is_audio) return unsupported("tracks");
-    if (opts.reverb.has_value() && !is_audio) return unsupported("reverb");
-    if (opts.reverb_send.has_value() && !is_audio) return unsupported("reverb_send");
-    if (opts.sample_rate.has_value() && !is_audio) return unsupported("sample_rate");
+    if (opts.fail_on_loss.has_value() && (!opts.native_version || *opts.native_version != "4.70")) {
+        return loia::Unexpected(invalid_error("options.fail_on_loss: expected options.native_version to be 4.70"));
+    }
     return {};
 }
 
@@ -258,7 +237,7 @@ Result<ExportRequest> decode_export(const Json &j) {
 
     ExportOptionsWire *opts = wire.options ? &*wire.options : nullptr;
     if (opts) {
-        if (auto ok = check_export_options_for_format(*opts, fmt); !ok) return destination_error(loia::move(ok.error()));
+        if (auto ok = check_export_options_for_format(j["options"], *opts, fmt); !ok) return destination_error(loia::move(ok.error()));
     }
 
     engrave::ScoreSel selection{};

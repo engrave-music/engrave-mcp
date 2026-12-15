@@ -614,22 +614,41 @@ constexpr loia::StrView op_name(const engrave::Op &op) noexcept {
 // it has a text field, and the fields its vocabulary lists.
 constexpr loia::StrView mark_field_name(loia::StrView key) noexcept { return key == "melisma_ticks" ? loia::StrView("melisma") : key; }
 
-inline constexpr loia::Pair<loia::StrView, loia::StrView> clef_aliases[] = {
+inline constexpr engrave::MarkAlias clef_aliases[] = {
     {"treble", "G"}, {"bass", "F"}, {"alto", "C3"}, {"tenor", "C4"}, {"treble_8vb", "G8vb"}};
+
+constexpr loia::Span<const engrave::MarkAlias> mark_aliases(const engrave::MarkFieldSpec &field) noexcept {
+    if (field.kind == engrave::MarkFieldKind::CLEF) return clef_aliases;
+    return field.aliases;
+}
 
 constexpr bool dynamic_fragment(loia::StrView token) noexcept {
     return token == "m" || token == "r" || token == "s" || token == "z" || token == "n";
 }
 
-constexpr bool mark_takes(const engrave::MarkKindSpec &kind, loia::StrView key) noexcept {
-    if (key == "set") return true;
-    if (key == "at") return !kind.line;
-    if (key == "start" || key == "end") return kind.line || kind.kind == "tremolo";
-    if (key == "scope") return kind.scoped;
-    const bool rich = key == "rich";
+constexpr const engrave::MarkFieldSpec *mark_field(const engrave::MarkKindSpec &kind, loia::StrView key) noexcept {
     for (const auto &field : kind.fields) {
-        if (rich ? field.name.ends_with("text") : mark_field_name(field.name) == key) return true;
+        if (mark_field_name(field.name) == key) return &field;
     }
+    return nullptr;
+}
+
+constexpr bool mark_has_text(const engrave::MarkKindSpec &kind) noexcept {
+    for (const auto &field : kind.fields) {
+        if (field.kind == engrave::MarkFieldKind::TEXT) return true;
+    }
+    return false;
+}
+
+// The c-series joins two chords. All other tremolo tokens name a single chord.
+constexpr bool two_chord_tremolo(loia::StrView token) noexcept { return token.starts_with('c'); }
+
+constexpr bool mark_takes_common(const engrave::MarkKindSpec &kind, loia::StrView key) noexcept {
+    if (key == "set") return true;
+    if (key == "at") return kind.anchor_mode != engrave::MarkAnchorMode::LINE;
+    if (key == "start" || key == "end") return kind.anchor_mode != engrave::MarkAnchorMode::POINT;
+    if (key == "scope") return kind.scoped;
+    if (key == "rich") return mark_has_text(kind);
     return false;
 }
 

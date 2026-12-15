@@ -70,7 +70,7 @@ EDIT_OPS = [
 SIZE_CAP = 35_000
 
 
-def inspect_schema(node, defs):
+def inspect_schema(node, defs, *, closed_keys=None):
     """Every node is one of: a $ref into $defs, a const, a typed schema, or an anyOf of such nodes."""
     assert isinstance(node, dict), node
     forbidden = {
@@ -101,7 +101,12 @@ def inspect_schema(node, defs):
     if node.get("type") == "array":
         assert "items" in node, node
     if "properties" in node:
-        assert node.get("type", "object") == "object" and node.get("additionalProperties") is False, node
+        assert node.get("type", "object") == "object", node
+        if closed_keys is None:
+            assert node.get("additionalProperties") is False, node
+        else:
+            # A refinement in anyOf may only narrow keys already closed by its parent.
+            assert set(node["properties"]) <= closed_keys, node
         assert set(node.get("required", [])) <= node["properties"].keys(), node
     for prop in node.get("properties", {}).values():
         inspect_schema(prop, defs)
@@ -109,7 +114,8 @@ def inspect_schema(node, defs):
         if keyword in node and isinstance(node[keyword], dict):
             inspect_schema(node[keyword], defs)
     for branch in node.get("anyOf", []):
-        inspect_schema(branch, defs)
+        keys = node["properties"].keys() if node.get("additionalProperties") is False else None
+        inspect_schema(branch, defs, closed_keys=keys)
 
 
 def check_values(validator, arguments, accepted, rejected):
@@ -133,6 +139,36 @@ def check_export_and_query(by_name):
         [False, True],
         [0, 1, "true", None],
     )
+    for options in ({"fail_on_loss": False}, {"native_version": "5.00", "fail_on_loss": True}):
+        assert not export.is_valid({**native, "options": options})
+    for formats, options in [
+        ({"mscx", "mscz"}, {"native_version": "4.70", "fail_on_loss": False}),
+        ({"midi"}, {"midi_expand_repeats": False, "midi_rpns": False}),
+        ({"png", "svg", "pdf"}, {"background": False, "first_page": 1, "last_page": 2}),
+        ({"png"}, {"transparent": False, "dpi": 72}),
+        ({"wav", "flac", "opus", "mp3"}, {"master_balance": 0, "reverb": False}),
+    ]:
+        for fmt in (
+            "mscx",
+            "mscz",
+            "musicxml",
+            "mxl",
+            "midi",
+            "png",
+            "svg",
+            "pdf",
+            "wav",
+            "flac",
+            "opus",
+            "mp3",
+            "segment_positions",
+            "measure_positions",
+        ):
+            request = {**native, "format": fmt, "options": options}
+            assert export.is_valid(request) == (fmt in formats), request
+            export.validate({**request, "options": {}})
+    assert not export.is_valid({**native, "unknown": False})
+    assert not export.is_valid({**native, "options": {"unknown": False}})
     png = {"document": document, "format": "png", "path": "pages"}
     check_values(export, lambda v: {**png, "options": {"first_page": v}}, [1, int32_max], [0, -1, None])
     check_values(export, lambda v: {**png, "options": {"last_page": v}}, [1, int32_max], [0, -1, None])
@@ -323,7 +359,7 @@ def check_edit_ops(by_name):
         [[lane], [{**lane, "staff": 2, "voice": 2, "offset": "1/4", "pitch_mode": "written"}]],
         [[], None, [{"content": "C4"}], [{**lane, "events": []}], [{**lane, "measure": 0}]],
     )
-    # add_mark: one object per mark_vocabulary kind, discriminated by type, with no props bag.
+    # Each writable mark has a closed schema for each supported anchor form.
     point = {"op": "add_mark", "at": compact}
     line = {"op": "add_mark", "start": compact, "end": 2}
     for mark in [
@@ -352,6 +388,13 @@ def check_edit_ops(by_name):
         {**point, "type": "dynamic"},
         {**point, "type": "dynamic", "value": "m"},
         {**point, "type": "tremolo"},
+        {**point, "type": "tremolo", "subtype": "c16"},
+        {**line, "type": "tremolo", "subtype": "r16"},
+        {**line, "type": "tremolo", "subtype": "buzzroll"},
+        {**line, "type": "tremolo", "subtype": "c16", "at": compact},
+        {"op": "add_mark", "type": "tremolo", "subtype": "r8"},
+        {"op": "add_mark", "type": "tremolo", "subtype": "c8", "start": compact},
+        {"op": "add_mark", "type": "tremolo", "subtype": "c8", "end": compact},
         {**point, "type": "lyric", "melisma_ticks": "1/4"},
         {**point, "type": "fermata", "at": 1},
         {**point, "type": "mf"},

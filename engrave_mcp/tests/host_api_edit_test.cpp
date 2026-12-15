@@ -166,6 +166,40 @@ TEST("HostApiTest/SetTempoSetsStructuredRateAndDisplayText") {
     error(api, "score_edit", edit_ops(doc, {json_obj({{"op", "set_tempo"}, {"at", pos(2)}, {"bpm", 0.0}})}), "InvalidArgument");
 }
 
+TEST("HostApiTest/HiddenTempoKeepsBatchReferencesAndPrefixCounts") {
+    HostApiTest fx;
+    auto &api = fx.session();
+    const auto doc = short_score(api, 2);
+    const auto tempo = json_obj({{"op", "set_tempo"}, {"at", pos(1)}, {"bpm", 100}, {"set", json_obj({{"visible", false}})}});
+    const auto mark = json_obj({{"op", "add_mark"}, {"type", "dynamic"}, {"at", pos(2)}, {"value", "mf"}});
+    const auto hide = json_obj({{"op", "set_property"}, {"target", opref(1, 0)}, {"property", "visible"}, {"value", false}});
+    music::api::ValueCatalogue catalogue;
+    catalogue.properties["visible"] = engrave::ValueKind::BOOL;
+    const auto decoded = decode_ops(music::json_array({tempo, mark, hide}), catalogue);
+    REQUIRE(decoded, "{}", decoded.error().message);
+    REQUIRE(decoded->ops.size() == 3u);
+    const auto &props = loia::get<engrave::SetTempo>(decoded->ops[0]).props;
+    REQUIRE(props.size() == 1u);
+    CHECK(props[0].first == "visible");
+    CHECK(!loia::get<bool>(props[0].second));
+    CHECK(loia::get<engrave::OpRef>(loia::get<engrave::SetProperty>(decoded->ops[2]).target).op == 1u);
+
+    const auto missing = json_obj({{"op", "set_break"}, {"measure", 999}, {"kind", "line"}});
+    auto request = edit_ops(doc, {tempo, mark, hide, missing});
+    music::json_set(request, "atomic", false);
+    music::json_set(request, "include_ids", true);
+    const auto rejected = json_at(error(api, "score_edit", request, "EditRejected"), "error");
+    CHECK(json_at(rejected, "op_index") == 3);
+    CHECK(json_at(rejected, "applied") == 3);
+    REQUIRE(rejected["created"].size() == 2u);
+    for (const auto &id : rejected["created"].elements()) {
+        const auto properties =
+            ok(api, "score_query",
+               json_obj({{"document", doc}, {"mode", "properties"}, {"target", id}, {"props", music::json_array({"visible"})}}));
+        CHECK(json_at(properties["properties"][0], "value") == false);
+    }
+}
+
 TEST("HostApiTest/PropertyTargetsAcceptStructuralOrdinalsWithoutEids") {
     HostApiTest fx;
     auto &api = fx.session();
@@ -670,6 +704,7 @@ TEST("EditCodec/CompactSelectorsPitchesAndPartsDecodeToEngineTypes") {
     const auto barline = mark_of(with(marking("barline", "at", 3), "subtype", "double"));
     CHECK(loia::get<engrave::MeasureIndex>(*barline.start).index == 2);
     CHECK(barline.mark.body == (engrave::MarkBody{engrave::BarlineMark{"double"}}));
+    CHECK(mark_of(with(marking("barline", "at", 3), "subtype", "final")).mark.body == (engrave::MarkBody{engrave::BarlineMark{"end"}}));
     const auto hairpin = mark_of(with(with(marking("hairpin", "start", pos(1)), "end", 2), "subtype", "crescendo"));
     CHECK(loia::get<engrave::ElementAt>(*hairpin.start).staff_explicit);
     CHECK(loia::get<engrave::MeasureIndex>(*hairpin.end).index == 1);

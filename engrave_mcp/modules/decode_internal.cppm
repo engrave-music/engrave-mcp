@@ -121,7 +121,7 @@ inline Result<engrave::Fraction> fraction(loia::JsonRef j, loia::StrView path = 
 // ---------------------------------------------------------------------------
 
 struct EditDecodeContext {
-    loia::Span<const usize> before; // first engine step of each preceding wire operation
+    usize op_index;
     loia::StrView path;
     const BatchContext &batch;
 };
@@ -133,7 +133,7 @@ Result<engrave::SegmentAddress> edit_segment(loia::JsonRef j, loia::StrView path
 Result<engrave::RelativePosition> edit_relative(loia::JsonRef j, loia::StrView path);
 // A compact selector {measure, offset?, staff?, voice?, note?|pitch?, type?, index?} with 1-based ordinals.
 // An EID, a segment address or {from_op,item}.
-Result<engrave::Ref> edit_ref(loia::JsonRef j, loia::StrView path, loia::Span<const usize> before);
+Result<engrave::Ref> edit_ref(loia::JsonRef j, loia::StrView path, usize op_index);
 // A MIDI number or a spelled pitch such as Eb4.
 Result<engrave::Pitch> edit_pitch(loia::JsonRef j, loia::StrView path);
 // A note to enter: a spelled pitch such as Eb4, or {pitch, tpc?}.
@@ -141,14 +141,14 @@ Result<engrave::Pitch> edit_entry_pitch(loia::JsonRef j, loia::StrView path);
 // A MIDI number or a phrase drum key such as d36.
 Result<engrave::DrumKey> edit_drum_key(loia::JsonRef j, loia::StrView path);
 Result<engrave::PitchDomain> edit_pitch_mode(loia::JsonRef j, loia::StrView path);
-Result<engrave::Ref> edit_ref_operand(loia::JsonRef j, OpFieldKind kind, loia::StrView path, loia::Span<const usize> before);
+Result<engrave::Ref> edit_ref_operand(loia::JsonRef j, OpFieldKind kind, loia::StrView path, usize op_index);
 Result<loia::String> edit_text(loia::JsonRef j, loia::StrView path, OpFieldKind kind);
 Result<engrave::Value> edit_property_value(loia::JsonRef object, loia::StrView descriptor, loia::StrView at,
                                            const ValueCatalogue &catalogue);
 using InlineProps = loia::Vec<loia::Pair<loia::String, engrave::Value>>;
 Result<InlineProps> inline_props(loia::JsonRef object, loia::StrView path, const ValueCatalogue &catalogue);
 loia::StrView duplicate_mark(loia::StrView type);
-Result<engrave::LockMeasureRange> edit_measure_group(loia::JsonRef j, loia::StrView path, loia::Span<const usize> before);
+Result<engrave::LockMeasureRange> edit_measure_group(loia::JsonRef j, loia::StrView path, usize op_index);
 
 template <class T, class Decode>
 Result<loia::Vec<T>> edit_list(loia::JsonRef j, loia::StrView path, Decode &&decode) {
@@ -191,9 +191,9 @@ Result<void> decode_edit_field(loia::JsonRef op, loia::JsonRef value, const OpFi
         return {};
     };
     if constexpr (loia::SameAs<T, engrave::Ref> || loia::SameAs<T, loia::Optional<engrave::Ref>>) {
-        return assign(edit_ref_operand(value, spec.kind, path, ctx.before));
+        return assign(edit_ref_operand(value, spec.kind, path, ctx.op_index));
     } else if constexpr (loia::SameAs<T, engrave::MeasureEnd>) {
-        auto measure = edit_ref_operand(value, spec.kind, path, ctx.before);
+        auto measure = edit_ref_operand(value, spec.kind, path, ctx.op_index);
         if (!measure) return loia::Unexpected(loia::move(measure.error()));
         target = engrave::MeasureEnd{loia::move(*measure)};
         return {};
@@ -253,14 +253,14 @@ Result<void> decode_edit_field(loia::JsonRef op, loia::JsonRef value, const OpFi
         return {};
     } else if constexpr (loia::SameAs<T, loia::Vec<engrave::LockMeasureRange>>) {
         return assign(edit_list<engrave::LockMeasureRange>(
-            value, path, [&](loia::JsonRef group, loia::StrView at) { return edit_measure_group(group, at, ctx.before); }));
+            value, path, [&](loia::JsonRef group, loia::StrView at) { return edit_measure_group(group, at, ctx.op_index); }));
     } else if constexpr (loia::SameAs<T, loia::Vec<engrave::Pitch>>) {
         return assign(edit_list<engrave::Pitch>(value, path, edit_entry_pitch));
     } else if constexpr (loia::SameAs<T, loia::Vec<engrave::DrumKey>>) {
         return assign(edit_list<engrave::DrumKey>(value, path, edit_drum_key));
     } else if constexpr (loia::SameAs<T, loia::Vec<engrave::Ref>>) {
         return assign(edit_list<engrave::Ref>(
-            value, path, [&](loia::JsonRef part, loia::StrView at) { return edit_ref_operand(part, spec.kind, at, ctx.before); }));
+            value, path, [&](loia::JsonRef part, loia::StrView at) { return edit_ref_operand(part, spec.kind, at, ctx.op_index); }));
     } else if constexpr (loia::SameAs<T, loia::Vec<i32>>) {
         return assign(
             edit_list<i32>(value, path, [&](loia::JsonRef n, loia::StrView at) { return edit_integer(n, at, op_int_range(spec.kind)); }));

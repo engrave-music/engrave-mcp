@@ -104,6 +104,36 @@ PublicationAdmission begin_publication(RequestExecution *execution, PublicationS
     publication.adopt();
     return PublicationAdmission::COMMITTED;
 }
+
+// Keep the publication token through the terminal report. Callers release it
+// before retiring their active task, including when the transport fails.
+DispatchResult complete_publication(const PublicationScope &publication, RequestExecution *execution, Result<Json> output,
+                                    loia::Vec<loia::String> visible_paths) {
+    const bool cancelled = !output && is_cancelled(output.error());
+    if (publication.active() && execution && execution->report) {
+        PublishedReport report;
+        if (cancelled) {
+            if (execution->state.load() != ExecutionState::PUBLISHING) return ToolCallOutcome::aborted();
+            report.kind = PublishedReport::Kind::UNAVAILABLE;
+        } else {
+            report.kind = output ? PublishedReport::Kind::SUCCESS : PublishedReport::Kind::ERROR;
+            report.published_artifacts = loia::Span<const loia::String>(visible_paths.data(), visible_paths.size());
+            if (!output) {
+                report.error_code = json_enum_name(output.error().code);
+                report.error_message = output.error().message;
+            }
+        }
+        if (const char *failure = execution->report(report)) return loia::Unexpected(FatalReportFailure{failure});
+        if (cancelled) return ToolCallOutcome::aborted();
+        execution->mark_report_sent();
+        return ToolCallOutcome::ok(Json{});
+    }
+    if (cancelled) return ToolCallOutcome::aborted();
+    if (output) return ToolCallOutcome::ok(loia::move(*output));
+    if (output.error().published_artifacts.empty()) output.error().published_artifacts = loia::move(visible_paths);
+    return ToolCallOutcome::ok(error_envelope(output.error()));
+}
+
 } // namespace
 
 struct AsyncSession::Impl {
@@ -295,15 +325,19 @@ struct AsyncSession::Impl {
 
     // Ends an audio export's active task on the thread that ran it last. Any
     // PreparedAudio is already destroyed, so the lane may be reused.
-    static void finish_audio_task(AudioRun &run, ToolCallOutcome outcome) noexcept {
+    static void finish_audio_task(AudioRun &run, DispatchResult result) noexcept {
         {
             auto gate = publication_gate.state.lock();
             --gate->active_tasks;
             run.state->state.store(ExecutionState::FINISHED, loia::MemoryOrder::Release);
         }
         publication_gate.state_cv.notify_all();
+        if (!result) {
+            if (run.state->abort_transport) run.state->abort_transport(result.error().reason);
+            _Exit(74);
+        }
         const bool release_posted = run.release_lane();
-        if (!run.complete(loia::move(outcome), !release_posted)) {
+        if (!run.complete(loia::move(*result), !release_posted)) {
             fatal_post_failure(run.execution ? run.execution->get() : nullptr, "audio lane completion post failed");
         }
     }
@@ -381,8 +415,6 @@ struct AsyncSession::Impl {
 
     // Audio lane: renders into staging, then publishes and reports.
     void finish_audio(const loia::Arc<AudioRun> &run) noexcept {
-        ToolCallOutcome outcome = ToolCallOutcome::ok(Json{});
-        const char *fatal_report_failure = nullptr;
         loia::Vec<loia::String> visible_paths;
         PublicationScope publication;
         auto *execution = run->execution ? run->execution->get() : nullptr;
@@ -407,58 +439,9 @@ struct AsyncSession::Impl {
             },
             &visible_paths);
         queue_drain();
-        if (publication.active() && execution && execution->report) {
-            if (output) {
-                const PublishedReport report{
-                    .kind = PublishedReport::Kind::SUCCESS,
-                    .published_artifacts = loia::Span<const loia::String>(visible_paths.data(), visible_paths.size()),
-                };
-                fatal_report_failure = execution->report(report);
-                if (!fatal_report_failure) {
-                    execution->mark_report_sent();
-                    outcome = ToolCallOutcome::ok(Json{});
-                }
-            } else if (!is_cancelled(output.error())) {
-                const PublishedReport report{
-                    .kind = PublishedReport::Kind::ERROR,
-                    .error_code = json_enum_name(output.error().code),
-                    .error_message = output.error().message,
-                    .published_artifacts = loia::Span<const loia::String>(visible_paths.data(), visible_paths.size()),
-                };
-                fatal_report_failure = execution->report(report);
-                if (!fatal_report_failure) {
-                    execution->mark_report_sent();
-                    outcome = ToolCallOutcome::ok(Json{});
-                }
-            } else {
-                outcome = ToolCallOutcome::aborted();
-                if (execution->state.load() == ExecutionState::PUBLISHING) {
-                    const PublishedReport report{.kind = PublishedReport::Kind::UNAVAILABLE};
-                    fatal_report_failure = execution->report(report); // terminal: trustworthy report unavailable
-                }
-            }
-        } else if (!output) {
-            if (is_cancelled(output.error())) {
-                outcome = ToolCallOutcome::aborted();
-            } else {
-                if (output.error().published_artifacts.empty()) output.error().published_artifacts = loia::move(visible_paths);
-                outcome = ToolCallOutcome::ok(error_envelope(output.error()));
-            }
-        } else {
-            outcome = ToolCallOutcome::ok(loia::move(*output));
-        }
+        auto result = complete_publication(publication, execution, loia::move(output), loia::move(visible_paths));
         publication.release();
-        if (fatal_report_failure) {
-            {
-                auto gate = publication_gate.state.lock();
-                --gate->active_tasks;
-                run->state->state.store(ExecutionState::FINISHED, loia::MemoryOrder::Release);
-            }
-            publication_gate.state_cv.notify_all();
-            if (execution && execution->abort_transport) execution->abort_transport(fatal_report_failure);
-            _Exit(74);
-        }
-        finish_audio_task(*run, loia::move(outcome));
+        finish_audio_task(*run, loia::move(result));
     }
 
     // Session thread, before an export or tool call joins the owner queue: a closing
@@ -596,7 +579,7 @@ struct AsyncSession::Impl {
                                    const loia::Arc<ExportTiming> &timing, loia::TimePoint submitted,
                                    const loia::Optional<loia::Arc<RequestExecution>> &execution) {
         timing->add("owner_dispatch", submitted);
-        Json payload;
+        Result<Json> payload = Json{};
         loia::Vec<loia::String> visible_paths;
         PublicationScope publication;
         auto *exec_ptr = execution ? execution->get() : nullptr;
@@ -608,7 +591,7 @@ struct AsyncSession::Impl {
                 return request_cancel->load(loia::MemoryOrder::Acquire) || stopping.load(loia::MemoryOrder::Acquire) ||
                        publication_gate.closing.load(loia::MemoryOrder::Acquire);
             };
-            auto output = live_export(
+            payload = live_export(
                 document, request, limits, cancelled, submitted, *timing, *runtime,
                 [&](FnRef<bool()> deadline_expired, const Json &success_payload, PublicationReportBounds bounds) {
                     return begin_publication(exec_ptr, publication, deadline, cancelled, deadline_expired, success_payload, bounds);
@@ -617,49 +600,10 @@ struct AsyncSession::Impl {
             if (!visible_paths.empty() && has_test_env("ENGRAVE_MCP_TEST_THROW_DOCUMENT_CALLBACK")) {
                 return loia::Unexpected(HostError{.code = HostErrorCode::ENGINE_FAILURE, .message = "Injected document callback failure"});
             }
-            if (!output) return loia::Unexpected(loia::move(output.error()));
-            payload = loia::move(*output);
             return {};
         });
-        if (publication.active() && exec_ptr && exec_ptr->report) {
-            if (result) {
-                const PublishedReport report{
-                    .kind = PublishedReport::Kind::SUCCESS,
-                    .published_artifacts = loia::Span<const loia::String>(visible_paths.data(), visible_paths.size()),
-                };
-                if (const char *failure = exec_ptr->report(report)) {
-                    return loia::Unexpected(FatalReportFailure{failure});
-                }
-                exec_ptr->mark_report_sent();
-                return ToolCallOutcome::ok(Json{});
-            }
-            if (!is_cancelled(result.error())) {
-                const PublishedReport report{
-                    .kind = PublishedReport::Kind::ERROR,
-                    .error_code = json_enum_name(result.error().code),
-                    .error_message = result.error().message,
-                    .published_artifacts = loia::Span<const loia::String>(visible_paths.data(), visible_paths.size()),
-                };
-                if (const char *failure = exec_ptr->report(report)) {
-                    return loia::Unexpected(FatalReportFailure{failure});
-                }
-                exec_ptr->mark_report_sent();
-                return ToolCallOutcome::ok(Json{});
-            }
-            if (exec_ptr->state.load() == ExecutionState::PUBLISHING) {
-                const PublishedReport report{.kind = PublishedReport::Kind::UNAVAILABLE};
-                if (const char *failure = exec_ptr->report(report)) {
-                    return loia::Unexpected(FatalReportFailure{failure});
-                }
-            }
-            return ToolCallOutcome::aborted();
-        }
-        if (!result) {
-            if (is_cancelled(result.error())) return ToolCallOutcome::aborted();
-            if (result.error().published_artifacts.empty()) result.error().published_artifacts = loia::move(visible_paths);
-            payload = error_envelope(result.error());
-        }
-        return ToolCallOutcome::ok(loia::move(payload));
+        if (!result) payload = loia::Unexpected(loia::move(result.error()));
+        return complete_publication(publication, exec_ptr, loia::move(payload), loia::move(visible_paths));
     }
 
     template <class Function>

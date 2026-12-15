@@ -689,23 +689,22 @@ Json HostApi::edit(const Json &j, const loia::Atomic<bool> *cancelled) {
         }
         const auto mode = args.atomic.value_or(true) ? engrave::EditMode::Atomic : engrave::EditMode::Prefix;
         const CancelPoll cancel{cancelled};
-        auto out = doc.edit(batch->batch, engrave::EditOptions{opt_revision(args.expected_revision), mode, cancel.fn()});
+        auto out = doc.edit(*batch, engrave::EditOptions{opt_revision(args.expected_revision), mode, cancel.fn()});
         if (!out) {
             auto e = api_error(out.error());
-            if (e.op_index) e.op_index = batch->wire_index(*e.op_index);
             e.document = args.document;
             if (e.code == HostErrorCode::REVISION_CONFLICT) {
                 e.current_revision = doc.revision();
             } else if (e.code != HostErrorCode::POISONED) {
-                e.applied = batch->wire_index(out.error().applied_ops.size());
+                e.applied = out.error().applied_ops.size();
             }
             return loia::Unexpected(loia::move(e));
         }
         if (out->rejection) {
             auto e = api_error(out->rejection->error);
             e.document = args.document;
-            e.op_index = batch->wire_index(out->rejection->op_index);
-            e.applied = batch->wire_index(out->applied);
+            e.op_index = out->rejection->op_index;
+            e.applied = out->applied;
             e.revision = out->revision;
             e.counts = EditCounts{out->created.size(), out->removed.size(), out->replaced.size()};
             if (args.include_ids.value_or(false)) {
@@ -715,16 +714,6 @@ Json HostApi::edit(const Json &j, const loia::Atomic<bool> *cancelled) {
             }
             e.diagnostics = loia::move(out->diagnostics);
             return loia::Unexpected(loia::move(e));
-        }
-        if (batch->first_step.size() != batch->batch.ops.size()) {
-            out->applied = batch->wire_index(out->applied);
-            if (args.include_ids.value_or(false)) {
-                for (usize i = 0; i < batch->first_step.size(); ++i) {
-                    const auto step = batch->first_step[i];
-                    if (step != i) out->ops[i] = loia::move(out->ops[step]);
-                }
-                out->ops.resize(batch->first_step.size());
-            }
         }
         auto result = encode(*out, args.include_ids.value_or(false));
         json_set(result, "ok", true);

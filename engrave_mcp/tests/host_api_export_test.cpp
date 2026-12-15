@@ -78,6 +78,29 @@ TEST("HostApiTest/OnlyUncompressedScoreFilesMayExceedTheByteInputLimit") {
     error(api, "score_open", json_obj({{"path", path_text(large)}}), "ResourceLimit");
 }
 
+TEST("HostApi/ExportOptionEligibilityFollowsTheFormatEvenForFalseAndZero") {
+    const auto decode = [](loia::StrView format, const Json &options) {
+        return music::api::decode_export(json_obj({{"document", "doc"}, {"format", format}, {"path", "out"}, {"options", options}}));
+    };
+    const auto midi = json_obj({{"midi_rpns", false}});
+    const auto pages = json_obj({{"first_page", 1}, {"background", false}});
+    const auto png = json_obj({{"transparent", false}, {"dpi", 72}});
+    const auto mix = json_obj({{"master_balance", 0}, {"reverb", false}});
+    CHECK(decode("midi", midi));
+    CHECK(decode("pdf", pages));
+    CHECK(decode("svg", pages));
+    CHECK(decode("png", png));
+    CHECK(decode("flac", mix));
+    CHECK(decode("mxl", music::make_object()));
+    CHECK(!decode("musicxml", midi));
+    CHECK(!decode("measure_positions", pages));
+    CHECK(!decode("svg", png));
+    CHECK(!decode("pdf", json_obj({{"transparent", false}})));
+    CHECK(!decode("midi", mix));
+    CHECK(!decode("mp3", pages));
+    CHECK(decode("pdf", json_obj({{"transparent", nullptr}})));
+}
+
 TEST("HostApi/FailOnLossRequiresNative470") {
     const auto reject = [](loia::StrView format, const Json &options, loia::StrView reason) {
         const auto request =

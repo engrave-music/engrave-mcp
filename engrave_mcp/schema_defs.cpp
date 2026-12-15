@@ -257,7 +257,7 @@ constexpr DefSpec defs[] = {
      [] {
          for (const auto &kind : engrave::mark_vocabulary()) {
              for (const auto &field : kind.fields) {
-                 if (field.name == "begin_hook") return choices(field.tokens);
+                 if (field.kind == engrave::MarkFieldKind::HOOK) return choices(field.tokens);
              }
          }
          loia::unreachable();
@@ -464,25 +464,32 @@ Json fields_op_schema(const OpSpec &spec) {
     return op_object(spec.name, loia::move(props), loia::move(required), spec.doc);
 }
 
-// One add_mark object per writable kind of engrave::mark_vocabulary(), discriminated by its type.
-Json mark_field_schema(const engrave::MarkFieldSpec &field) {
-    if (field.name == "niente") return boolean_schema();
-    if (field.name == "verse") return integer(1, 64);
-    if (field.name == "melisma_ticks") return fraction_ref();
-    if (field.name.ends_with("_hook")) return def("hook");
+Json mark_field_schema(const engrave::MarkFieldSpec &field, loia::Optional<bool> paired) {
+    using enum engrave::MarkFieldKind;
+    switch (field.kind) {
+        case BOOL: return boolean_schema();
+        case VERSE: return field_schema(OpFieldKind::VERSE);
+        case FRACTION: return fraction_ref();
+        case HOOK: return def("hook");
+        case TEXT:
+        case TOKEN:
+        case SYMBOL:
+        case CLEF:
+        case DYNAMIC: break;
+    }
     Json out = text_schema();
     if (!field.tokens.empty()) {
         loia::JsonArray names;
         for (const auto token : field.tokens) {
-            if (field.name != "value" || !dynamic_fragment(token)) names.emplace_back(token);
+            if (field.kind == DYNAMIC && dynamic_fragment(token)) continue;
+            if (paired.has_value() && field.name == "subtype" && two_chord_tremolo(token) != *paired) continue;
+            names.emplace_back(token);
         }
-        if (field.name == "clef") {
-            for (const auto &alias : clef_aliases) names.emplace_back(alias.first);
-        }
+        for (const auto &alias : mark_aliases(field)) names.emplace_back(alias.alias);
         out = make_object();
-        if (field.name == "value") json_set(out, "description", "Pair other-dynamics with custom_text.");
+        if (field.kind == DYNAMIC) json_set(out, "description", "Pair other-dynamics with custom_text.");
         json_set(out, "enum", Json(loia::move(names)));
-    } else if (!field.aliases.empty()) {
+    } else if (field.kind == SYMBOL && !field.aliases.empty()) {
         loia::String doc("A SMuFL name, or");
         for (const auto &alias : field.aliases) loia::format_to(doc, " {}", alias.alias);
         json_set(out, "description", doc);
@@ -491,41 +498,47 @@ Json mark_field_schema(const engrave::MarkFieldSpec &field) {
     return out;
 }
 
+// Separate closed objects make the two tremolo anchor forms mutually exclusive.
+Json mark_branch(const engrave::MarkKindSpec &kind, bool line) {
+    loia::JsonObject props = loia::JsonObject::sorted();
+    loia::JsonArray required;
+    required.emplace_back("op");
+    required.emplace_back("type");
+    props.set("type", const_of(kind.kind));
+    props.set("set", def("set"));
+    if (line) {
+        props.set("start", ref_ref());
+        props.set("end", def("anchor"));
+        required.emplace_back("start");
+        required.emplace_back("end");
+    } else {
+        props.set("at", kind.kind == "barline" ? def("anchor") : ref_ref());
+        required.emplace_back("at");
+    }
+    if (kind.scoped) props.set("scope", def("scope"));
+    if (mark_has_text(kind)) props.set("rich", boolean_schema());
+    loia::Optional<bool> paired;
+    if (kind.anchor_mode == engrave::MarkAnchorMode::TREMOLO) {
+        paired = line;
+        required.emplace_back("subtype");
+    }
+    for (const auto &field : kind.fields) props.set(mark_field_name(field.name), mark_field_schema(field, paired));
+    auto branch = op_object("add_mark", loia::move(props), loia::move(required), nullptr);
+    if (kind.kind == "dynamic") {
+        json_set(branch, "anyOf",
+                 json_array(json_obj({{"required", json_array("value")}}), json_obj({{"required", json_array("custom_text")}})));
+    }
+    return branch;
+}
+
 Json mark_schema() {
     loia::JsonArray kinds;
     for (const auto &kind : engrave::mark_vocabulary()) {
         if (!kind.writable) continue;
-        loia::JsonObject props = loia::JsonObject::sorted();
-        loia::JsonArray required;
-        required.emplace_back("op");
-        required.emplace_back("type");
-        props.set("type", const_of(kind.kind));
-        props.set("set", def("set"));
-        if (mark_takes(kind, "at")) props.set("at", kind.kind == "barline" ? def("anchor") : ref_ref());
-        if (mark_takes(kind, "start")) {
-            props.set("start", ref_ref());
-            props.set("end", def("anchor"));
-        }
-        if (kind.line) {
-            required.emplace_back("start");
-            required.emplace_back("end");
-        } else if (kind.kind != "tremolo") {
-            required.emplace_back("at");
-        }
-        if (mark_takes(kind, "scope")) props.set("scope", def("scope"));
-        if (mark_takes(kind, "rich")) props.set("rich", boolean_schema());
-        for (const auto &field : kind.fields) props.set(mark_field_name(field.name), mark_field_schema(field));
-        if (kind.kind == "tremolo") required.emplace_back("subtype");
-        auto branch = op_object("add_mark", loia::move(props), loia::move(required), nullptr);
-        if (kind.kind == "dynamic") {
-            json_set(branch, "anyOf",
-                     json_array(json_obj({{"required", json_array("value")}}), json_obj({{"required", json_array("custom_text")}})));
-        }
-        kinds.push_back(loia::move(branch));
+        if (kind.anchor_mode != engrave::MarkAnchorMode::LINE) kinds.push_back(mark_branch(kind, false));
+        if (kind.anchor_mode != engrave::MarkAnchorMode::POINT) kinds.push_back(mark_branch(kind, true));
     }
-    loia::JsonObject out = loia::JsonObject::sorted();
-    out.set("anyOf", Json(loia::move(kinds)));
-    return Json(loia::move(out));
+    return json_obj({{"anyOf", Json(loia::move(kinds))}});
 }
 
 Json spec_schema(const OpSpec &spec) { return spec.name == OpTraits<engrave::AddMark>::name ? mark_schema() : fields_op_schema(spec); }
@@ -693,7 +706,7 @@ Json export_track_schema() {
     return described(schema_array(object_from(fields, {"part"})), "Defaults to the first instrument.");
 }
 
-Json export_options_schema() {
+Json export_options_schema(const detail::ExportCapabilities &group) {
     static constexpr FieldSpec fields[] = {
         {"midi_expand_repeats", boolean_schema},
         {"midi_rpns", boolean_schema},
@@ -720,19 +733,37 @@ Json export_options_schema() {
         {"reverb_send", [] { return number_range(0, 1); }},
         {"sample_rate", [] { return integer(1, 384000); }},
     };
-    return described(object_from(fields, {}), "Omitted mix values keep the document's mix (set_mix).");
+    auto props = loia::JsonObject::sorted();
+    for (const auto &field : fields) {
+        if (group.allows(field.key)) props.set(field.key, field.build());
+    }
+    if (props.size() != group.options.size()) loia::panic("missing export option schema");
+    if (group.allows("fail_on_loss")) {
+        static constexpr FieldSpec version[] = {{"native_version", text_schema}};
+        props.set("native_version", const_of("4.70"));
+        return json_obj({{"anyOf", json_array(object_from(version), object_of(loia::move(props), json_array("native_version")))}});
+    }
+    auto options = object_of(loia::move(props), make_array());
+    if (group.allows("tracks")) json_set(options, "description", "Omitted mix values keep the document's mix (set_mix).");
+    return options;
 }
 
 Json score_export_schema() {
     static constexpr FieldSpec fields[] = {
-        {"document", text_schema},
-        {"expected_revision", revision_schema},
-        {"format", enum_choices<detail::ExportFormatWire>},
-        {"path", text_schema},
-        {"excerpt", text_schema},
-        {"options", export_options_schema},
+        {"document", text_schema}, {"expected_revision", revision_schema}, {"format", text_schema}, {"path", text_schema},
+        {"excerpt", text_schema},  {"options", object_type_schema},
     };
-    return object_from(fields, {"document", "format", "path"});
+    auto schema = object_from(fields, {"document", "format", "path"});
+    // The outer object closes the common keys. Each branch narrows only format and options.
+    loia::JsonArray branches;
+    for (const auto &group : detail::export_formats::groups) {
+        loia::JsonArray formats;
+        for (const auto format : group.formats) formats.emplace_back(json_enum_name(format));
+        auto props = json_obj({{"format", json_obj({{"enum", Json(loia::move(formats))}})}, {"options", export_options_schema(group)}});
+        branches.push_back(json_obj({{"properties", loia::move(props)}}));
+    }
+    json_set(schema, "anyOf", Json(loia::move(branches)));
+    return schema;
 }
 
 Json runtime_info_schema() {

@@ -320,6 +320,49 @@ enum struct ExportFormatWire : u8 {
     SEGMENT_POSITIONS,
 };
 
+// Formats in one row accept the same options. Both the decoder and the
+// score_export schema use these rows, including the formats with no options.
+struct ExportCapabilities {
+    loia::Span<const ExportFormatWire> formats;
+    loia::Span<const loia::StrView> options;
+
+    constexpr bool allows(loia::StrView key) const noexcept {
+        for (const auto name : options) {
+            if (name == key) return true;
+        }
+        return false;
+    }
+};
+
+namespace export_formats {
+using F = ExportFormatWire;
+inline constexpr F native[] = {F::MSCZ, F::MSCX};
+inline constexpr F midi[] = {F::MIDI};
+inline constexpr F render[] = {F::PDF, F::SVG};
+inline constexpr F png[] = {F::PNG};
+inline constexpr F audio[] = {F::WAV, F::FLAC, F::OPUS, F::MP3};
+inline constexpr F plain[] = {F::MUSIC_XML, F::MXL, F::MEASURE_POSITIONS, F::SEGMENT_POSITIONS};
+
+inline constexpr loia::StrView native_options[] = {"native_version", "fail_on_loss"};
+inline constexpr loia::StrView midi_options[] = {"midi_expand_repeats", "midi_rpns"};
+inline constexpr loia::StrView render_options[] = {"first_page", "last_page", "background"};
+inline constexpr loia::StrView png_options[] = {"first_page", "last_page", "background", "dpi", "transparent"};
+inline constexpr loia::StrView audio_options[] = {"bitrate_kbps", "bit_depth", "use_repeats", "master_volume_db", "master_balance",
+                                                  "tracks",       "reverb",    "reverb_send", "sample_rate"};
+
+inline constexpr ExportCapabilities groups[] = {{native, native_options}, {midi, midi_options},   {render, render_options},
+                                                {png, png_options},       {audio, audio_options}, {plain, {}}};
+} // namespace export_formats
+
+constexpr const ExportCapabilities &export_capabilities(ExportFormatWire format) noexcept {
+    for (const auto &group : export_formats::groups) {
+        for (const auto candidate : group.formats) {
+            if (candidate == format) return group;
+        }
+    }
+    loia::panic("missing export format capabilities");
+}
+
 struct ScoreExportWire {
     loia::String document{};
     loia::Optional<WireRevision> expected_revision{};
@@ -975,6 +1018,22 @@ struct JsonEnum<music::api::detail::ExportFormatWire> {
         {"segment_positions", F::SEGMENT_POSITIONS},
     }};
 };
+
+static_assert(
+    [] {
+        using F = music::api::detail::ExportFormatWire;
+        for (const auto &[name, format] : JsonEnum<F>::table) {
+            usize matches = 0;
+            for (const auto &group : music::api::detail::export_formats::groups) {
+                for (const auto candidate : group.formats) {
+                    if (candidate == format) ++matches;
+                }
+            }
+            if (matches != 1) return false;
+        }
+        return true;
+    }(),
+    "every export format must have exactly one capability group");
 
 template <>
 struct JsonCodec<music::api::detail::ExportFormatWire> : music::api::detail::WireEnumCodec<music::api::detail::ExportFormatWire> {};
