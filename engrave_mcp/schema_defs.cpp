@@ -575,7 +575,7 @@ Json score_create_schema() {
         {"key", [] { return integer(-7, 7); }},
         {"meter", fraction_ref},
         {"tempo", [] { return field_schema(OpFieldKind::POSITIVE_REAL); }},
-        {"measures", ordinal_schema},
+        {"measures", [] { return integer(1, 1024); }},
     };
     return object_from(fields, {});
 }

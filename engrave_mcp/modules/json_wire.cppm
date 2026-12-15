@@ -1276,7 +1276,7 @@ struct JsonMeta<music::api::detail::args_wire::ScoreCreateArgs> {
                     json_field(&T::subtitle, json_max_chars(music::api::text_max_chars), music::api::detail::xml_text_check),
                     json_field(&T::composer, json_max_chars(music::api::text_max_chars), music::api::detail::xml_text_check),
                     json_field(&T::lyricist, json_max_chars(music::api::text_max_chars), music::api::detail::xml_text_check),
-                    json_field(&T::key, json_range(-7, 7)), json_field(&T::measures, json_range(1, music::max_i32)));
+                    json_field(&T::key, json_range(-7, 7)), json_field(&T::measures, json_range(1, 1024)));
 
     static inline bool validate(const T &v, JsonDecodeError &err) {
         if (v.template_id.has_value() && v.template_path.has_value()) {

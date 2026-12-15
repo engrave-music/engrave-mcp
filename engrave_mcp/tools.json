@@ -71,6 +71,7 @@
           "type": "string"
         },
         "measures": {
+          "maximum": 1024,
           "minimum": 1,
           "type": "integer"
         },
