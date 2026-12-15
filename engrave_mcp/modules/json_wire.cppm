@@ -747,9 +747,31 @@ struct JsonMeta<engrave::AudioTracks> {
     static constexpr auto order = JsonFieldOrder::Sorted;
 };
 
+// Pin v4 wire fields on PropInfo until tool_revision 5 exposes mutation.
 template <>
-struct JsonMeta<engrave::PropInfo> {
-    static constexpr auto order = JsonFieldOrder::Sorted;
+struct JsonCodec<engrave::PropInfo> {
+    static inline Json write_dom(const engrave::PropInfo &p) {
+        JsonArray tokens;
+        tokens.reserve(p.enum_tokens.size());
+        for (const auto &token : p.enum_tokens) tokens.push_back(Json(token));
+        auto enum_str = []<typename E>(E v) -> StrView {
+            for (const auto &[name, val] : JsonEnum<E>::table) {
+                if (val == v) {
+                    return name;
+                }
+            }
+            return {};
+        };
+        JsonObject obj;
+        obj.push_back(String("enum_tokens"), Json(loia::move(tokens)));
+        obj.push_back(String("group"), Json(p.group));
+        obj.push_back(String("kind"), Json(enum_str(p.kind)));
+        obj.push_back(String("link"), Json(p.link));
+        obj.push_back(String("name"), Json(p.name));
+        obj.push_back(String("settable"), Json(p.settable));
+        obj.push_back(String("unit"), Json(enum_str(p.unit)));
+        return Json(loia::move(obj));
+    }
 };
 
 template <>
