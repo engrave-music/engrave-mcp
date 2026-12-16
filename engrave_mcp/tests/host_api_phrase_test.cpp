@@ -184,8 +184,8 @@ TEST("HostApiTest/PhraseAndMarksShareOneAtomicBatch") {
                                            json_obj({{"op", "add_mark"}, {"type", "slur"}, {"start", pos(1)}, {"end", pos(1, "1/2")}})}));
     CHECK(json_at(written, "applied") == 5);
     const auto rev = json_at(written, "revision");
-    const auto summary =
-        music::json_sv(json_at(ok(api, "score_read_music", json_obj({{"document", doc}, {"count", 2}, {"include_ids", true}})), "summary"));
+    const auto read = ok(api, "score_read_music", json_obj({{"document", doc}, {"count", 2}, {"include_ids", true}}));
+    const auto summary = music::json_sv(json_at(read, "summary"));
     static constexpr const char *expected[] = {"inst(s1) @0 mf#", "s1v1 @0 lyric[1] \"glo\"", "s1v1 @1/2 arpeggio(up)", "Slur#"};
     for (const auto *part : expected) CHECK(summary.contains(part), "{}\n{}", part, summary);
 
