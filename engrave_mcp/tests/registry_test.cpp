@@ -235,6 +235,54 @@ TEST("Registry/InvalidUtf8Replacement") {
     }
 }
 
+TEST("Json/MoveMergeTransfersSubtreesAndBoundedIntSizing") {
+    music::Json target = music::json_obj({{"ok", true}, {"shared", "old"}});
+    music::Json source = music::json_obj({
+        {"shared", "new"},
+        {"items", music::json_array(1, 2, 3, 4)},
+        {"nested", music::json_obj({{"a", 10}, {"b", 20}})},
+        {"long_text", loia::String::repeated('x', 128)},
+    });
+    const auto *items_ptr = music::json_at(source, "items").try_array()->data();
+    const auto *nested_ptr = music::json_at(source, "nested").try_object()->data();
+    const auto *text_ptr = music::json_at(source, "long_text").try_string()->data();
+
+    music::json_merge(target, loia::move(source));
+
+    CHECK(music::json_at(target, "ok") == true);
+    CHECK(music::json_at(target, "shared") == "new");
+    REQUIRE(music::json_at(target, "items").try_array() != nullptr);
+    REQUIRE(music::json_at(target, "nested").try_object() != nullptr);
+    REQUIRE(music::json_at(target, "long_text").try_string() != nullptr);
+    CHECK(music::json_at(target, "items").try_array()->data() == items_ptr);
+    CHECK(music::json_at(target, "nested").try_object()->data() == nested_ptr);
+    CHECK(music::json_at(target, "long_text").try_string()->data() == text_ptr);
+
+    // Const lvalue merge deep-copies and preserves source.
+    const music::Json extra = music::json_obj({{"copied", music::json_array(7, 8)}});
+    music::json_merge(target, extra);
+    CHECK(music::json_at(target, "copied") == music::json_at(extra, "copied"));
+    CHECK(music::json_at(target, "copied").try_array()->data() != music::json_at(extra, "copied").try_array()->data());
+
+    // Self-merge and non-object inputs are safe no-ops.
+    const music::Json before_self = target;
+    music::json_merge(target, target);
+    music::json_merge(target, music::json_array(1, 2));
+    CHECK(target == before_self);
+
+    // Bounded integer measurement matches wire size exactly at signed/unsigned extremes.
+    const music::Json ints = music::json_obj({
+        {"min_i64", static_cast<music::i64>(-9223372036854775807LL - 1LL)},
+        {"neg_one", static_cast<music::i64>(-1)},
+        {"zero", static_cast<music::i64>(0)},
+        {"max_i64", static_cast<music::i64>(9223372036854775807LL)},
+        {"max_u64", static_cast<music::u64>(18446744073709551615ULL)},
+    });
+    const auto wire = music::dump_json(ints);
+    REQUIRE(music::dump_json_bounded(ints, wire.size()).value() == wire);
+    CHECK(!music::dump_json_bounded(ints, wire.size() - 1));
+}
+
 TEST("Registry/ToolLookup") {
     CHECK(validate_registry());
     const auto *exporter = find_tool("score_export");

@@ -90,33 +90,138 @@ Result<loia::String> nonce() {
     return result;
 }
 
+struct ElementIdHash {
+    using is_avalanching = void;
+
+    u64 operator()(const engrave::ElementId &id) const noexcept {
+        return loia::hash_combine(loia::Hash<u64>{}(id.hi), loia::Hash<u64>{}(id.lo));
+    }
+};
+
+template <class T, class Pred>
+void keep_if(loia::Vec<T> &vec, Pred &&pred) {
+    usize dst = 0;
+    for (usize i = 0; i < vec.size(); ++i) {
+        if (pred(vec[i])) {
+            if (dst != i) vec[dst] = loia::move(vec[i]);
+            ++dst;
+        }
+    }
+    vec.resize(dst);
+}
+
 // A music window's summary stops on the bar boundary before this many bytes; next_measure resumes after it.
 constexpr usize read_text_budget = 32768;
+constexpr loia::StrView spanner_separator = " \xc2\xb7 ";
+constexpr loia::StrView spanner_heading = "Spanners: ";
+constexpr loia::StrView volta_heading = "Voltas: ";
+// Matches window_print.cpp: line_heading("Spanners:").size() + volta_heading("Voltas:").size() + 1.
+constexpr usize tail_heading_overhead = 9 + 7 + 1;
+
+struct PrintedWindowParts {
+    loia::StrView body;
+    loia::StrView spanners;
+    loia::StrView voltas;
+};
+
+PrintedWindowParts split_window_text(loia::StrView text) noexcept {
+    PrintedWindowParts parts{.body = text};
+    auto take_tail = [&](loia::StrView prefix, loia::StrView &slot) {
+        const auto nl = parts.body.rfind('\n');
+        const auto line = nl ? parts.body.substr(*nl + 1) : parts.body;
+        if (!line.starts_with(prefix)) return;
+        slot = line.substr(prefix.size());
+        parts.body = nl ? parts.body.substr(0, *nl) : loia::StrView{};
+    };
+    take_tail(volta_heading, parts.voltas);
+    take_tail(spanner_heading, parts.spanners);
+    return parts;
+}
+
+usize owned_tail_bytes(const PrintedWindowParts &parts) noexcept {
+    usize bytes = 0;
+    if (!parts.spanners.empty()) bytes += spanner_separator.size() + parts.spanners.size();
+    if (!parts.voltas.empty()) bytes += spanner_separator.size() + parts.voltas.size();
+    return bytes;
+}
+
+void append_tail_items(loia::String &acc, loia::StrView items) {
+    if (items.empty()) return;
+    if (!acc.empty()) acc += spanner_separator;
+    acc += items;
+}
+
+loia::String finish_window_text(loia::String body, loia::StrView spanners, loia::StrView voltas) {
+    if (!spanners.empty()) {
+        body += spanner_heading;
+        body += spanners;
+        body += '\n';
+    }
+    if (!voltas.empty()) {
+        body += volta_heading;
+        body += voltas;
+    }
+    if (body.ends_with('\n')) body.pop_back();
+    return body;
+}
+
+// Lines crossing a chunk boundary occur in both reads; strip them from subsequent chunks before printing or merging.
+void strip_crossing_spans(engrave::MusicWindow &chunk) {
+    if (chunk.measures.empty()) return;
+    const auto first = chunk.measures.front().measure.index;
+    keep_if(chunk.spanners, [&](const engrave::Mark &line) { return line.start.at.measure_index >= first; });
+    keep_if(chunk.voltas, [&](const engrave::VoltaMusic &volta) { return volta.start.measure_index >= first; });
+}
 
 // Engine reads are capped at 128 bars. A sparse page can span several reads.
-// Lines crossing a chunk boundary occur in both reads, so keep them only once.
 void append_music(engrave::MusicWindow &window, engrave::MusicWindow chunk) {
     if (window.measures.empty()) {
         window = loia::move(chunk);
         return;
     }
-    const auto first = chunk.measures.front().measure.index;
+    window.measures.reserve(window.measures.size() + chunk.measures.size());
     for (auto &bar : chunk.measures) window.measures.push_back(loia::move(bar));
+    window.tuplets.reserve(window.tuplets.size() + chunk.tuplets.size());
     for (auto &tuplet : chunk.tuplets) window.tuplets.push_back(loia::move(tuplet));
-    for (auto &line : chunk.spanners) {
-        if (line.start.at.measure_index >= first) window.spanners.push_back(loia::move(line));
+    window.spanners.reserve(window.spanners.size() + chunk.spanners.size());
+    for (auto &line : chunk.spanners) window.spanners.push_back(loia::move(line));
+    window.voltas.reserve(window.voltas.size() + chunk.voltas.size());
+    for (auto &volta : chunk.voltas) window.voltas.push_back(loia::move(volta));
+}
+
+// Restricts an already-read window to bars strictly before `next_measure` without re-reading the document.
+void trim_window(engrave::MusicWindow &window, i32 next_measure) {
+    while (!window.measures.empty() && window.measures.back().measure.index >= next_measure) {
+        window.measures.pop_back();
     }
-    for (auto &volta : chunk.voltas) {
-        if (volta.start.measure_index >= first) window.voltas.push_back(loia::move(volta));
+    if (!window.tuplets.empty()) {
+        HashSet<engrave::ElementId, ElementIdHash> used;
+        for (const auto &bar : window.measures) {
+            for (const auto &voice : bar.voices) {
+                for (const auto &event : voice.events) {
+                    for (const auto id : event.tuplet_path) used.insert(id);
+                }
+            }
+        }
+        keep_if(window.tuplets, [&](const engrave::TupletMusic &tuplet) { return used.contains(tuplet.id); });
     }
+    keep_if(window.spanners, [&](const engrave::Mark &line) { return line.start.at.measure_index < next_measure; });
+    keep_if(window.voltas, [&](const engrave::VoltaMusic &volta) { return volta.start.measure_index < next_measure; });
 }
 
 Result<engrave::MusicWindow> read_window(const engrave::Document &doc, const loia::String &token, engrave::MusicRange range, bool ids,
-                                         engrave::WindowText *text) {
+                                         engrave::WindowText &text) {
     engrave::MusicWindow window;
     loia::Optional<usize> end;
     if (!range.clamp_to_score_end) end = static_cast<usize>(range.first_measure) + range.measure_count;
     range.measure_count = loia::min(range.measure_count, window_max_measures);
+
+    loia::String acc_body;
+    loia::String acc_spanners;
+    loia::String acc_voltas;
+    usize acc_tail = 0;
+    bool have_parts = false;
+
     for (;;) {
         auto chunk = doc.read_music(range);
         // A dense passage can hit the engine row limit before the text budget.
@@ -124,19 +229,94 @@ Result<engrave::MusicWindow> read_window(const engrave::Document &doc, const loi
             range.measure_count /= 2;
             chunk = doc.read_music(range);
         }
-        if (!chunk) return document_error(chunk.error(), token);
-        const bool at_end = chunk->measures.size() < static_cast<usize>(range.measure_count);
-        append_music(window, loia::move(*chunk));
-        if (text) *text = engrave::print_window(window, {.ids = ids, .max_bytes = read_text_budget});
-        if (at_end || (text && text->next_measure)) break;
-        if (!end) {
-            LOIA_TRY_LET(auto bars, unwrap_doc(doc.measure_ids(range.score), token));
-            end = bars.size();
+        if (!chunk) {
+            // When clamping to score end, reaching an exact chunk boundary at EOF avoids reading measure_ids.
+            if (!end && !window.measures.empty() && chunk.error().code == engrave::ErrorCode::INVALID_ARGUMENT &&
+                chunk.error().reason == engrave::Reason::INDEX_OUT_OF_RANGE && chunk.error().range &&
+                chunk.error().range->kind == engrave::IndexRange::Kind::MEASURE) {
+                break;
+            }
+            return document_error(chunk.error(), token);
         }
-        range.first_measure = window.measures.back().measure.index + 1;
-        const auto next = static_cast<usize>(range.first_measure);
-        if (next >= *end) break;
-        range.measure_count = static_cast<i32>(loia::min<usize>(range.measure_count, *end - next));
+
+        const bool at_end = chunk->measures.size() < static_cast<usize>(range.measure_count);
+        const bool first_chunk = window.measures.empty();
+
+        if (first_chunk) {
+            auto piece = engrave::print_window(*chunk, {.ids = ids, .max_bytes = read_text_budget});
+            append_music(window, loia::move(*chunk));
+            const auto next = static_cast<usize>(window.measures.back().measure.index) + 1;
+            if (at_end || piece.next_measure.has_value() || (end && next >= *end)) {
+                text = loia::move(piece);
+                return window;
+            }
+            const auto parts = split_window_text(piece.text.view());
+            acc_body.reserve(loia::min<usize>(read_text_budget + 1024, parts.body.size() * 2 + 64));
+            acc_body.append(parts.body);
+            acc_body.push_back('\n');
+            append_tail_items(acc_spanners, parts.spanners);
+            append_tail_items(acc_voltas, parts.voltas);
+            const usize owned = owned_tail_bytes(parts);
+            if (owned > 0) acc_tail = tail_heading_overhead + owned;
+            have_parts = true;
+            range.first_measure = static_cast<i32>(next);
+            if (end) range.measure_count = static_cast<i32>(loia::min<usize>(range.measure_count, *end - next));
+            continue;
+        }
+
+        const i32 chunk_first = chunk->measures.front().measure.index;
+        strip_crossing_spans(*chunk);
+        chunk->score.excerpt = loia::nullopt;
+        chunk->staves.clear();
+
+        if (acc_body.size() + acc_tail >= read_text_budget) {
+            text.text = finish_window_text(loia::move(acc_body), acc_spanners.view(), acc_voltas.view());
+            text.next_measure = chunk_first;
+            return window;
+        }
+        const usize rem = read_text_budget - acc_body.size() - acc_tail;
+        const bool has_new_spans = !chunk->spanners.empty() || !chunk->voltas.empty();
+        const bool exact_budget = !has_new_spans || acc_tail == 0;
+        const usize piece_limit = exact_budget ? rem : rem + tail_heading_overhead;
+
+        auto piece = engrave::print_window(*chunk, {.ids = ids, .max_bytes = piece_limit});
+        const auto parts = split_window_text(piece.text.view());
+        const usize piece_owned = owned_tail_bytes(parts);
+        const usize delta_tail = piece_owned > 0 ? ((acc_tail == 0 ? tail_heading_overhead : 0) + piece_owned) : 0;
+
+        if (!exact_budget && (piece.next_measure.has_value() || parts.body.size() + 1 + delta_tail > rem)) {
+            append_music(window, loia::move(*chunk));
+            text = engrave::print_window(window, {.ids = ids, .max_bytes = read_text_budget});
+            return window;
+        }
+
+        const bool only_first_bar_printed = chunk->measures.size() == 1 || (piece.next_measure && *piece.next_measure == chunk_first + 1);
+        if (only_first_bar_printed && parts.body.size() + 1 + delta_tail > rem) {
+            text.text = finish_window_text(loia::move(acc_body), acc_spanners.view(), acc_voltas.view());
+            text.next_measure = chunk_first;
+            return window;
+        }
+
+        acc_body.append(parts.body);
+        acc_body.push_back('\n');
+        append_tail_items(acc_spanners, parts.spanners);
+        append_tail_items(acc_voltas, parts.voltas);
+        acc_tail += delta_tail;
+        append_music(window, loia::move(*chunk));
+
+        if (at_end || piece.next_measure.has_value()) {
+            text.text = finish_window_text(loia::move(acc_body), acc_spanners.view(), acc_voltas.view());
+            text.next_measure = piece.next_measure;
+            return window;
+        }
+        const auto next = static_cast<usize>(window.measures.back().measure.index) + 1;
+        if (end && next >= *end) break;
+        range.first_measure = static_cast<i32>(next);
+        if (end) range.measure_count = static_cast<i32>(loia::min<usize>(range.measure_count, *end - next));
+    }
+
+    if (have_parts) {
+        text.text = finish_window_text(loia::move(acc_body), acc_spanners.view(), acc_voltas.view());
     }
     return window;
 }
@@ -308,7 +488,7 @@ Result<Json> build_runtime_info(engrave::Engine &engine, ExportLimits limits, co
                                                  {"deadline_ms", limits.deadline.as_ms()},
                                                  {"cancellation", "cooperative"},
                                                  {"transport_request_bytes", transport_request_limit}})}});
-    json_merge(result, catalog);
+    json_merge(result, loia::move(catalog));
     return result;
 }
 } // namespace
@@ -648,18 +828,17 @@ Json HostApi::read_music(const Json &j) {
                 for (const auto &v : *args.voices) range.voices.push_back(v.value - 1);
             }
             engrave::WindowText text;
-            LOIA_TRY_LET(auto window, read_window(doc, args.document, range, ids, &text));
+            LOIA_TRY_LET(auto window, read_window(doc, args.document, range, ids, text));
             if (text.next_measure && format != ReadFormat::TEXT) {
-                // Re-read only the printed bars so tuplets and lines match the text exactly.
-                range.measure_count = *text.next_measure - range.first_measure;
-                range.clamp_to_score_end = false;
-                LOIA_TRY_ASSIGN(window, read_window(doc, args.document, range, ids, nullptr));
+                trim_window(window, *text.next_measure);
             }
             Json out = json_obj({{"ok", true},
                                  {"revision", revision_json(window.revision)},
                                  {"score", window.score.excerpt ? "excerpt" : "master"},
                                  {"excerpt", window.score.excerpt ? Json(engrave::to_string(*window.score.excerpt)) : Json(nullptr)}});
-            if (format != ReadFormat::EVENTS) json_set(out, "summary", replace_invalid_utf8(text.text));
+            if (format != ReadFormat::EVENTS) {
+                json_set(out, "summary", valid_utf8(text.text) ? loia::move(text.text) : replace_invalid_utf8(text.text));
+            }
             if (format != ReadFormat::TEXT) json_merge(out, music_events(window, ids));
             if (format == ReadFormat::EVENTS) {
                 json_set(out, "summary",

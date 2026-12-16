@@ -1058,3 +1058,169 @@ TEST("HostApiTest/ReadMusicRepeatHeaderSignatureOffsetHyphenatedBarlinesAndTrans
     REQUIRE(rev_end != nullptr);
     REQUIRE(dbl_heavy != nullptr);
 }
+
+TEST("HostApiTest/ReadWindowBudgetFillParityAcrossChunksSpansVoltasAndTuplets") {
+    HostApiTest fx;
+    auto &api = fx.session();
+
+    // 1. Exact 128-bar chunk boundary with omitted count stops cleanly at EOF.
+    {
+        const auto doc = json_at(ok(api, "score_create", json_obj({{"measures", 128}})), "document");
+        const auto page = ok(api, "score_read_music", json_obj({{"document", doc}, {"format", "both"}}));
+        REQUIRE(page["measures"].size() == 128u);
+        CHECK(!page.contains("next_measure"));
+        CHECK(page["summary"].str_or().contains("Bar 128"));
+    }
+
+    // 2. Sparse multi-chunk score with spanners and voltas in both chunks and crossing bar 128.
+    {
+        const auto doc = json_at(ok(api, "score_create", json_obj({{"measures", 200}})), "document");
+        ok(api, "score_edit",
+           edit_ops(doc,
+                    {json_obj({{"op", "add_mark"}, {"type", "hairpin"}, {"subtype", "crescendo"}, {"start", pos(10)}, {"end", 12}}),
+                     json_obj({{"op", "add_mark"}, {"type", "hairpin"}, {"subtype", "diminuendo"}, {"start", pos(127)}, {"end", 130}}),
+                     json_obj({{"op", "add_mark"}, {"type", "hairpin"}, {"subtype", "crescendo"}, {"start", pos(180)}, {"end", 184}}),
+                     json_obj({{"op", "add_volta"}, {"first_measure", 4}, {"last_measure", 5}, {"endings", music::json_array(1)}}),
+                     json_obj({{"op", "add_volta"}, {"first_measure", 150}, {"last_measure", 152}, {"endings", music::json_array(2)}})}));
+        const auto page_both = ok(api, "score_read_music", json_obj({{"document", doc}, {"format", "both"}}));
+        const auto page_text = ok(api, "score_read_music", json_obj({{"document", doc}, {"format", "text"}}));
+        const auto page_events = ok(api, "score_read_music", json_obj({{"document", doc}, {"format", "events"}}));
+        CHECK(!page_both.contains("next_measure"));
+        CHECK(json_at(page_both, "summary") == json_at(page_text, "summary"));
+        CHECK(json_at(page_both, "measures").size() == 200u);
+        CHECK(json_at(page_both, "spanners").size() == 3u);
+        CHECK(json_at(page_both, "voltas").size() == 2u);
+        CHECK(json_at(page_events, "measures") == json_at(page_both, "measures"));
+        CHECK(json_at(page_events, "spanners") == json_at(page_both, "spanners"));
+        CHECK(json_at(page_events, "voltas") == json_at(page_both, "voltas"));
+
+        // Compare against direct two-chunk merge + whole-window print_window.
+        REQUIRE(api.with_document(music::json_sv(doc), {}, [&](engrave::Document &d) -> music::api::Result<void> {
+            auto c1 = d.read_music({.first_measure = 0, .measure_count = 128});
+            auto c2 = d.read_music({.first_measure = 128, .measure_count = 72});
+            if (!c1) return loia::Unexpected(music::api::api_error(c1.error()));
+            if (!c2) return loia::Unexpected(music::api::api_error(c2.error()));
+            for (auto &bar : c2->measures) c1->measures.push_back(loia::move(bar));
+            for (auto &t : c2->tuplets) c1->tuplets.push_back(loia::move(t));
+            for (auto &s : c2->spanners) {
+                if (s.start.at.measure_index >= 128) c1->spanners.push_back(loia::move(s));
+            }
+            for (auto &v : c2->voltas) {
+                if (v.start.measure_index >= 128) c1->voltas.push_back(loia::move(v));
+            }
+            const auto whole = engrave::print_window(*c1, {.ids = false, .max_bytes = 32768});
+            CHECK(!whole.next_measure.has_value());
+            CHECK(page_both["summary"].str_or() == whole.text.view());
+            return {};
+        }));
+    }
+
+    // 3. Populated 256-bar 4-part score truncating mid-chunk-2 with tuplets, spanners, and voltas
+    // both before and after next_measure.
+    {
+        const auto doc =
+            json_at(ok(api, "score_create",
+                       json_obj({{"parts", music::json_array("violin", "violin", "viola", "violoncello")}, {"measures", 256}})),
+                    "document");
+        loia::String bar_pattern;
+        for (int i = 0; i < 16; ++i) {
+            if (i) bar_pattern += " ";
+            bar_pattern += "C4:1/4 D4:1/4 E4:1/4 F4:1/4";
+        }
+        Json ops = music::make_array();
+        for (int staff = 1; staff <= 4; ++staff) {
+            for (int bar = 1; bar <= 256; bar += 16) {
+                music::json_push(ops,
+                                 json_obj({{"op", "write_phrase"},
+                                           {"lanes", music::json_array(json_obj(
+                                                         {{"measure", bar}, {"staff", staff}, {"voice", 1}, {"content", bar_pattern}}))}}));
+            }
+        }
+        // Tuplet before truncation and tuplet after truncation (bar 240).
+        music::json_push(
+            ops,
+            json_obj(
+                {{"op", "write_phrase"},
+                 {"lanes",
+                  music::json_array(json_obj(
+                      {{"measure", 2}, {"staff", 1}, {"voice", 1}, {"content", "3:2(C4:1/8 D4:1/8 E4:1/8) F4:1/4 G4:1/4 A4:1/4"}}))}}));
+        music::json_push(
+            ops,
+            json_obj(
+                {{"op", "write_phrase"},
+                 {"lanes",
+                  music::json_array(json_obj(
+                      {{"measure", 240}, {"staff", 1}, {"voice", 1}, {"content", "3:2(G4:1/8 A4:1/8 B4:1/8) C5:1/4 D5:1/4 E5:1/4"}}))}}));
+        // Spanners and voltas in chunk 1, chunk 2 before cutoff, and chunk 2 after cutoff.
+        music::json_push(ops, json_obj({{"op", "add_mark"}, {"type", "hairpin"}, {"subtype", "crescendo"}, {"start", pos(1)}, {"end", 3}}));
+        music::json_push(ops,
+                         json_obj({{"op", "add_mark"}, {"type", "hairpin"}, {"subtype", "diminuendo"}, {"start", pos(140)}, {"end", 145}}));
+        music::json_push(ops,
+                         json_obj({{"op", "add_mark"}, {"type", "hairpin"}, {"subtype", "crescendo"}, {"start", pos(240)}, {"end", 245}}));
+        music::json_push(ops,
+                         json_obj({{"op", "add_volta"}, {"first_measure", 10}, {"last_measure", 11}, {"endings", music::json_array(1)}}));
+        music::json_push(ops,
+                         json_obj({{"op", "add_volta"}, {"first_measure", 242}, {"last_measure", 243}, {"endings", music::json_array(2)}}));
+        REQUIRE(json_at(api.edit(json_obj({{"document", doc}, {"ops", loia::move(ops)}})), "ok") == true);
+
+        const auto p_text = ok(api, "score_read_music", json_obj({{"document", doc}, {"format", "text"}}));
+        const auto p_events = ok(api, "score_read_music", json_obj({{"document", doc}, {"format", "events"}}));
+        const auto p_both = ok(api, "score_read_music", json_obj({{"document", doc}, {"format", "both"}}));
+
+        REQUIRE(p_text.contains("next_measure"));
+        CHECK(json_at(p_events, "next_measure") == json_at(p_text, "next_measure"));
+        CHECK(json_at(p_both, "next_measure") == json_at(p_text, "next_measure"));
+        CHECK(json_at(p_both, "summary") == json_at(p_text, "summary"));
+        CHECK(json_at(p_events, "measures") == json_at(p_both, "measures"));
+        CHECK(json_at(p_events, "tuplets") == json_at(p_both, "tuplets"));
+        CHECK(json_at(p_events, "spanners") == json_at(p_both, "spanners"));
+        CHECK(json_at(p_events, "voltas") == json_at(p_both, "voltas"));
+
+        const int next_bar = json_as<int>(json_at(p_both, "next_measure"));
+        REQUIRE(next_bar > 129);
+        REQUIRE(next_bar < 240);
+        CHECK(json_at(p_both, "measures").size() == static_cast<loia::usize>(next_bar - 1));
+        CHECK(json_at(p_both, "tuplets").size() == 1u);
+        CHECK(json_at(p_both, "spanners").size() == 2u);
+        CHECK(json_at(p_both, "voltas").size() == 1u);
+
+        // Verify exact match against direct doc.read_music on [0, next_bar - 1) and whole-window print_window.
+        REQUIRE(api.with_document(music::json_sv(doc), {}, [&](engrave::Document &d) -> music::api::Result<void> {
+            auto c1 = d.read_music({.first_measure = 0, .measure_count = 128});
+            auto c2 = d.read_music({.first_measure = 128, .measure_count = 128});
+            if (!c1) return loia::Unexpected(music::api::api_error(c1.error()));
+            if (!c2) return loia::Unexpected(music::api::api_error(c2.error()));
+            for (auto &bar : c2->measures) c1->measures.push_back(loia::move(bar));
+            for (auto &t : c2->tuplets) c1->tuplets.push_back(loia::move(t));
+            for (auto &s : c2->spanners) {
+                if (s.start.at.measure_index >= 128) c1->spanners.push_back(loia::move(s));
+            }
+            for (auto &v : c2->voltas) {
+                if (v.start.measure_index >= 128) c1->voltas.push_back(loia::move(v));
+            }
+            const auto whole = engrave::print_window(*c1, {.ids = false, .max_bytes = 32768});
+            CHECK(whole.next_measure.has_value());
+            if (whole.next_measure) CHECK(*whole.next_measure + 1 == next_bar);
+            CHECK(p_both["summary"].str_or() == whole.text.view());
+
+            auto r1 = d.read_music({.first_measure = 0, .measure_count = 128});
+            auto r2 = d.read_music({.first_measure = 128, .measure_count = next_bar - 1 - 128});
+            if (!r1) return loia::Unexpected(music::api::api_error(r1.error()));
+            if (!r2) return loia::Unexpected(music::api::api_error(r2.error()));
+            for (auto &bar : r2->measures) r1->measures.push_back(loia::move(bar));
+            for (auto &t : r2->tuplets) r1->tuplets.push_back(loia::move(t));
+            for (auto &s : r2->spanners) {
+                if (s.start.at.measure_index >= 128) r1->spanners.push_back(loia::move(s));
+            }
+            for (auto &v : r2->voltas) {
+                if (v.start.measure_index >= 128) r1->voltas.push_back(loia::move(v));
+            }
+            const auto expected = music::api::music_events(*r1, false);
+            CHECK(json_at(p_both, "measures") == json_at(expected, "measures"));
+            CHECK(json_at(p_both, "tuplets") == json_at(expected, "tuplets"));
+            CHECK(json_at(p_both, "spanners") == json_at(expected, "spanners"));
+            CHECK(json_at(p_both, "voltas") == json_at(expected, "voltas"));
+            return {};
+        }));
+    }
+}

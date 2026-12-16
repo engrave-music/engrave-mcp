@@ -96,8 +96,17 @@ inline void json_erase(Json &object, loia::StrView key) {
 inline void json_merge(Json &target, const Json &source) {
     auto *dst = target.try_object();
     const auto *src = source.try_object();
-    if (!dst || !src) return;
+    if (!dst || !src || dst == src) return;
+    dst->reserve(dst->size() + src->size());
     for (const auto &[key, value] : *src) dst->set(key.view(), value);
+}
+
+inline void json_merge(Json &target, Json &&source) {
+    auto *dst = target.try_object();
+    auto *src = source.try_object();
+    if (!dst || !src || dst == src) return;
+    dst->reserve(dst->size() + src->size());
+    for (auto &[key, value] : *src) dst->set(key.view(), loia::move(value));
 }
 
 // Repair emits one U+FFFD per maximal invalid subsequence.

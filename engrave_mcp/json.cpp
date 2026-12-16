@@ -74,7 +74,26 @@ bool measure_json(const Json &value, JsonSizeBudget &budget) {
     }
     if (value.is_null()) return budget.consume(4);
     if (value.is_bool()) return budget.consume(value.bool_or() ? 4 : 5);
-    // Delegate numeric formatting (including non-finite doubles) to the wire writer.
+    if (value.is_int()) {
+        const i64 v = *value.try_int<i64>();
+        usize digits = v < 0 ? 1 : 0;
+        u64 mag = v < 0 ? (u64{0} - static_cast<u64>(v)) : static_cast<u64>(v);
+        do {
+            ++digits;
+            mag /= 10;
+        } while (mag != 0);
+        return budget.consume(digits);
+    }
+    if (value.is_uint()) {
+        usize digits = 0;
+        u64 mag = *value.try_int<u64>();
+        do {
+            ++digits;
+            mag /= 10;
+        } while (mag != 0);
+        return budget.consume(digits);
+    }
+    // Delegate floating-point formatting (including non-finite doubles) to the wire writer.
     return budget.consume(music::dump_json(value).size());
 }
 } // namespace
