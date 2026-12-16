@@ -71,6 +71,29 @@ class RepoRulesTest(unittest.TestCase):
             self.assertEqual(len(errors), 3, errors)
             self.assertTrue(all(":2: forbidden 'const_cast'" in error for error in errors))
 
+    def test_raw_new_and_delete_rejected_while_defaulted_delete_accepted(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            native = Path(directory) / "engrave_mcp"
+            native.mkdir()
+            (native / "ok.h").write_text(
+                "#pragma once\n"
+                "struct Handle {\n"
+                "    Handle(const Handle &) = delete;\n"
+                "    Handle &operator=(const Handle &) = /* split */\n        delete;\n"
+                "    void delete_entry();\n"
+                '    const char *doc = "new T; delete p;"; // new T; delete p;\n'
+                "};\n",
+                encoding="utf-8",
+            )
+            (native / "bad_new.cpp").write_text("void f() { auto *p = new int(1); }\n", encoding="utf-8")
+            (native / "bad_delete.cpp").write_text("void f(int *p) { delete p; }\n", encoding="utf-8")
+            (native / "bad_delete_array.cpp").write_text("void f(int *p) { delete[] p; }\n", encoding="utf-8")
+            errors = audit_cpp_tree(native)
+            self.assertEqual(len(errors), 3, errors)
+            self.assertTrue(any("bad_new.cpp:1: forbidden raw 'new'" in e for e in errors), errors)
+            self.assertTrue(any("bad_delete.cpp:1: forbidden raw 'delete'" in e for e in errors), errors)
+            self.assertTrue(any("bad_delete_array.cpp:1: forbidden raw 'delete'" in e for e in errors), errors)
+
     def test_cpp_rules_reject_violations(self) -> None:
         cases = {
             "missing_pragma_once.h": "struct A {};\n",
