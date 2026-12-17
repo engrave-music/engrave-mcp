@@ -34,6 +34,7 @@ TEST("HostApiTest/RuntimeOperationExamplesDecodeAndAddAnArticulation") {
     catalogue.properties.insert_or_assign(loia::String("visible"), engrave::ValueKind::BOOL);
     catalogue.properties.insert_or_assign(loia::String("text"), engrave::ValueKind::STRING);
     catalogue.styles.insert_or_assign(loia::String("pageWidth"), engrave::ValueKind::REAL);
+    // Default runtime(scope: "ops") returns a compact index (< 6 KB) without full schemas or examples.
     const auto ops_resp = ok(api, "runtime", json_obj({{"scope", "ops"}}));
     CHECK(ops_resp.size() == 3u, "{}", music::dump_json(ops_resp));
     CHECK(json_at(ops_resp, "scope") == "ops");
@@ -41,7 +42,22 @@ TEST("HostApiTest/RuntimeOperationExamplesDecodeAndAddAnArticulation") {
     CHECK(!ops_resp.contains("assets"));
     CHECK(!ops_resp.contains("limits"));
     CHECK(!ops_resp.contains("documents"));
-    const auto ops = ops_resp["ops"].elements();
+    CHECK(music::dump_json(ops_resp).size() < 6144u, "compact ops index size={}", music::dump_json(ops_resp).size());
+    const auto compact_ops = ops_resp["ops"].elements();
+    CHECK(compact_ops.size() == music::api::edit_op_specs.size());
+    for (const auto &spec : music::api::edit_op_specs) {
+        const auto same_op = [&](const Json &entry) { return json_at(entry, "op") == spec.name; };
+        const auto entry = loia::find_if(compact_ops.begin(), compact_ops.end(), same_op);
+        REQUIRE(entry != compact_ops.end(), "{}", spec.name);
+        CHECK(entry->contains("fields"), "{}", spec.name);
+        CHECK(entry->contains("required"), "{}", spec.name);
+        CHECK(!entry->contains("schema"), "{}", spec.name);
+        CHECK(!entry->contains("example"), "{}", spec.name);
+    }
+
+    // include_schemas: true returns full schemas and examples for every published operation.
+    const auto full_ops_resp = ok(api, "runtime", json_obj({{"scope", "ops"}, {"include_schemas", true}}));
+    const auto ops = full_ops_resp["ops"].elements();
     // Each published operation appears once under its tool, and its example decodes back to that operation.
     loia::usize published = 0;
     for (const auto &spec : music::api::edit_op_specs) {
@@ -51,74 +67,57 @@ TEST("HostApiTest/RuntimeOperationExamplesDecodeAndAddAnArticulation") {
         const auto entry = loia::find_if(ops.begin(), ops.end(), same_op);
         REQUIRE(entry != ops.end(), "{}", spec.name);
         CHECK(json_at(*entry, "tool") == "score_edit");
-        CHECK((spec.name == "add_mark" ||
-               json_at(json_at(json_at(*entry, "schema"), "properties"), "op") == json_obj({{"const", spec.name}})));
+        CHECK(json_at(json_at(json_at(*entry, "schema"), "properties"), "op") == json_obj({{"const", spec.name}}));
         const auto decoded = decode_ops(music::json_array({json_at(*entry, "example")}), catalogue);
         REQUIRE(decoded, "{}: {}", spec.name, decoded.error().message);
         CHECK(music::api::op_name(decoded->ops[0]) == spec.name);
     }
     CHECK(ops.size() == published);
-    // add_mark publishes engrave::mark_vocabulary(): one object per writable kind and anchor form.
-    const auto mark = json_at(ok(api, "runtime", json_obj({{"scope", "ops"}, {"op", "add_mark"}})), "ops");
+    // add_mark publishes a compact 1-branch schema plus a structured mark_kinds catalogue (< 5 KB total).
+    const auto mark_resp = ok(api, "runtime", json_obj({{"scope", "ops"}, {"op", "add_mark"}}));
+    CHECK(music::dump_json(mark_resp).size() < 5120u, "add_mark catalogue size={}", music::dump_json(mark_resp).size());
+    const auto mark = json_at(mark_resp, "ops");
     REQUIRE(mark.size() == 1u);
-    const auto &kinds = json_at(json_at(mark[0], "schema"), "anyOf");
-    const auto kind = [&](loia::StrView name) -> const Json & {
-        for (const auto &k : kinds.elements()) {
-            if (json_at(json_at(json_at(k, "properties"), "type"), "const") == name) return k;
-        }
-        music::test_fatal(loia::format("add_mark kind {} missing", name));
-    };
-    const auto tokens = [&](loia::StrView name, loia::StrView field) -> const Json & {
-        return json_at(json_at(json_at(kind(name), "properties"), field), "enum");
-    };
-    CHECK(kinds.size() == 18u);
-    for (const auto &k : kinds.elements()) {
-        CHECK(json_at(json_at(json_at(k, "properties"), "type"), "const") != "lyric");
-    }
-    CHECK(json_at(kind("barline"), "required") == music::json_array({"op", "type", "at"}));
-    CHECK(json_at(kind("slur"), "required") == music::json_array({"op", "type", "start", "end"}));
+    const auto &mark_schema = json_at(mark[0], "schema");
+    CHECK(!mark_schema.contains("anyOf"));
+    CHECK(json_at(mark_schema, "$defs").contains("anchor"));
+    const auto &mark_kinds = json_at(mark[0], "mark_kinds");
+    CHECK(mark_kinds.size() == 17u, "{}", music::dump_json(mark_kinds));
+    CHECK(!mark_kinds.contains("lyric"));
+    CHECK(!mark_kinds.contains("line"));
+    CHECK(json_at(json_at(mark_kinds, "barline"), "anchor") == "point");
+    CHECK(json_at(json_at(mark_kinds, "slur"), "anchor") == "span");
+    CHECK(json_at(json_at(mark_kinds, "tremolo"), "anchor") == "point|span");
+    CHECK(json_at(json_at(mark_kinds, "dynamic"), "scope") == true);
 
     static constexpr const char *barlines[] = {"end", "double_heavy", "reverse_end"};
     for (const auto *token : barlines) {
-        const auto list = tokens("barline", "subtype").elements();
+        const auto list = json_at(json_at(json_at(mark_kinds, "barline"), "fields"), "subtype").elements();
         CHECK(loia::find(list.begin(), list.end(), Json(loia::StrView(token))) != list.end(), "{}", token);
     }
-    // dynamic detailed schema omits the internal "other-dynamics" sentinel and inner anyOf, and exposes custom_text.
+    // dynamic omits the internal "other-dynamics" sentinel and exposes custom_text.
     {
-        const auto &dyn = kind("dynamic");
-        CHECK(!dyn.contains("anyOf"));
-        const auto dyn_values = tokens("dynamic", "value").elements();
+        const auto &dyn_fields = json_at(json_at(mark_kinds, "dynamic"), "fields");
+        const auto dyn_values = json_at(dyn_fields, "value").elements();
         CHECK(loia::find(dyn_values.begin(), dyn_values.end(), Json("other-dynamics")) == dyn_values.end());
-        CHECK(json_at(dyn, "properties").contains("custom_text"));
+        CHECK(json_at(dyn_fields, "custom_text") == "str");
     }
-    // clef detailed schema publishes the compact common clef list.
+    // clef publishes the compact common clef list.
     {
-        const auto clefs = tokens("clef", "clef").elements();
+        const auto clefs = json_at(json_at(json_at(mark_kinds, "clef"), "fields"), "clef").elements();
         for (const auto *c : loia::Array{"treble", "bass", "alto", "tenor", "G", "F", "C3", "C4", "PERC", "TAB"}) {
             CHECK(loia::find(clefs.begin(), clefs.end(), Json(loia::StrView(c))) != clefs.end(), "{}", c);
         }
     }
-    loia::usize tremolo_tokens = 0;
-    for (const auto &branch : kinds.elements()) {
-        const auto &props = json_at(branch, "properties");
-        if (json_at(props["type"], "const") != "tremolo") continue;
-        const bool paired = props.contains("start");
-        CHECK(props.contains("end") == paired);
-        CHECK(props.contains("at") != paired);
-        CHECK(json_at(branch, "required") ==
-              (paired ? music::json_array({"op", "type", "start", "end", "subtype"}) : music::json_array({"op", "type", "at", "subtype"})));
-        for (const auto &token : props["subtype"]["enum"].elements()) {
-            CHECK(music::json_sv(token).starts_with('c') == paired);
-            ++tremolo_tokens;
-        }
+    CHECK(json_at(json_at(json_at(mark_kinds, "tremolo"), "fields"), "subtype").size() == 13u);
+    {
+        const auto artics = json_at(json_at(json_at(mark_kinds, "articulation"), "fields"), "symbol").elements();
+        CHECK(loia::find(artics.begin(), artics.end(), Json("staccato")) != artics.end());
+        CHECK(loia::find(artics.begin(), artics.end(), Json("<smufl>")) != artics.end());
     }
-    CHECK(tremolo_tokens == 13u);
     const auto add_lyrics_schema =
         json_at(json_at(ok(api, "runtime", json_obj({{"scope", "ops"}, {"op", "add_lyrics"}})), "ops")[0], "schema");
     CHECK(json_at(json_at(json_at(add_lyrics_schema, "properties"), "verse"), "maximum") == 64);
-    CHECK(music::json_sv(json_at(json_at(json_at(kind("articulation"), "properties"), "symbol"), "description")).contains("staccato"));
-    CHECK(!json_at(kind("articulation"), "properties").contains("props"));
-    CHECK(json_at(json_at(mark[0], "schema"), "$defs").contains("anchor"));
     // set_pitch and set_tempo refer to the shared ref/selector shape, which their $defs carry.
     const auto set_pitch = json_at(json_at(ok(api, "runtime", json_obj({{"scope", "ops"}, {"op", "set_pitch"}})), "ops")[0], "schema");
     CHECK(json_at(json_at(set_pitch, "properties"), "note") == json_obj({{"$ref", "#/$defs/ref"}}));

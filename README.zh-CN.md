@@ -94,17 +94,17 @@ build/release/engrave-mcp.exe --resources .runtime/assets `
 
 ## 工具
 
-| 工具               | 作用                                                                                                                                                                                                                                 |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `score_open`       | 从 `path` 或 base64 `data` 打开（可带 `format`、`filename_hint`、`strict_ids`）。                                                                                                                                                    |
-| `score_create`     | 用 `template_id`（默认 `Treble_Clef`）或 `template_path` 创建。可用 `parts` 替换模板乐器，并指定 `title`、`subtitle`、`composer`、`lyricist`、`key`（五度圈整数或 `"C"`/`"Eb"`/`"F#m"`）、`meter`、`tempo`、`measures` 和 `pickup`。 |
-| `score_read`       | 读取 `music`（默认；`text`/`events`/`both`，支持 `measure` 或印刷 `bar`、`pitch_mode`：`concert`/`written`/`both`）、`outline`（可选 `include_ids`）、`elements`、`properties`、`audio_mix` 或 `styles`。                            |
-| `score_layout`     | `pages` 返回页数和谱表系统，`boxes` 返回元素边框及从 1 开始的页码，`lint` 执行统一校验（`layout: false` 仅检查源数据），`drift` 与指定的 `checkpoint` 比较。                                                                         |
-| `score_edit`       | 同批执行最多 1,024 条音乐与 DOM 操作（`write_phrase`、`add_lyrics`、`add_mark`、`set_tempo`、`set_key`、`set_mix`、`generate_excerpts`、`add_spanner`、属性与样式；目标支持 `{owner, role, ordinal?, subordinal?}`）。               |
-| `score_checkpoint` | 通过 `action`（`save`、`restore`、`drop`、`list`）管理文档命名内存快照；`restore` 可清除中毒状态并推进版本号。                                                                                                                       |
-| `score_export`     | 导出单个（`format` + `path` + `options`）或批量 `outputs[]`（`mscz`、`pdf`、`png`、`svg`、`wav`、`flac`、`opus`、`mp3`、位置数据等；`expand_repeats`；WAV/FLAC `bit_depth` 支持 `"float32"`/`"16"`/`"24"`/`"32"`）。                 |
-| `score_close`      | 关闭文档、释放其检查点并回收内存。                                                                                                                                                                                                   |
-| `runtime`          | 查询 `overview`、`templates`、`instruments`、`types`、`type`、`styles`、`ops`，或在运行时通过 `configure`（或直接传 `add_font`/`soundfonts`）热加载字体与替换有序 `soundfonts` 列表。                                                |
+| 工具               | 作用                                                                                                                                                                                                                                                             |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `score_open`       | 从 `path` 或 base64 `data` 打开（可带 `format`、`filename_hint`、`strict_ids`）。                                                                                                                                                                                |
+| `score_create`     | 用 `template_id`（默认 `Treble_Clef`）或 `template_path` 创建。可用 `parts` 替换模板乐器，并指定 `title`、`subtitle`、`composer`、`lyricist`、`key`（五度圈整数或 `"C"`/`"Eb"`/`"F#m"`）、`meter`、`tempo`、`measures` 和 `pickup`。                             |
+| `score_read`       | 读取 `music`（默认；`text`/`events`/`both`，支持 `measure` 或印刷 `bar`、`pitch_mode`：`concert`/`written`/`both`）、`outline`（可选 `include_ids`）、`elements`、`properties`、`audio_mix` 或 `styles`。                                                        |
+| `score_layout`     | `pages` 返回页数和谱表系统（含印刷 `first_bar`/`last_bar` 与物理 `first_measure`/`last_measure`），`boxes` 返回元素边框及从 1 开始的页码，`lint` 执行统一校验（`layout: false` 仅检查源数据；排版校验含 `lyric_crowding`），`drift` 与指定的 `checkpoint` 比较。 |
+| `score_edit`       | 同批执行最多 1,024 条音乐与 DOM 操作（`write_phrase`、`add_lyrics`、`add_mark`、`set_tempo`、`set_key`、`set_mix`、`generate_excerpts`、`add_spanner`、属性与样式；目标支持 `{owner, role, ordinal?, subordinal?}`）。                                           |
+| `score_checkpoint` | 通过 `action`（`save`、`restore`、`drop`、`list`）管理文档命名内存快照；`restore` 可清除中毒状态并推进版本号。                                                                                                                                                   |
+| `score_export`     | 导出单个（`format` + `path` + `options`）或批量 `outputs[]`（`mscz`、`pdf`、`png`、`svg`、`wav`、`flac`、`opus`、`mp3`、位置数据等；`expand_repeats`；WAV/FLAC `bit_depth` 支持 `"float32"`/`"16"`/`"24"`/`"32"`）。                                             |
+| `score_close`      | 关闭文档、释放其检查点并回收内存。                                                                                                                                                                                                                               |
+| `runtime`          | 查询 `overview`、`templates`、`instruments`、`types`、`type`、`styles`、`ops`（默认返回紧凑索引；传 `op` 或 `include_schemas: true` 查看完整 schema），或在运行时通过 `configure`（或直接传 `add_font`/`soundfonts`）热加载字体与替换有序 `soundfonts` 列表。    |
 
 成功结果带 `ok: true`；失败结果带 `ok: false` 与
 `error: {code, message, ...}`，并设置 MCP 的 `isError` 标志。生成的工具 schema 见 [engrave_mcp/tools.json](engrave_mcp/tools.json)。
@@ -140,7 +140,7 @@ build/release/engrave-mcp.exe --resources .runtime/assets `
 }
 ```
 
-音符、和弦、休止、连音、延音线、倚音与 GM 鼓谱均通过 `write_phrase` 写入（`|` 跨小节）；自动流动歌词使用 `add_lyrics`；其余记号使用 `add_mark`（点记号用 `at`，跨度记号用 `start`+`end`；调用 `runtime` 并传入 `scope: "ops"`、`op: "add_mark"` 可查看完整类型字段与枚举）。`set_tempo` 与单实例 `add_mark` 默认覆盖同位置已有记号，传 `stack: true` 可叠加；两者均可通过 `set` 指定位置、偏移、颜色（`"#RRGGBB[AA]"`）与可见性。`set_key` 与 `score_create` 同时接受五度圈整数与调名字符串（如 `"Eb"`、`"F#m"`）。`generate_excerpts` 会在结果中返回 `excerpts_created`（`{id, name, part}`）。音频混音默认参数请通过 `score_edit` 的 `set_mix` 配置，再用 `score_export` 单份或批量导出 `outputs[]`。
+音符、和弦、休止、连音、延音线、倚音与 GM 鼓谱均通过 `write_phrase` 写入（`|` 跨小节）；自动流动歌词使用 `add_lyrics`；其余记号使用 `add_mark`（点记号用 `at`，跨度记号用 `start`+`end`；调用 `runtime` 并传入 `scope: "ops"`、`op: "add_mark"` 可查看紧凑 `mark_kinds` 词表与别名）。`set_tempo` 与单实例 `add_mark` 默认覆盖同位置已有记号，传 `stack: true` 可叠加；两者均可通过 `set` 指定位置、偏移、颜色（`"#RRGGBB[AA]"`）与可见性。`set_key` 与 `score_create` 同时接受五度圈整数与调名字符串（如 `"Eb"`、`"F#m"`）。`generate_excerpts` 会在结果中返回 `excerpts_created`（`{id, name, part}`）。音频混音默认参数请通过 `score_edit` 的 `set_mix` 配置，再用 `score_export` 单份或批量导出 `outputs[]`。
 
 以下示例展示调用参数与返回的 `structuredContent`。
 

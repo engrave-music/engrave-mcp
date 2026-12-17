@@ -334,20 +334,55 @@ Result<Json> run_checkpoint_op(loia::StrView name, engrave::Document &doc, const
     return json_obj({{"ok", true}, {"revision", revision_json(doc.revision())}});
 }
 
-// Each operation as its tool publishes it: the object schema, with the $defs it refers to, and an example.
-Result<Json> operation_catalogue(loia::StrView requested, loia::StrView query) {
+// Compact op index by default; full schema + example when an op is requested or include_schemas is true.
+Result<Json> operation_catalogue(loia::StrView requested, loia::StrView query, bool include_schemas) {
+    static constexpr loia::StrView add_mark_fields[] = {
+        "type", "at",     "start",   "end",  "stack",     "scope",  "rich",       "set",           "value",    "custom_text", "kind",
+        "text", "symbol", "subtype", "clef", "direction", "niente", "begin_text", "continue_text", "end_text", "begin_hook",  "end_hook"};
+    const loia::Span<const loia::StrView> mark_fields(add_mark_fields);
+    const bool full = !requested.empty() || include_schemas;
     loia::JsonArray entries;
     bool known = requested.empty();
     for (const OpSpec &spec : edit_op_specs) {
         if (!requested.empty() && requested != spec.name) continue;
         known = true;
-        const bool relevant = matches(spec.name, query) || (spec.doc && matches(spec.doc, query)) ||
-                              loia::any_of(spec.fields.begin(), spec.fields.end(), [&](const auto &f) { return matches(f.name, query); });
+        const bool is_add_mark = spec.name == OpTraits<engrave::AddMark>::name;
+        const bool field_match =
+            is_add_mark ? loia::any_of(mark_fields.begin(), mark_fields.end(), [&](loia::StrView f) { return matches(f, query); }) :
+                          loia::any_of(spec.fields.begin(), spec.fields.end(), [&](const auto &f) { return matches(f.name, query); });
+        const bool relevant = matches(spec.name, query) || (spec.doc && matches(spec.doc, query)) || field_match;
         if (!relevant) continue;
+        if (!full) {
+            loia::JsonArray fields;
+            loia::JsonArray required;
+            if (is_add_mark) {
+                fields.reserve(mark_fields.size());
+                for (const auto f : mark_fields) fields.emplace_back(f);
+                required.emplace_back("type");
+            } else {
+                fields.reserve(spec.fields.size());
+                for (const auto &f : spec.fields) {
+                    fields.emplace_back(f.name);
+                    if (f.required) required.emplace_back(f.name);
+                }
+            }
+            loia::JsonObject entry = loia::JsonObject::sorted();
+            entry.set("op", spec.name);
+            if (spec.doc) entry.set("summary", spec.doc);
+            entry.set("fields", Json(loia::move(fields)));
+            entry.set("required", Json(loia::move(required)));
+            entries.emplace_back(loia::move(entry));
+            continue;
+        }
         Json example = spec.example();
         json_set(example, "op", spec.name);
-        entries.push_back(
-            json_obj({{"op", spec.name}, {"tool", "score_edit"}, {"schema", op_schema(spec)}, {"example", loia::move(example)}}));
+        loia::JsonObject entry = loia::JsonObject::sorted();
+        entry.set("op", spec.name);
+        entry.set("tool", "score_edit");
+        entry.set("schema", op_schema(spec));
+        if (is_add_mark) entry.set("mark_kinds", mark_kinds_catalogue());
+        entry.set("example", loia::move(example));
+        entries.emplace_back(loia::move(entry));
     }
     if (!known) {
         loia::Vec<loia::String> op_names;
@@ -444,7 +479,8 @@ Result<Json> build_runtime_result(engrave::Engine &engine, ExportLimits limits,
         return describe(engine, scope, args.type.has_value() ? args.type.value().view() : loia::StrView{}, query, known_types);
     }
     if (scope == RuntimeScope::OPS) {
-        LOIA_TRY_LET(auto ops, operation_catalogue(args.op ? args.op->view() : loia::StrView{}, query));
+        LOIA_TRY_LET(auto ops,
+                     operation_catalogue(args.op ? args.op->view() : loia::StrView{}, query, args.include_schemas.value_or(false)));
         return json_obj({{"ok", true}, {"scope", "ops"}, {"ops", loia::move(ops)}});
     }
     // RuntimeScope::INSTRUMENTS
@@ -846,7 +882,7 @@ Json HostApi::read(const Json &j) {
                 if (format != ReadFormat::EVENTS) {
                     json_set(out, "summary", valid_utf8(text.text) ? loia::move(text.text) : replace_invalid_utf8(text.text));
                 }
-                if (format != ReadFormat::TEXT) json_merge(out, music_events(window, ids));
+                if (format != ReadFormat::TEXT) json_merge(out, music_events(window, ids, print_opts.pitch_mode));
                 if (format == ReadFormat::EVENTS) {
                     json_set(out, "summary",
                              loia::format("bars {}-{} ({} {}, {} {})", range.first_measure + 1, window.measures.back().measure.index + 1,
@@ -936,16 +972,28 @@ Json HostApi::layout(const Json &j) {
         Json result = json_obj({{"ok", true}, {"mode", json_enum_name(args.mode)}, {"revision", revision_json(doc.revision())}});
         switch (args.mode) {
             case args_wire::LayoutMode::PAGES: {
-                LOIA_TRY_LET(auto layout, unwrap_doc(doc.layout(opt_score(args.excerpt)), args.document));
+                const auto score = opt_score(args.excerpt);
+                LOIA_TRY_LET(auto layout, unwrap_doc(doc.layout(score), args.document));
+                LOIA_TRY_LET(auto outline, unwrap_doc(doc.outline(score), args.document));
+                const auto printed_bar = [&](i32 idx) -> loia::Optional<i32> {
+                    if (idx >= 0 && static_cast<usize>(idx) < outline.measures.size()) {
+                        const i32 pm = outline.measures[static_cast<usize>(idx)].printed_measure;
+                        if (pm >= 0) return pm;
+                    }
+                    return loia::nullopt;
+                };
                 Json pages = make_array();
                 int page_number = 0, system_number = 0;
                 for (const auto &page : layout) {
                     Json systems = make_array();
                     for (const auto &range : page.systems) {
-                        json_push(systems, json_obj({{"system", ++system_number},
-                                                     {"first_measure", range.first_measure + 1},
-                                                     {"last_measure", range.last_measure + 1},
-                                                     {"measure_count", range.last_measure - range.first_measure + 1}}));
+                        Json sys = json_obj({{"system", ++system_number},
+                                             {"first_measure", range.first_measure + 1},
+                                             {"last_measure", range.last_measure + 1},
+                                             {"measure_count", range.last_measure - range.first_measure + 1}});
+                        if (const auto fb = printed_bar(range.first_measure)) json_set(sys, "first_bar", *fb);
+                        if (const auto lb = printed_bar(range.last_measure)) json_set(sys, "last_bar", *lb);
+                        json_push(systems, loia::move(sys));
                     }
                     json_push(pages, json_obj({{"page", ++page_number}, {"systems", loia::move(systems)}}));
                 }

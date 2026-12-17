@@ -1215,7 +1215,7 @@
               },
               {
                 "additionalProperties": false,
-                "description": "Point (at) or span (start+end) marking. See runtime(scope:\"ops\", op:\"add_mark\").",
+                "description": "Point (at) or span (start+end) marking.",
                 "properties": {
                   "at": {
                     "$ref": "#/$defs/anchor"
@@ -1227,7 +1227,6 @@
                     "type": "string"
                   },
                   "clef": {
-                    "description": "treble/bass/alto/tenor/G/F/C3/C4/PERC/TAB.",
                     "type": "string"
                   },
                   "continue_text": {
@@ -1277,25 +1276,21 @@
                     "$ref": "#/$defs/set"
                   },
                   "stack": {
-                    "description": "Stack instead of replacing.",
                     "type": "boolean"
                   },
                   "start": {
                     "$ref": "#/$defs/ref"
                   },
                   "subtype": {
-                    "description": "crescendo/diminuendo, 8va/8vb/15ma, double/final/dashed, r8..r256/c8..c256.",
                     "type": "string"
                   },
                   "symbol": {
-                    "description": "staccato/accent/tenuto/trill/fermata or SMuFL.",
                     "type": "string"
                   },
                   "text": {
                     "type": "string"
                   },
                   "type": {
-                    "description": "Point marks use at; spans use start+end; tremolo uses at (r*) or start+end (c*).",
                     "enum": [
                       "dynamic",
                       "hairpin",
@@ -1318,7 +1313,6 @@
                     "type": "string"
                   },
                   "value": {
-                    "description": "pp, mf, f, sfz, ...",
                     "type": "string"
                   }
                 },
@@ -1999,7 +1993,7 @@
       "openWorldHint": false,
       "readOnlyHint": false
     },
-    "description": "Inspect runtime overview, templates, instruments, types, styles, edit ops, or configure fonts/soundfonts.",
+    "description": "Inspect runtime overview, templates, instruments, types, styles, edit ops (scope 'ops' returns a compact index by default; pass op for full schema/example or include_schemas: true), or configure fonts/soundfonts.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -2011,8 +2005,12 @@
           "description": "instruments: include drum kit maps for multi-match results.",
           "type": "boolean"
         },
+        "include_schemas": {
+          "description": "ops: return full schemas and examples for all matching ops (default false).",
+          "type": "boolean"
+        },
         "op": {
-          "description": "Operation name filter (optional with scope ops).",
+          "description": "Operation name filter (scope ops; returns full schema and example).",
           "type": "string"
         },
         "query": {
@@ -2021,7 +2019,7 @@
         },
         "scope": {
           "default": "overview",
-          "description": "overview (default), templates, instruments, types, type, styles, ops, or configure (implied by add_font/soundfonts).",
+          "description": "overview (default), templates, instruments, types, type, styles, ops (compact index by default), or configure (implied by add_font/soundfonts).",
           "enum": [
             "overview",
             "templates",

@@ -90,8 +90,10 @@ TEST("HostApiTest/OutlineAndLayoutFollowBreaksAndShowPhysicalBars") {
         for (const auto &system : page["systems"].elements()) {
             CHECK(json_at(system, "system") == ++system_number);
             CHECK(json_at(system, "first_measure") == next);
+            CHECK(json_at(system, "first_bar") == next);
             next += json_as<int>(system["measure_count"]);
             CHECK(json_at(system, "last_measure") == next - 1);
+            CHECK(json_at(system, "last_bar") == next - 1);
         }
         if (page_number == 1) CHECK(next == 3);
     }
@@ -941,7 +943,7 @@ TEST("HostApiTest/OttavasChangeConcertAndMidiButKeepWrittenPitch") {
         const auto line = with(with(marking("ottava", "start", pos(bar)), "end", bar), "subtype", bar == 1 ? "8va" : "8vb");
         ok(api, "score_edit", edit_ops(doc, {enter_spelled(pos(bar), music::json_array({"F#5"})), line}));
     }
-    const auto window = ok(api, "score_read", json_obj({{"document", doc}, {"format", "both"}, {"count", 2}}));
+    const auto window = ok(api, "score_read", json_obj({{"document", doc}, {"format", "both"}, {"pitch_mode", "both"}, {"count", 2}}));
     for (int bar : loia::Array{0, 1}) {
         const auto note = window["measures"][bar]["voices"][0]["events"][0]["notes"][0];
         CHECK(json_at(note, "written") == "F#5");
@@ -1055,7 +1057,7 @@ TEST("HostApiTest/ScoreEditPartNumbersDrumKeysAndWrittenPitches") {
                       json_obj({{"op", "set_pitch"}, {"note", selector(1, "1/4")}, {"pitch", "F#4"}, {"pitch_mode", "written"}}),
                       json_obj({{"op", "write_phrase"},
                                 {"lanes", music::json_array({json_obj({{"measure", 1}, {"staff", 4}, {"content", "[d36 d42]:1/4"}})})}})}));
-    const auto window = api.read(json_obj({{"document", doc}, {"format", "both"}, {"count", 1}}));
+    const auto window = api.read(json_obj({{"document", doc}, {"format", "both"}, {"pitch_mode", "both"}, {"count", 1}}));
     REQUIRE(json_at(window, "ok") == true, "{}", music::dump_json(window));
     const auto bar = json_at(window, "measures")[0];
     const auto *written = event_at(bar, "0");
@@ -1537,7 +1539,7 @@ TEST("HostApiTest/SetPitchReadsWrittenSelectorsAndNamesTheNotesOfAChord") {
     // Written C5 sounds Bb4, so the concert reading of the same selector finds no note.
     refuse(api, doc, set_pitch(with(selector(1), "pitch", "C5"), "E5"), "EditRejected", "no note with the selected pitch");
     ok(api, "score_edit", edit_ops(doc, {with(set_pitch(with(selector(1), "pitch", "C5"), "E5"), "pitch_mode", "written")}));
-    auto window = ok(api, "score_read", json_obj({{"document", doc}, {"format", "both"}, {"count", 1}}));
+    auto window = ok(api, "score_read", json_obj({{"document", doc}, {"format", "both"}, {"pitch_mode", "both"}, {"count", 1}}));
     {
         const auto *moved = event_at(json_at(window, "measures")[0], "0");
         REQUIRE((moved != nullptr && moved->contains("notes")), "{}", music::dump_json(window));
@@ -1998,7 +2000,8 @@ TEST("HostApiTest/ScoreEditSegmentAddressesMixWithCompactEndpoints") {
     for (const auto &[type, start, end_measure, end] : spanner_cases) {
         const auto found = loia::find_if(lines.begin(), lines.end(), [&](const Json &s) { return json_at(s, "type") == type; });
         REQUIRE(found != lines.end(), "{}", type);
-        CHECK(json_at(*found, "start") == json_obj({{"measure", 1}, {"offset", start}, {"staff", 1}, {"voice", 1}}), "{}", type);
+        CHECK(json_at(*found, "start") == json_obj({{"bar", 1}, {"measure", 1}, {"offset", start}, {"staff", 1}, {"voice", 1}}), "{}",
+              type);
         CHECK(json_at(json_at(*found, "end"), "measure") == end_measure, "{}", type);
         CHECK(json_at(json_at(*found, "end"), "offset") == end, "{}", type);
     }

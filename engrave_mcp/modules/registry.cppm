@@ -35,6 +35,9 @@ Json tools_json();
 // One operation's published object schema, with the $defs it refers to.
 Json op_schema(const OpSpec &spec);
 
+// Compact per-kind catalogue for add_mark, derived directly from engrave::mark_vocabulary().
+Json mark_kinds_catalogue();
+
 // The schema table (declared_tools) and the handler table are written separately;
 // returns an error unless they name the same tools exactly once.
 [[nodiscard]] loia::Expected<void, loia::StrView> validate_registry() noexcept;

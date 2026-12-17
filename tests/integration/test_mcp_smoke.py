@@ -233,9 +233,12 @@ async def main():
                 assert top["properties"][0]["value"] == 64
                 ops = await call("runtime", {"scope": "ops", "op": "add_mark"})
                 assert set(ops) == {"ok", "scope", "ops"}, ops
-                kinds = [kind["properties"]["type"]["const"] for kind in ops["ops"][0]["schema"]["anyOf"]]
+                assert len(json.dumps(ops, separators=(",", ":"), ensure_ascii=False).encode()) < 5120
+                kinds = ops["ops"][0]["mark_kinds"]
                 assert "articulation" in kinds and "dynamic" in kinds and "lyric" not in kinds, kinds
                 all_ops = await call("runtime", {"scope": "ops"})
+                assert len(json.dumps(all_ops, separators=(",", ":"), ensure_ascii=False).encode()) < 6144
+                assert all("schema" not in entry and "fields" in entry for entry in all_ops["ops"]), all_ops
                 op_names = {entry["op"] for entry in all_ops["ops"]}
                 assert "add_lyrics" in op_names
                 assert not ({"add_grace", "add_tie", "add_tuplet"} & op_names)
@@ -293,6 +296,17 @@ async def main():
                 assert v5_music["staves"][0]["written_key"] != v5_music["staves"][0]["key"]
                 first_note = v5_music["measures"][0]["voices"][0]["events"][0]["notes"][0]
                 assert first_note["concert"] == "Bb4" and first_note["written"] == "C5", first_note
+                v5_written = await call(
+                    "score_read",
+                    {"document": v5_doc, "bar": 0, "count": 1, "pitch_mode": "written", "format": "events"},
+                )
+                written_note = v5_written["measures"][0]["voices"][0]["events"][0]["notes"][0]
+                assert (
+                    written_note.get("written") == "C5" and "concert" not in written_note and "midi" not in written_note
+                ), written_note
+                v5_pages = await call("score_layout", {"document": v5_doc, "mode": "pages"})
+                assert v5_pages["pages"][0]["systems"][0]["first_bar"] == 0, v5_pages
+                assert v5_pages["pages"][0]["systems"][0]["first_measure"] == 1, v5_pages
                 v5_styles = await call("score_read", {"document": v5_doc, "mode": "styles", "names": ["pageWidth"]})
                 assert v5_styles["styles"][0]["name"] == "pageWidth", v5_styles
                 v5_aliases = await call(
@@ -300,6 +314,8 @@ async def main():
                     {"document": v5_doc, "mode": "elements", "query": {"types": ["TempoText", "dynamic"]}},
                 )
                 assert {"Tempo", "Dynamic"} <= {e["type"] for e in v5_aliases["elements"]}, v5_aliases
+                assert {e["bar"] for e in v5_aliases["elements"]} == {0, 1}, v5_aliases
+                assert all(e["bar"] == e["measure_number"] - 1 for e in v5_aliases["elements"]), v5_aliases
                 fast_lint = await call("score_layout", {"document": v5_doc, "mode": "lint", "layout": False})
                 full_lint = await call("score_layout", {"document": v5_doc, "mode": "lint"})
                 assert fast_lint["ok"] and full_lint["ok"]

@@ -107,17 +107,17 @@ A packaged build finds its sibling `assets/` directory automatically:
 
 ## Tools
 
-| Tool               | What it does                                                                                                                                                                                                                                           |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `score_open`       | Open from `path` or base64 `data` (+ `format`, `filename_hint`, `strict_ids`).                                                                                                                                                                         |
-| `score_create`     | Choose `template_id` (default `Treble_Clef`) or `template_path`. Optional `parts` replaces template instruments. Set `title`, `subtitle`, `composer`, `lyricist`, `key` (fifths or `"C"`, `"Eb"`, `"F#m"`), `meter`, `tempo`, `measures`, `pickup`.    |
-| `score_read`       | Read `music` (default; `text`/`events`/`both`, `measure` or printed `bar`, `pitch_mode`: `concert`/`written`/`both`), `outline` (`include_ids` optional), `elements`, `properties`, `audio_mix` or `styles`.                                           |
-| `score_layout`     | Read `pages` (page count and systems), `boxes` (geometry query), unified `lint` (`layout: false` for fast source-only lint), or `drift` against a named `checkpoint`.                                                                                  |
-| `score_edit`       | Apply up to 1,024 musical and DOM operations together (`write_phrase`, `add_lyrics`, `add_mark`, `set_tempo`, `set_key`, `set_mix`, `generate_excerpts`, `add_spanner`, property/style edits; targets include `{owner, role, ordinal?, subordinal?}`). |
-| `score_checkpoint` | Save, restore, drop or list named in-memory snapshots (`action`: `save`, `restore`, `drop`, `list`). Restoring clears a poisoned document and advances revision.                                                                                       |
-| `score_export`     | Write one (`format` + `path` + `options`) or batch `outputs[]` (`mscz`, `pdf`, `png`, `svg`, `wav`, `flac`, `opus`, `mp3`, positions, etc.; `expand_repeats`; WAV/FLAC `bit_depth`: `"float32"`, `"16"`, `"24"`, `"32"`).                              |
-| `score_close`      | Close a document, release its checkpoints, and free its memory.                                                                                                                                                                                        |
-| `runtime`          | Inspect `overview`, `templates`, `instruments`, `types`, `type`, `styles`, `ops`, or `configure` fonts (`add_font`) and ordered `soundfonts` at runtime (passing `add_font`/`soundfonts` implies `configure`).                                         |
+| Tool               | What it does                                                                                                                                                                                                                                                                                     |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `score_open`       | Open from `path` or base64 `data` (+ `format`, `filename_hint`, `strict_ids`).                                                                                                                                                                                                                   |
+| `score_create`     | Choose `template_id` (default `Treble_Clef`) or `template_path`. Optional `parts` replaces template instruments. Set `title`, `subtitle`, `composer`, `lyricist`, `key` (fifths or `"C"`, `"Eb"`, `"F#m"`), `meter`, `tempo`, `measures`, `pickup`.                                              |
+| `score_read`       | Read `music` (default; `text`/`events`/`both`, `measure` or printed `bar`, `pitch_mode`: `concert`/`written`/`both`), `outline` (`include_ids` optional), `elements`, `properties`, `audio_mix` or `styles`.                                                                                     |
+| `score_layout`     | Read `pages` (page count, systems with printed `first_bar`/`last_bar` and physical `first_measure`/`last_measure`), `boxes` (geometry query), unified `lint` (`layout: false` for fast source-only lint; geometry lint includes `lyric_crowding`), or `drift` against a named `checkpoint`.      |
+| `score_edit`       | Apply up to 1,024 musical and DOM operations together (`write_phrase`, `add_lyrics`, `add_mark`, `set_tempo`, `set_key`, `set_mix`, `generate_excerpts`, `add_spanner`, property/style edits; targets include `{owner, role, ordinal?, subordinal?}`).                                           |
+| `score_checkpoint` | Save, restore, drop or list named in-memory snapshots (`action`: `save`, `restore`, `drop`, `list`). Restoring clears a poisoned document and advances revision.                                                                                                                                 |
+| `score_export`     | Write one (`format` + `path` + `options`) or batch `outputs[]` (`mscz`, `pdf`, `png`, `svg`, `wav`, `flac`, `opus`, `mp3`, positions, etc.; `expand_repeats`; WAV/FLAC `bit_depth`: `"float32"`, `"16"`, `"24"`, `"32"`).                                                                        |
+| `score_close`      | Close a document, release its checkpoints, and free its memory.                                                                                                                                                                                                                                  |
+| `runtime`          | Inspect `overview`, `templates`, `instruments`, `types`, `type`, `styles`, `ops` (compact index by default; pass `op` or `include_schemas: true` for full schemas), or `configure` fonts (`add_font`) and ordered `soundfonts` at runtime (passing `add_font`/`soundfonts` implies `configure`). |
 
 Every successful result carries `ok: true`. Failures carry
 `ok: false` and `error: {code, message, ...}` and set the MCP `isError` flag.
@@ -172,7 +172,7 @@ Add the document handle to the example before calling `score_edit`. Use `write_p
 for notes, chords, rests, tuplets, ties, graces and GM drums (`|` spans bars),
 `add_lyrics` for auto-flowing lyrics, and `add_mark` for markings (`at` for point
 marks, `start`+`end` for spans; call `runtime` with `scope: "ops"` and
-`op: "add_mark"` for full per-kind fields and token enums). Both `set_tempo` and
+`op: "add_mark"` for the compact `mark_kinds` vocabulary and aliases). Both `set_tempo` and
 singleton `add_mark` kinds upsert by default unless `stack: true` is passed, and
 both accept inline `set` fields (`placement`, `offset`, `color` as `"#RRGGBB[AA]"`,
 `visible`). `set_key` and `score_create` accept fifths `-7..7` or musical key

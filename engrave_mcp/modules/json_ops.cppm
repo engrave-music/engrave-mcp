@@ -317,6 +317,7 @@ struct OpTraits<engrave::AddVolta> {
 template <>
 struct OpTraits<engrave::AddMark> {
     static constexpr loia::StrView name = "add_mark";
+    static constexpr const char *doc = "Point (at) or span (start+end) marking.";
     static constexpr auto bindings = loia::make_tuple();
 
     static inline Json example() { return json_obj({{"type", "dynamic"}, {"value", "mf"}, {"at", json_obj({{"measure", 1}})}}); }

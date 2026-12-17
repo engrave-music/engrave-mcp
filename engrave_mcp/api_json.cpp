@@ -90,6 +90,7 @@ struct ElementInfoWire {
     loia::String type{};
     engrave::ScoreSel score{};
     loia::Optional<engrave::ElementId> measure{};
+    loia::Optional<i32> bar{};
     loia::Optional<i64> measure_number{};
     loia::Optional<i64> staff{};
     loia::Optional<i64> voice{};
@@ -188,8 +189,12 @@ struct JsonMeta<music::api::json_wire::LayoutBoxWire> {
 
 template <>
 struct JsonMeta<music::api::json_wire::ElementInfoWire> {
+    using T = music::api::json_wire::ElementInfoWire;
     static constexpr auto order = JsonFieldOrder::Sorted;
-    static constexpr bool emit_null_optionals = true;
+    static constexpr auto fields =
+        json_fields(json_field(&T::measure, json_emit_null), json_field(&T::measure_number, json_emit_null),
+                    json_field(&T::staff, json_emit_null), json_field(&T::voice, json_emit_null), json_field(&T::offset, json_emit_null),
+                    json_field(&T::parent, json_emit_null), json_field(&T::box, json_emit_null));
 };
 
 template <>
@@ -480,6 +485,7 @@ Json encode(const engrave::QueryResult &q) {
             .type = e.type,
             .score = e.score,
             .measure = e.measure,
+            .bar = e.printed_measure >= 0 ? loia::Optional<i32>(e.printed_measure) : loia::nullopt,
             .measure_number = detail::one_based_opt(e.measure_index),
             .staff = detail::one_based_opt(e.staff),
             .voice = detail::one_based_opt(e.voice),
@@ -496,11 +502,13 @@ Json encode(const engrave::QueryResult &q) {
 }
 
 Json encode(const engrave::Position &p) {
-    return json_obj({{"measure", detail::one_based(p.measure_index)},
-                     {"offset", detail::format_fraction(p.offset)},
-                     {"staff", detail::one_based(p.staff)},
-                     {"voice", detail::one_based(p.voice)},
-                     {"measure_id", p.measure == engrave::ElementId{} ? Json(nullptr) : Json(engrave::to_string(p.measure))}});
+    Json out = json_obj({{"measure", detail::one_based(p.measure_index)},
+                         {"offset", detail::format_fraction(p.offset)},
+                         {"staff", detail::one_based(p.staff)},
+                         {"voice", detail::one_based(p.voice)},
+                         {"measure_id", p.measure == engrave::ElementId{} ? Json(nullptr) : Json(engrave::to_string(p.measure))}});
+    if (p.printed_measure >= 0) json_set(out, "bar", p.printed_measure);
+    return out;
 }
 
 Json encode(const engrave::LintFinding &f) {

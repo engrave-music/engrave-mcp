@@ -462,6 +462,7 @@ TEST("Codecs/EnumTablesNameAndFindTokens") {
           music::json_obj(
               {{"type", "string"},
                {"enum", music::json_array({"overview", "templates", "instruments", "types", "type", "styles", "ops", "configure"})}}));
+    CHECK(music::json_enum_name(engrave::LintRule::LYRIC_CROWDING) == "lyric_crowding");
     CHECK(music::enum_choices<CheckpointAction>() ==
           music::json_obj({{"type", "string"}, {"enum", music::json_array({"save", "restore", "drop", "list"})}}));
 }
@@ -523,6 +524,17 @@ TEST("Vocabulary/HostWireStructsAndEnumCodec") {
     const auto info_drums_bad = loia::from_json_dom<RuntimeArgs>(music::json_obj({{"scope", "types"}, {"include_drums", true}}));
     REQUIRE(!info_drums_bad);
     CHECK(decode_error(info_drums_bad.error()).message == "include_drums: invalid selector; expected scope instruments");
+
+    const auto info_schemas_ok = loia::from_json_dom<RuntimeArgs>(music::json_obj({{"scope", "ops"}, {"include_schemas", true}}));
+    REQUIRE(info_schemas_ok, "{}", info_schemas_ok.error().detail.c_str());
+    CHECK(info_schemas_ok->include_schemas == loia::Optional<bool>(true));
+    const auto info_schemas_bad = loia::from_json_dom<RuntimeArgs>(music::json_obj({{"scope", "types"}, {"include_schemas", true}}));
+    REQUIRE(!info_schemas_bad);
+    CHECK(decode_error(info_schemas_bad.error()).message == "include_schemas: invalid selector; expected scope ops");
+    const auto info_schemas_cfg =
+        loia::from_json_dom<RuntimeArgs>(music::json_obj({{"add_font", "custom.ttf"}, {"include_schemas", true}}));
+    REQUIRE(!info_schemas_cfg);
+    CHECK(decode_error(info_schemas_cfg.error()).message == "arguments: invalid parameter for configure scope");
 
     // WireKeySig: fifths -7..7 and musical key names (major/minor, ASCII and Unicode accidentals).
     const loia::Pair<Json, music::i32> good_keys[] = {

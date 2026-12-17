@@ -587,6 +587,7 @@ struct RuntimeArgs {
     loia::Optional<loia::String> query{};
     loia::Optional<loia::String> type{};
     loia::Optional<loia::String> op{};
+    loia::Optional<bool> include_schemas{};
     loia::Optional<bool> include_drums{};
     loia::Optional<WireFilename> add_font{};
     loia::Optional<loia::Vec<AssetSelectorWire>> soundfonts{};
@@ -1088,13 +1089,14 @@ struct JsonEnum<engrave::DriftKind> {
 template <>
 struct JsonEnum<engrave::LintRule> {
     using K = engrave::LintRule;
-    static constexpr Array<Pair<StrView, K>, 6> table{{
+    static constexpr Array<Pair<StrView, K>, 7> table{{
         {"visible_rest_in_empty_voice", K::VISIBLE_REST_IN_EMPTY_VOICE},
         {"chord_symbol_unparsed", K::CHORD_SYMBOL_UNPARSED},
         {"chord_symbol_duplicate", K::CHORD_SYMBOL_DUPLICATE},
         {"audio_clipping", K::AUDIO_CLIPPING},
         {"one_bar_system", K::ONE_BAR_SYSTEM},
         {"dynamic_hairpin_collision", K::DYNAMIC_HAIRPIN_COLLISION},
+        {"lyric_crowding", K::LYRIC_CROWDING},
     }};
 };
 
@@ -1656,7 +1658,8 @@ struct JsonMeta<music::api::detail::args_wire::RuntimeArgs> {
                 err.detail.assign("empty configuration; expected add_font or soundfonts");
                 return false;
             }
-            if (v.query.has_value() || v.type.has_value() || v.op.has_value() || v.include_drums.has_value()) {
+            if (v.query.has_value() || v.type.has_value() || v.op.has_value() || v.include_schemas.has_value() ||
+                v.include_drums.has_value()) {
                 err.code = JsonErrorCode::ConstraintViolated;
                 err.detail.assign("invalid parameter for configure scope");
                 return false;
@@ -1690,6 +1693,12 @@ struct JsonMeta<music::api::detail::args_wire::RuntimeArgs> {
         if (v.op.has_value() && effective != S::OPS) {
             err.code = JsonErrorCode::ConstraintViolated;
             err.path.assign("op");
+            err.detail.assign("invalid selector; expected scope ops");
+            return false;
+        }
+        if (v.include_schemas.has_value() && effective != S::OPS) {
+            err.code = JsonErrorCode::ConstraintViolated;
+            err.path.assign("include_schemas");
             err.detail.assign("invalid selector; expected scope ops");
             return false;
         }

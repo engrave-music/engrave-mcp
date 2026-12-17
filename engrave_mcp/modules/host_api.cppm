@@ -331,7 +331,7 @@ Json encode(const loia::Vec<engrave::ExportWarning> &);
 HostError api_error(const engrave::Error &);
 
 // The score_read(music) events: staves, bars with their voices and marks, tuplets, lines and voltas.
-Json music_events(const engrave::MusicWindow &, bool ids);
+Json music_events(const engrave::MusicWindow &, bool ids, engrave::ReadPitchMode pitch_mode = engrave::ReadPitchMode::CONCERT);
 
 Result<engrave::Phrase> decode_phrase(loia::Span<const PhraseLaneWire> lanes, loia::StrView path, engrave::ScoreSel score, usize op_index);
 

@@ -121,7 +121,8 @@ TEST("HostApiTest/PhraseWritesWrittenPitchAndDrumsThroughTheScore") {
         const auto doc = json_at(ok(api, "score_open", json_obj({{"data", b64(source)}, {"format", "mscx"}})), "document");
         ok(api, "score_edit",
            phrase_ops(doc, music::json_array({json_obj({{"measure", 1}, {"pitch_mode", "written"}, {"content", content}})})));
-        const auto window = ok(api, "score_read", json_obj({{"document", doc}, {"format", "events"}, {"count", drums ? 1 : 2}}));
+        const auto window =
+            ok(api, "score_read", json_obj({{"document", doc}, {"format", "events"}, {"pitch_mode", "both"}, {"count", drums ? 1 : 2}}));
         const auto note = window["measures"][0]["voices"][0]["events"][0]["notes"][0];
         if (drums) {
             CHECK(json_at(note, "drum") == 36);

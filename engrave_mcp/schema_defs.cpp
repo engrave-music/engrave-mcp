@@ -449,88 +449,6 @@ Json fields_op_schema(const OpSpec &spec) {
     return op_object(spec.name, loia::move(props), loia::move(required), spec.doc);
 }
 
-Json mark_field_schema(const engrave::MarkKindSpec &kind, const engrave::MarkFieldSpec &field, loia::Optional<bool> paired) {
-    using enum engrave::MarkFieldKind;
-    switch (field.kind) {
-        case BOOL: return boolean_schema();
-        case VERSE: return field_schema(OpFieldKind::VERSE);
-        case FRACTION: return fraction_ref();
-        case HOOK: return def("hook");
-        case TEXT:
-            if (kind.kind == "dynamic" && field.name == "custom_text") {
-                return described(text_schema(), "Custom dynamic text (e.g. \"p dolce\").");
-            }
-            return text_schema();
-        case TOKEN:
-        case SYMBOL:
-        case CLEF:
-        case DYNAMIC: break;
-    }
-    Json out = text_schema();
-    if (field.kind == CLEF) {
-        out = choices(common_clef_tokens);
-        json_set(out, "description", "Common clefs listed; other engine clef codes (e.g. G15ma, C2, F3, TAB4) are also accepted.");
-    } else if (kind.kind == "barline" && field.name == "subtype") {
-        out = choices(canonical_barline_tokens);
-    } else if (!field.tokens.empty()) {
-        loia::JsonArray names;
-        for (const auto token : field.tokens) {
-            if (field.kind == DYNAMIC && (token == "other-dynamics" || dynamic_fragment(token))) continue;
-            if (paired.has_value() && field.name == "subtype" && two_chord_tremolo(token) != *paired) continue;
-            names.emplace_back(token);
-        }
-        for (const auto &alias : mark_aliases(field)) names.emplace_back(alias.alias);
-        out = primitive_type("string");
-        if (field.kind == DYNAMIC) json_set(out, "description", "Standard dynamic (e.g. pp, mf, f, sfz). Omit when using custom_text.");
-        json_set(out, "enum", Json(loia::move(names)));
-    } else if (field.kind == SYMBOL && !field.aliases.empty()) {
-        loia::String doc("A SMuFL name, or");
-        for (const auto &alias : field.aliases) loia::format_to(doc, " {}", alias.alias);
-        json_set(out, "description", doc);
-    }
-    if (!field.fallback.empty()) json_set(out, "default", field.fallback);
-    return out;
-}
-
-// Detailed per-kind schema returned by runtime(scope: "ops", op: "add_mark").
-Json mark_branch(const engrave::MarkKindSpec &kind, bool line) {
-    loia::JsonObject props = loia::JsonObject::sorted();
-    loia::JsonArray required;
-    required.emplace_back("op");
-    required.emplace_back("type");
-    props.set("type", const_of(kind.kind));
-    props.set("set", def("set"));
-    props.set("stack", described(boolean_schema(), "Keep existing singleton mark at onset (default false)."));
-    if (line) {
-        props.set("start", ref_ref());
-        props.set("end", def("anchor"));
-        required.emplace_back("start");
-        required.emplace_back("end");
-    } else {
-        props.set("at", kind.kind == "barline" ? def("anchor") : ref_ref());
-        required.emplace_back("at");
-    }
-    if (kind.scoped) props.set("scope", def("scope"));
-    if (mark_has_text(kind)) props.set("rich", boolean_schema());
-    loia::Optional<bool> paired;
-    if (kind.anchor_mode == engrave::MarkAnchorMode::TREMOLO) {
-        paired = line;
-        required.emplace_back("subtype");
-    }
-    for (const auto &field : kind.fields) props.set(mark_field_name(field.name), mark_field_schema(kind, field, paired));
-    return op_object("add_mark", loia::move(props), loia::move(required), nullptr);
-}
-
-Json mark_schema_detailed() {
-    loia::JsonArray kinds;
-    for (const auto &kind : engrave::mark_vocabulary()) {
-        if (!is_published_mark_kind(kind)) continue;
-        if (kind.anchor_mode != engrave::MarkAnchorMode::LINE) kinds.push_back(mark_branch(kind, false));
-        if (kind.anchor_mode != engrave::MarkAnchorMode::POINT) kinds.push_back(mark_branch(kind, true));
-    }
-    return json_obj({{"anyOf", Json(loia::move(kinds))}});
-}
-
 // Single-branch schema published inside score_edit's inputSchema (point marks use at; spans use start+end).
 Json mark_schema_compact() {
     loia::JsonArray all_types;
@@ -542,24 +460,23 @@ Json mark_schema_compact() {
     loia::JsonObject type_schema = loia::JsonObject::sorted();
     type_schema.set("type", "string");
     type_schema.set("enum", Json(loia::move(all_types)));
-    type_schema.set("description", "Point marks use at; spans use start+end; tremolo uses at (r*) or start+end (c*).");
 
     auto props = loia::JsonObject::sorted();
     props.set("type", Json(loia::move(type_schema)));
     props.set("at", def("anchor"));
     props.set("start", ref_ref());
     props.set("end", def("anchor"));
-    props.set("stack", described(boolean_schema(), "Stack instead of replacing."));
+    props.set("stack", boolean_schema());
     props.set("scope", def("scope"));
     props.set("rich", boolean_schema());
     props.set("set", def("set"));
-    props.set("value", described(text_schema(), "pp, mf, f, sfz, ..."));
+    props.set("value", text_schema());
     props.set("custom_text", text_schema());
     props.set("kind", choices({"expression", "staff_text", "system_text", "rehearsal_mark"}));
     props.set("text", text_schema());
-    props.set("symbol", described(text_schema(), "staccato/accent/tenuto/trill/fermata or SMuFL."));
-    props.set("subtype", described(text_schema(), "crescendo/diminuendo, 8va/8vb/15ma, double/final/dashed, r8..r256/c8..c256."));
-    props.set("clef", described(text_schema(), "treble/bass/alto/tenor/G/F/C3/C4/PERC/TAB."));
+    props.set("symbol", text_schema());
+    props.set("subtype", text_schema());
+    props.set("clef", text_schema());
     props.set("direction", choices({"up", "down"}));
     props.set("niente", boolean_schema());
     props.set("begin_text", text_schema());
@@ -570,27 +487,18 @@ Json mark_schema_compact() {
     loia::JsonArray req;
     req.emplace_back("op");
     req.emplace_back("type");
-    return op_object("add_mark", loia::move(props), loia::move(req),
-                     "Point (at) or span (start+end) marking. See runtime(scope:\"ops\", op:\"add_mark\").");
+    return op_object("add_mark", loia::move(props), loia::move(req), OpTraits<engrave::AddMark>::doc);
 }
 
-Json spec_schema(const OpSpec &spec, bool detailed) {
-    if (spec.name == OpTraits<engrave::AddMark>::name) return detailed ? mark_schema_detailed() : mark_schema_compact();
+Json spec_schema(const OpSpec &spec) {
+    if (spec.name == OpTraits<engrave::AddMark>::name) return mark_schema_compact();
     return fields_op_schema(spec);
 }
 
 Json ops_schema() {
     loia::JsonArray branches;
-    for (const OpSpec &spec : edit_op_specs) {
-        Json schema = spec_schema(spec, false);
-        // add_mark's point/span forms join the list directly instead of nesting one anyOf in another.
-        if (const auto *kinds = schema.find("anyOf")) {
-            for (const auto &kind : kinds->elements()) branches.push_back(kind);
-        } else {
-            branches.push_back(loia::move(schema));
-        }
-    }
-    // All alternatives are objects. Standalone runtime_info schemas retain their own type.
+    for (const OpSpec &spec : edit_op_specs) branches.push_back(spec_schema(spec));
+    // All alternatives are objects. Standalone runtime schemas retain their own type.
     for (auto &branch : branches) json_erase(branch, "type");
     loia::JsonObject items = loia::JsonObject::sorted();
     items.set("type", "object");
@@ -780,14 +688,16 @@ Json runtime_schema() {
          [] {
              Json s = enum_choices<detail::args_wire::RuntimeScope>();
              json_set(s, "default", "overview");
-             json_set(
-                 s, "description",
-                 "overview (default), templates, instruments, types, type, styles, ops, or configure (implied by add_font/soundfonts).");
+             json_set(s, "description",
+                      "overview (default), templates, instruments, types, type, styles, ops (compact index by default), or configure "
+                      "(implied by add_font/soundfonts).");
              return s;
          }},
         {"query", [] { return described(text_schema(), "Case-insensitive filter."); }},
         {"type", [] { return described(text_schema(), "Element type name (required with scope type)."); }},
-        {"op", [] { return described(text_schema(), "Operation name filter (optional with scope ops)."); }},
+        {"op", [] { return described(text_schema(), "Operation name filter (scope ops; returns full schema and example)."); }},
+        {"include_schemas",
+         [] { return described(boolean_schema(), "ops: return full schemas and examples for all matching ops (default false)."); }},
         {"include_drums", [] { return described(boolean_schema(), "instruments: include drum kit maps for multi-match results."); }},
         {"add_font", [] { return described(text_schema(), "configure: add text font file for every document."); }},
         {"soundfonts",
@@ -830,7 +740,62 @@ Json checkpoint_schema() {
 
 } // namespace
 
-Json op_schema(const OpSpec &spec) { return with_defs(spec_schema(spec, true)); }
+Json op_schema(const OpSpec &spec) { return with_defs(spec_schema(spec)); }
+
+Json mark_kinds_catalogue() {
+    loia::JsonObject out = loia::JsonObject::sorted();
+    for (const auto &kind : engrave::mark_vocabulary()) {
+        if (!is_published_mark_kind(kind)) continue;
+        loia::JsonObject entry = loia::JsonObject::sorted();
+        const loia::StrView anchor = kind.anchor_mode == engrave::MarkAnchorMode::POINT ? "point" :
+                                     kind.anchor_mode == engrave::MarkAnchorMode::LINE  ? "span" :
+                                                                                          "point|span";
+        entry.set("anchor", anchor);
+        if (kind.scoped) entry.set("scope", true);
+        loia::JsonObject fields = loia::JsonObject::sorted();
+        for (const auto &field : kind.fields) {
+            const auto name = mark_field_name(field.name);
+            using enum engrave::MarkFieldKind;
+            switch (field.kind) {
+                case BOOL: fields.set(name, "bool"); break;
+                case VERSE: fields.set(name, "int"); break;
+                case FRACTION: fields.set(name, "fraction"); break;
+                case HOOK: fields.set(name, "hook"); break;
+                case TEXT: fields.set(name, "str"); break;
+                case SYMBOL: {
+                    loia::JsonArray names;
+                    for (const auto &alias : mark_aliases(field)) names.emplace_back(alias.alias);
+                    names.emplace_back("<smufl>");
+                    fields.set(name, Json(loia::move(names)));
+                    break;
+                }
+                case CLEF: fields.set(name, str_list(common_clef_tokens)); break;
+                case DYNAMIC: {
+                    loia::JsonArray names;
+                    for (const auto token : field.tokens) {
+                        if (token == "other-dynamics" || dynamic_fragment(token)) continue;
+                        names.emplace_back(token);
+                    }
+                    fields.set(name, Json(loia::move(names)));
+                    break;
+                }
+                case TOKEN: {
+                    if (kind.kind == "barline" && field.name == "subtype") {
+                        fields.set(name, str_list(canonical_barline_tokens));
+                    } else if (!field.tokens.empty()) {
+                        fields.set(name, str_list(field.tokens));
+                    } else {
+                        fields.set(name, "str");
+                    }
+                    break;
+                }
+            }
+        }
+        entry.set("fields", Json(loia::move(fields)));
+        out.set(kind.kind, Json(loia::move(entry)));
+    }
+    return Json(loia::move(out));
+}
 
 Json declared_tools() {
     static constexpr ToolDef tools[] = {
@@ -848,7 +813,9 @@ Json declared_tools() {
         {"score_export", "Write one or batch outputs (score, PDF/PNG/SVG, audio, positions). PNG/SVG take a directory or single-page file.",
          score_export_schema, false, true},
         {"score_close", "Release this document and its checkpoints.", score_close_schema, false, true},
-        {"runtime", "Inspect runtime overview, templates, instruments, types, styles, edit ops, or configure fonts/soundfonts.",
+        {"runtime",
+         "Inspect runtime overview, templates, instruments, types, styles, edit ops (scope 'ops' returns a compact index by default; pass "
+         "op for full schema/example or include_schemas: true), or configure fonts/soundfonts.",
          runtime_schema, false, false},
     };
     loia::JsonArray items;

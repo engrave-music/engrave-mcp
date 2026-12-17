@@ -24,6 +24,7 @@ struct ElementIdHash {
 // The engine numbers an endpoint's bar in the selected score even outside the window; -1 means that score lacks the bar.
 Json position(const Position &p, bool ids) {
     loia::JsonObject j = loia::JsonObject::sorted();
+    if (p.printed_measure >= 0) j.set("bar", p.printed_measure);
     j.set("measure", detail::one_based(p.measure_index));
     j.set("offset", format_fraction(p.offset));
     j.set("staff", detail::one_based(p.staff));
@@ -32,16 +33,20 @@ Json position(const Position &p, bool ids) {
     return Json(loia::move(j));
 }
 
-Json notes(const loia::Vec<NoteMusic> &notes, bool ids) {
+Json notes(const loia::Vec<NoteMusic> &notes, bool ids, ReadPitchMode pitch_mode) {
     loia::JsonArray result;
     result.reserve(notes.size());
     for (const auto &note : notes) {
         loia::JsonObject j = loia::JsonObject::sorted();
         j.reserve(ids ? 5 : 3);
         if (auto *pitch = loia::get_if<PitchedNote>(&note.pitch)) {
-            j.set("concert", format_spelled_pitch(pitch->concert));
-            j.set("midi", pitch->midi);
-            j.set("written", format_spelled_pitch(pitch->written));
+            if (pitch_mode != ReadPitchMode::WRITTEN) {
+                j.set("concert", format_spelled_pitch(pitch->concert));
+                j.set("midi", pitch->midi);
+            }
+            if (pitch_mode != ReadPitchMode::CONCERT) {
+                j.set("written", format_spelled_pitch(pitch->written));
+            }
         } else {
             const auto &drum = loia::get<DrumNote>(note.pitch);
             j.set("drum", drum.key);
@@ -69,14 +74,14 @@ Json notes(const loia::Vec<NoteMusic> &notes, bool ids) {
     return Json(loia::move(result));
 }
 
-Json graces(const loia::Vec<GraceMusic> &group, bool ids) {
+Json graces(const loia::Vec<GraceMusic> &group, bool ids, ReadPitchMode pitch_mode) {
     loia::JsonArray result;
     result.reserve(group.size());
     for (const auto &g : group) {
         loia::JsonObject j = loia::JsonObject::sorted();
         j.set("kind", grace_kind_token(g.kind));
         j.set("duration", format_fraction(g.written_duration));
-        j.set("notes", notes(g.notes, ids));
+        j.set("notes", notes(g.notes, ids, pitch_mode));
         if (ids) j.set("id", to_string(g.chord));
         result.emplace_back(loia::move(j));
     }
@@ -221,7 +226,7 @@ loia::JsonObject span(const Position &start, const Position &end, bool ids) {
 
 } // namespace
 
-Json music_events(const engrave::MusicWindow &w, bool ids) {
+Json music_events(const engrave::MusicWindow &w, bool ids, engrave::ReadPitchMode pitch_mode) {
     loia::JsonArray staves_arr;
     staves_arr.reserve(w.staves.size());
     loia::JsonArray tuplets_arr;
@@ -321,9 +326,9 @@ Json music_events(const engrave::MusicWindow &w, bool ids) {
                     j.set("rest", true);
                 } else {
                     const auto &chord = loia::get<ChordMusic>(e.body);
-                    if (!chord.after.empty()) j.set("grace_after", graces(chord.after, ids));
-                    if (!chord.before.empty()) j.set("grace_before", graces(chord.before, ids));
-                    j.set("notes", notes(chord.notes, ids));
+                    if (!chord.after.empty()) j.set("grace_after", graces(chord.after, ids, pitch_mode));
+                    if (!chord.before.empty()) j.set("grace_before", graces(chord.before, ids, pitch_mode));
+                    j.set("notes", notes(chord.notes, ids, pitch_mode));
                     j.set("offset", format_fraction(e.offset));
                 }
                 if (!e.tuplet_path.empty()) {

@@ -196,6 +196,9 @@ def check_export_and_query(by_name):
     runtime = by_name["runtime"]
     for scope in ("overview", "templates", "instruments", "types", "type", "styles", "ops", "configure"):
         runtime.validate({"scope": scope})
+    runtime.validate({"scope": "ops", "op": "add_mark"})
+    runtime.validate({"scope": "ops", "include_schemas": True})
+    assert not runtime.is_valid({"scope": "ops", "include_schemas": "yes"})
     runtime.validate({"scope": "instruments", "query": "piano", "include_drums": True})
     runtime.validate({"add_font": "font.ttf"})
     check_values(runtime, lambda v: {"soundfonts": [v]}, [0, "default", "piano.sf3"], [-1, None])

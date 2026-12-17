@@ -114,44 +114,40 @@ def main() -> int:
             if payload["ok"]:
                 inputs[name].validate(arguments)
                 if name == "runtime" and arguments == {"scope": "ops"}:
+                    assert len(json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode()) < 6144
                     for entry in payload["ops"]:
-                        # Each published operation schema matches its tool (with add_mark expanding to per-kind
-                        # branches), and its example satisfies both the published schema and the tool's inputSchema.
+                        assert set(entry) <= {"op", "summary", "fields", "required"}, entry
+                        assert isinstance(entry["op"], str)
+                        assert isinstance(entry["fields"], list)
+                        assert isinstance(entry["required"], list)
+                if name == "runtime" and arguments == {"scope": "ops", "op": "add_mark"}:
+                    assert len(json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode()) < 5120
+                if name == "runtime" and arguments == {"scope": "ops", "include_schemas": True}:
+                    for entry in payload["ops"]:
+                        # Each published operation schema matches its tool, and its example satisfies both
+                        # the published schema and the tool's inputSchema.
                         tool = tools[entry["tool"]]["inputSchema"]
                         Draft202012Validator.check_schema(entry["schema"])
                         schema = {k: v for k, v in entry["schema"].items() if k != "$defs"}
+                        items = tool["properties"]["ops"]["items"]
+                        # The shared array item schema supplies type=object for every branch.
+                        branches = [dict(branch, type=items["type"]) for branch in items["anyOf"]]
+                        assert schema in branches or all(b in branches for b in schema.get("anyOf", [None])), entry[
+                            "op"
+                        ]
                         if entry["op"] == "add_mark":
-                            kinds = schema.get("anyOf")
-                            assert isinstance(kinds, list) and len(kinds) == 18, entry["op"]
-                            seen_kinds = []
-                            for branch in kinds:
-                                assert branch.get("type") == "object" and branch.get("additionalProperties") is False, (
-                                    branch
-                                )
-                                assert "anyOf" not in branch, branch
-                                props = branch.get("properties", {})
-                                assert props.get("op") == {"const": "add_mark"}, branch
-                                kind = props.get("type", {}).get("const")
-                                assert isinstance(kind, str) and kind != "lyric", branch
-                                assert set(branch.get("required", [])) <= set(props), branch
-                                assert ("at" in props) != ("start" in props and "end" in props), branch
-                                if kind == "dynamic":
-                                    assert "other-dynamics" not in props["value"]["enum"], branch
-                                if kind == "barline":
-                                    assert all("-" not in tok for tok in props["subtype"]["enum"]), branch
-                                seen_kinds.append(kind)
-                            assert seen_kinds.count("tremolo") == 2, seen_kinds
-                        else:
-                            items = tool["properties"]["ops"]["items"]
-                            # The shared array item schema supplies type=object for every branch.
-                            branches = [dict(branch, type=items["type"]) for branch in items["anyOf"]]
-                            assert schema in branches or all(b in branches for b in schema.get("anyOf", [None])), entry[
-                                "op"
-                            ]
+                            mark_kinds = entry.get("mark_kinds")
+                            assert isinstance(mark_kinds, dict) and len(mark_kinds) == 17, entry["op"]
+                            assert "lyric" not in mark_kinds and "line" not in mark_kinds, mark_kinds
+                            for kind, spec in mark_kinds.items():
+                                assert spec.get("anchor") in {"point", "span", "point|span"}, (kind, spec)
+                                assert isinstance(spec.get("fields"), dict), (kind, spec)
+                            assert "other-dynamics" not in mark_kinds["dynamic"]["fields"]["value"]
+                            assert all("-" not in tok for tok in mark_kinds["barline"]["fields"]["subtype"])
+                            assert mark_kinds["tremolo"]["anchor"] == "point|span"
                         tool_defs = tool.get("$defs", {})
                         for key, value in entry["schema"].get("$defs", {}).items():
-                            if entry["op"] != "add_mark" or key in tool_defs:
-                                assert tool_defs[key] == value, (entry["op"], key)
+                            assert tool_defs[key] == value, (entry["op"], key)
                         Draft202012Validator(entry["schema"]).validate(entry["example"])
                         inputs[entry["tool"]].validate({"document": "doc-A-1", "ops": [entry["example"]]})
                         ops_examples_checked += 1
