@@ -222,12 +222,6 @@ engrave::SegmentAddress segment_from_wire(SegmentAddressWire &&w) {
     return engrave::SegmentAddress{w.measure, w.staff - 1, w.voice - 1, w.tick, loia::move(w.segment_kind)};
 }
 
-// The wire ordinals are 1-based and validated positive; the engine counts from 0.
-engrave::RelativePosition relative_from_wire(const RelativePositionWire &w) {
-    return engrave::RelativePosition{
-        {w.measure - 1}, w.staff.value_or(1) - 1, w.voice.value_or(1) - 1, w.offset.value_or(engrave::Fraction{0, 1})};
-}
-
 engrave::Address address_from_wire(AddressWire &&wire) {
     return loia::visit(
         [](auto &&w) -> engrave::Address {
@@ -290,12 +284,11 @@ loia::Expected<engrave::Ref, TokenError> selector_from_wire(ElementAtWire &&w) {
 
 engrave::Query query_from_wire(QueryFilterWire &&w) {
     engrave::Query q;
-    if (w.excerpt.has_value()) q.score.excerpt = w.excerpt.value();
     if (w.types) {
         for (auto &t : *w.types) q.types.push_back(loia::move(t.value));
     }
-    if (w.first_measure.has_value()) q.first_measure = w.first_measure.value() - 1;
-    if (w.measure_count.has_value()) q.measure_count = w.measure_count.value();
+    if (w.measure.has_value()) q.first_measure = w.measure.value() - 1;
+    if (w.count.has_value()) q.measure_count = w.count.value();
     if (w.from_measure.has_value()) q.from_measure = w.from_measure.value();
     if (w.to_measure.has_value()) q.to_measure = w.to_measure.value();
     if (w.staves) {
@@ -699,7 +692,7 @@ HostError api_error(const engrave::Error &e) {
     }
     if (e.poisoned && e.code != engrave::ErrorCode::POISONED) {
         if (!message.empty()) message += "; ";
-        message += "document is poisoned: restore_checkpoint or reopen the file";
+        message += "document is poisoned: score_checkpoint restore or reopen the file";
     }
     HostError result{.code = host_code(e.code), .message = loia::move(message), .op_index = e.op_index};
     result.export_warnings = e.export_warnings;

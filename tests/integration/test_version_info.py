@@ -271,8 +271,8 @@ async def run(args):
                 "mode": "elements",
                 "query": {
                     "types": ["Note"],
-                    "first_measure": 1,
-                    "measure_count": 1,
+                    "measure": 1,
+                    "count": 1,
                     "props": ["pitch"],
                 },
             },

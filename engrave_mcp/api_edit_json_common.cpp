@@ -74,12 +74,6 @@ Result<engrave::SegmentAddress> edit_segment(JsonRef j, StrView path) {
     return segment_from_wire(loia::move(*wire));
 }
 
-Result<engrave::RelativePosition> edit_relative(JsonRef j, StrView path) {
-    auto wire = decode_as<RelativePositionWire>(j, path);
-    if (!wire) return loia::Unexpected(loia::move(wire.error()));
-    return relative_from_wire(*wire);
-}
-
 Result<engrave::Pitch> edit_pitch(JsonRef j, StrView path) {
     if (j.is_number()) {
         auto midi = edit_integer(j, path, op_int_range(OpFieldKind::PITCH));
@@ -97,7 +91,7 @@ Result<engrave::Pitch> edit_entry_pitch(JsonRef j, StrView path) {
     if (const auto token = j.try_str()) {
         if (token->starts_with('d')) {
             return loia::Unexpected(
-                field_error(path, "drum key not accepted", "a spelled pitch such as Eb4; enter drum keys with enter_drums"));
+                field_error(path, "drum key not accepted", "a spelled pitch such as Eb4; enter drum keys with write_phrase"));
         }
         auto spelled = engrave::parse_spelled_pitch(*token);
         if (!spelled) return token_error(path, spelled.error());
@@ -107,19 +101,6 @@ Result<engrave::Pitch> edit_entry_pitch(JsonRef j, StrView path) {
     auto wire = decode_as<MidiNoteWire>(j, path);
     if (!wire) return loia::Unexpected(loia::move(wire.error()));
     return engrave::Pitch{wire->pitch, wire->tpc};
-}
-
-Result<engrave::DrumKey> edit_drum_key(JsonRef j, StrView path) {
-    if (j.is_number()) {
-        auto key = edit_integer(j, path, op_int_range(OpFieldKind::DRUM_KEY_LIST));
-        if (!key) return loia::Unexpected(loia::move(key.error()));
-        return engrave::DrumKey{*key};
-    }
-    const auto token = j.try_str();
-    if (!token) return loia::Unexpected(field_error(path, "wrong type", "a MIDI number from 0 to 127 or a drum key such as d36"));
-    auto key = engrave::parse_drum_key(*token);
-    if (!key) return token_error(path, key.error());
-    return *key;
 }
 
 Result<engrave::PitchDomain> edit_pitch_mode(JsonRef j, StrView path) {

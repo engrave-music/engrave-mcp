@@ -144,24 +144,14 @@ def main():
                         )
                         outline = call("score_outline", {"document": doc})["outline"]
                     assert len(outline["measures"]) == 1
-                    measure = outline["measures"][0]
                     call(
                         "score_edit",
                         {
                             "document": doc,
                             "ops": [
                                 {
-                                    "op": "enter_notes",
-                                    "at": {
-                                        "kind": "segment",
-                                        "measure": measure["id"],
-                                        "staff": 1,
-                                        "voice": 1,
-                                        "tick": measure["tick"],
-                                        "segment_kind": "ChordRest",
-                                    },
-                                    "duration": "1/1",
-                                    "pitches": [{"pitch": p} for p in (60, 64, 67)],
+                                    "op": "write_phrase",
+                                    "lanes": [{"measure": 1, "content": "[C4 E4 G4]:w"}],
                                 }
                             ],
                         },

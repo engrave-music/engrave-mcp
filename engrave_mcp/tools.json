@@ -11,12 +11,15 @@
       "additionalProperties": false,
       "properties": {
         "data": {
+          "description": "Base64-encoded score bytes (mutually exclusive with path).",
           "type": "string"
         },
         "filename_hint": {
+          "description": "Filename hint for format detection when using data.",
           "type": "string"
         },
         "format": {
+          "description": "Override format detection.",
           "enum": [
             "mscz",
             "mscx",
@@ -29,9 +32,11 @@
           "type": "string"
         },
         "path": {
+          "description": "File path to open (mutually exclusive with data).",
           "type": "string"
         },
         "strict_ids": {
+          "description": "Reject files with invalid or duplicate element IDs.",
           "type": "boolean"
         }
       },
@@ -48,21 +53,13 @@
     },
     "description": "Create a score from a template. The default is Treble_Clef.",
     "inputSchema": {
-      "$defs": {
-        "fraction": {
-          "description": "Whole notes, e.g. 0 or 3/8.",
-          "type": [
-            "integer",
-            "string"
-          ]
-        }
-      },
       "additionalProperties": false,
       "properties": {
         "composer": {
           "type": "string"
         },
         "key": {
+          "description": "Key signature in fifths (-7 flats to +7 sharps).",
           "maximum": 7,
           "minimum": -7,
           "type": "integer"
@@ -71,12 +68,14 @@
           "type": "string"
         },
         "measures": {
+          "description": "Initial measure count.",
           "maximum": 1024,
           "minimum": 1,
           "type": "integer"
         },
         "meter": {
-          "$ref": "#/$defs/fraction"
+          "description": "Time signature, e.g. \"4/4\" or \"6/8\".",
+          "type": "string"
         },
         "parts": {
           "description": "Instrument IDs replacing the template parts.",
@@ -89,12 +88,15 @@
           "type": "string"
         },
         "template_id": {
+          "description": "Built-in template ID (default Treble_Clef).",
           "type": "string"
         },
         "template_path": {
+          "description": "Custom template file path (mutually exclusive with template_id).",
           "type": "string"
         },
         "tempo": {
+          "description": "Initial quarter-note tempo in BPM.",
           "exclusiveMinimum": 0,
           "type": "number"
         },
@@ -135,7 +137,7 @@
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Read score metadata, staves, measures and signatures.",
+    "description": "Read score metadata, staves, measures, signatures and saved checkpoints.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -146,12 +148,9 @@
           "type": "string"
         },
         "expected_revision": {
-          "minimum": 0,
+          "description": "Expected revision string.",
           "pattern": "^(0|[1-9][0-9]*)$",
-          "type": [
-            "integer",
-            "string"
-          ]
+          "type": "string"
         }
       },
       "required": [
@@ -168,7 +167,7 @@
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Read source elements, properties, type metadata, mix and tracks, or source lint without layout.",
+    "description": "Read source elements, properties, mix and tracks, or source lint without layout.",
     "inputSchema": {
       "$defs": {
         "authored": {
@@ -197,11 +196,8 @@
           "type": "object"
         },
         "fraction": {
-          "description": "Whole notes, e.g. 0 or 3/8.",
-          "type": [
-            "integer",
-            "string"
-          ]
+          "description": "Whole notes, e.g. \"0\", \"1/4\" or \"3/8\".",
+          "type": "string"
         },
         "pitch": {
           "anyOf": [
@@ -223,14 +219,6 @@
             {
               "$ref": "#/$defs/selector"
             }
-          ]
-        },
-        "revision": {
-          "minimum": 0,
-          "pattern": "^(0|[1-9][0-9]*)$",
-          "type": [
-            "integer",
-            "string"
           ]
         },
         "selector": {
@@ -275,109 +263,71 @@
           "type": "object"
         }
       },
-      "anyOf": [
-        {
-          "additionalProperties": false,
-          "properties": {
-            "document": {
-              "type": "string"
-            },
-            "excerpt": {
-              "type": "string"
-            },
-            "expected_revision": {
-              "$ref": "#/$defs/revision"
-            },
-            "mode": {
-              "const": "elements"
-            },
-            "query": {
-              "additionalProperties": false,
-              "description": "Offsets apply per bar. Use offsets or ticks.",
-              "properties": {
-                "cursor": {
-                  "maximum": 4096,
-                  "minimum": 0,
-                  "type": "integer"
-                },
-                "excerpt": {
-                  "type": "string"
-                },
-                "first_measure": {
-                  "minimum": 1,
-                  "type": "integer"
-                },
-                "from_measure": {
-                  "type": "string"
-                },
-                "from_offset": {
-                  "$ref": "#/$defs/fraction"
-                },
-                "from_tick": {
-                  "$ref": "#/$defs/fraction"
-                },
-                "limit": {
-                  "maximum": 4096,
-                  "minimum": 1,
-                  "type": "integer"
-                },
-                "measure_count": {
-                  "maximum": 128,
-                  "minimum": 1,
-                  "type": "integer"
-                },
-                "props": {
-                  "items": {
-                    "type": "string"
-                  },
-                  "type": "array"
-                },
-                "staves": {
-                  "items": {
-                    "minimum": 1,
-                    "type": "integer"
-                  },
-                  "type": "array"
-                },
-                "to_measure": {
-                  "type": "string"
-                },
-                "to_offset": {
-                  "$ref": "#/$defs/fraction"
-                },
-                "to_tick": {
-                  "$ref": "#/$defs/fraction"
-                },
-                "types": {
-                  "items": {
-                    "type": "string"
-                  },
-                  "type": "array"
-                },
-                "voices": {
-                  "items": {
-                    "maximum": 4,
-                    "minimum": 1,
-                    "type": "integer"
-                  },
-                  "type": "array"
-                }
-              },
-              "type": "object"
-            }
-          }
+      "additionalProperties": false,
+      "properties": {
+        "document": {
+          "type": "string"
         },
-        {
+        "excerpt": {
+          "description": "Excerpt ID (omit for master; not used in properties mode).",
+          "type": "string"
+        },
+        "expected_revision": {
+          "description": "Expected revision string.",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "type": "string"
+        },
+        "mode": {
+          "description": "elements: filter DOM; properties: inspect one target; audio_mix: tracks & mix; lint: source lint.",
+          "enum": [
+            "elements",
+            "properties",
+            "audio_mix",
+            "lint"
+          ],
+          "type": "string"
+        },
+        "props": {
+          "description": "properties mode only: property names (omit for all).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "query": {
           "additionalProperties": false,
+          "description": "elements mode only: element filter.",
           "properties": {
-            "document": {
+            "count": {
+              "description": "Measure count from measure.",
+              "maximum": 128,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "cursor": {
+              "maximum": 4096,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "from_measure": {
+              "description": "Start measure EID (mutually exclusive with measure/count).",
               "type": "string"
             },
-            "expected_revision": {
-              "$ref": "#/$defs/revision"
+            "from_offset": {
+              "$ref": "#/$defs/fraction"
             },
-            "mode": {
-              "const": "properties"
+            "from_tick": {
+              "$ref": "#/$defs/fraction"
+            },
+            "limit": {
+              "maximum": 4096,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "measure": {
+              "description": "1-based start measure (mutually exclusive with from_measure/to_measure).",
+              "minimum": 1,
+              "type": "integer"
             },
             "props": {
               "items": {
@@ -385,76 +335,52 @@
               },
               "type": "array"
             },
-            "target": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/ref"
-                },
-                {
-                  "$ref": "#/$defs/authored"
-                }
-              ]
+            "staves": {
+              "items": {
+                "minimum": 1,
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            "to_measure": {
+              "description": "End measure EID (mutually exclusive with measure/count).",
+              "type": "string"
+            },
+            "to_offset": {
+              "$ref": "#/$defs/fraction"
+            },
+            "to_tick": {
+              "$ref": "#/$defs/fraction"
+            },
+            "types": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "voices": {
+              "items": {
+                "maximum": 4,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "type": "array"
             }
           },
-          "required": [
-            "target"
-          ]
+          "type": "object"
         },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "document": {
-              "type": "string"
+        "target": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ref"
             },
-            "expected_revision": {
-              "$ref": "#/$defs/revision"
-            },
-            "mode": {
-              "const": "describe"
-            },
-            "type": {
-              "type": "string"
+            {
+              "$ref": "#/$defs/authored"
             }
-          },
-          "required": [
-            "type"
-          ]
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "document": {
-              "type": "string"
-            },
-            "excerpt": {
-              "type": "string"
-            },
-            "expected_revision": {
-              "$ref": "#/$defs/revision"
-            },
-            "mode": {
-              "const": "audio_mix"
-            }
-          }
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "document": {
-              "type": "string"
-            },
-            "excerpt": {
-              "type": "string"
-            },
-            "expected_revision": {
-              "$ref": "#/$defs/revision"
-            },
-            "mode": {
-              "const": "lint"
-            }
-          }
+          ],
+          "description": "properties mode only: target element or authored child."
         }
-      ],
+      },
       "required": [
         "document",
         "mode"
@@ -474,171 +400,114 @@
     "inputSchema": {
       "$defs": {
         "fraction": {
-          "description": "Whole notes, e.g. 0 or 3/8.",
-          "type": [
-            "integer",
-            "string"
-          ]
-        },
-        "revision": {
-          "minimum": 0,
-          "pattern": "^(0|[1-9][0-9]*)$",
-          "type": [
-            "integer",
-            "string"
-          ]
+          "description": "Whole notes, e.g. \"0\", \"1/4\" or \"3/8\".",
+          "type": "string"
         }
       },
-      "anyOf": [
-        {
-          "additionalProperties": false,
-          "properties": {
-            "document": {
-              "type": "string"
-            },
-            "excerpt": {
-              "type": "string"
-            },
-            "expected_revision": {
-              "$ref": "#/$defs/revision"
-            },
-            "mode": {
-              "const": "pages"
-            }
-          }
+      "additionalProperties": false,
+      "properties": {
+        "checkpoint": {
+          "description": "drift mode only: checkpoint name to compare against.",
+          "type": "string"
         },
-        {
+        "document": {
+          "type": "string"
+        },
+        "excerpt": {
+          "description": "Excerpt ID (omit for master).",
+          "type": "string"
+        },
+        "expected_revision": {
+          "description": "Expected revision string.",
+          "pattern": "^(0|[1-9][0-9]*)$",
+          "type": "string"
+        },
+        "mode": {
+          "description": "pages: page/system breaks; boxes: geometry query; lint: geometry lint; drift: compare to checkpoint.",
+          "enum": [
+            "pages",
+            "boxes",
+            "lint",
+            "drift"
+          ],
+          "type": "string"
+        },
+        "query": {
           "additionalProperties": false,
+          "description": "boxes mode only: element filter.",
           "properties": {
-            "document": {
+            "count": {
+              "description": "Measure count from measure.",
+              "maximum": 128,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "cursor": {
+              "maximum": 4096,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "from_measure": {
+              "description": "Start measure EID (mutually exclusive with measure/count).",
               "type": "string"
             },
-            "excerpt": {
-              "type": "string"
+            "from_offset": {
+              "$ref": "#/$defs/fraction"
             },
-            "expected_revision": {
-              "$ref": "#/$defs/revision"
+            "from_tick": {
+              "$ref": "#/$defs/fraction"
             },
-            "mode": {
-              "const": "boxes"
+            "limit": {
+              "maximum": 4096,
+              "minimum": 1,
+              "type": "integer"
             },
-            "query": {
-              "additionalProperties": false,
-              "description": "Offsets apply per bar. Use offsets or ticks.",
-              "properties": {
-                "cursor": {
-                  "maximum": 4096,
-                  "minimum": 0,
-                  "type": "integer"
-                },
-                "excerpt": {
-                  "type": "string"
-                },
-                "first_measure": {
-                  "minimum": 1,
-                  "type": "integer"
-                },
-                "from_measure": {
-                  "type": "string"
-                },
-                "from_offset": {
-                  "$ref": "#/$defs/fraction"
-                },
-                "from_tick": {
-                  "$ref": "#/$defs/fraction"
-                },
-                "limit": {
-                  "maximum": 4096,
-                  "minimum": 1,
-                  "type": "integer"
-                },
-                "measure_count": {
-                  "maximum": 128,
-                  "minimum": 1,
-                  "type": "integer"
-                },
-                "props": {
-                  "items": {
-                    "type": "string"
-                  },
-                  "type": "array"
-                },
-                "staves": {
-                  "items": {
-                    "minimum": 1,
-                    "type": "integer"
-                  },
-                  "type": "array"
-                },
-                "to_measure": {
-                  "type": "string"
-                },
-                "to_offset": {
-                  "$ref": "#/$defs/fraction"
-                },
-                "to_tick": {
-                  "$ref": "#/$defs/fraction"
-                },
-                "types": {
-                  "items": {
-                    "type": "string"
-                  },
-                  "type": "array"
-                },
-                "voices": {
-                  "items": {
-                    "maximum": 4,
-                    "minimum": 1,
-                    "type": "integer"
-                  },
-                  "type": "array"
-                }
+            "measure": {
+              "description": "1-based start measure (mutually exclusive with from_measure/to_measure).",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "props": {
+              "items": {
+                "type": "string"
               },
-              "type": "object"
-            }
-          }
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "document": {
+              "type": "array"
+            },
+            "staves": {
+              "items": {
+                "minimum": 1,
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            "to_measure": {
+              "description": "End measure EID (mutually exclusive with measure/count).",
               "type": "string"
             },
-            "excerpt": {
-              "type": "string"
+            "to_offset": {
+              "$ref": "#/$defs/fraction"
             },
-            "expected_revision": {
-              "$ref": "#/$defs/revision"
+            "to_tick": {
+              "$ref": "#/$defs/fraction"
             },
-            "mode": {
-              "const": "lint"
-            }
-          }
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "checkpoint": {
-              "type": "string"
+            "types": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
             },
-            "document": {
-              "type": "string"
-            },
-            "excerpt": {
-              "type": "string"
-            },
-            "expected_revision": {
-              "$ref": "#/$defs/revision"
-            },
-            "mode": {
-              "const": "drift"
+            "voices": {
+              "items": {
+                "maximum": 4,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "type": "array"
             }
           },
-          "required": [
-            "checkpoint"
-          ]
+          "type": "object"
         }
-      ],
+      },
       "required": [
         "document",
         "mode"
@@ -670,12 +539,9 @@
           "type": "string"
         },
         "expected_revision": {
-          "minimum": 0,
+          "description": "Expected revision string.",
           "pattern": "^(0|[1-9][0-9]*)$",
-          "type": [
-            "integer",
-            "string"
-          ]
+          "type": "string"
         },
         "format": {
           "description": "text (default): the summary; events: structured bars.",
@@ -764,11 +630,8 @@
           "type": "object"
         },
         "fraction": {
-          "description": "Whole notes, e.g. 0 or 3/8.",
-          "type": [
-            "integer",
-            "string"
-          ]
+          "description": "Whole notes, e.g. \"0\", \"1/4\" or \"3/8\".",
+          "type": "string"
         },
         "hook": {
           "enum": [
@@ -778,7 +641,8 @@
             "arrow",
             "arrow_filled",
             "rosette"
-          ]
+          ],
+          "type": "string"
         },
         "measure": {
           "anyOf": [
@@ -899,31 +763,6 @@
           },
           "type": "array"
         },
-        "position": {
-          "additionalProperties": false,
-          "properties": {
-            "measure": {
-              "minimum": 1,
-              "type": "integer"
-            },
-            "offset": {
-              "$ref": "#/$defs/fraction"
-            },
-            "staff": {
-              "minimum": 1,
-              "type": "integer"
-            },
-            "voice": {
-              "maximum": 4,
-              "minimum": 1,
-              "type": "integer"
-            }
-          },
-          "required": [
-            "measure"
-          ],
-          "type": "object"
-        },
         "props": {
           "items": {
             "additionalProperties": false,
@@ -961,7 +800,8 @@
             "instrument",
             "staff",
             "voice"
-          ]
+          ],
+          "type": "string"
         },
         "selector": {
           "additionalProperties": false,
@@ -1059,7 +899,8 @@
               "enum": [
                 "above",
                 "below"
-              ]
+              ],
+              "type": "string"
             },
             "visible": {
               "type": "boolean"
@@ -1111,6 +952,7 @@
       "additionalProperties": false,
       "properties": {
         "atomic": {
+          "description": "Roll back the whole batch on any error (default true).",
           "type": "boolean"
         },
         "document": {
@@ -1120,12 +962,9 @@
           "type": "string"
         },
         "expected_revision": {
-          "minimum": 0,
+          "description": "Expected revision string.",
           "pattern": "^(0|[1-9][0-9]*)$",
-          "type": [
-            "integer",
-            "string"
-          ]
+          "type": "string"
         },
         "include_ids": {
           "description": "Return changed IDs.",
@@ -1185,59 +1024,6 @@
               {
                 "additionalProperties": false,
                 "properties": {
-                  "at": {
-                    "$ref": "#/$defs/position"
-                  },
-                  "duration": {
-                    "$ref": "#/$defs/fraction"
-                  },
-                  "op": {
-                    "const": "enter_notes"
-                  },
-                  "pitch_mode": {
-                    "$ref": "#/$defs/pitch_mode"
-                  },
-                  "pitches": {
-                    "$ref": "#/$defs/pitches"
-                  }
-                },
-                "required": [
-                  "op",
-                  "at",
-                  "duration",
-                  "pitches"
-                ]
-              },
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "at": {
-                    "$ref": "#/$defs/position"
-                  },
-                  "duration": {
-                    "$ref": "#/$defs/fraction"
-                  },
-                  "keys": {
-                    "description": "MIDI keys or d0..d127.",
-                    "items": {
-                      "$ref": "#/$defs/pitch"
-                    },
-                    "type": "array"
-                  },
-                  "op": {
-                    "const": "enter_drums"
-                  }
-                },
-                "required": [
-                  "op",
-                  "at",
-                  "duration",
-                  "keys"
-                ]
-              },
-              {
-                "additionalProperties": false,
-                "properties": {
                   "duration": {
                     "$ref": "#/$defs/fraction"
                   },
@@ -1254,7 +1040,8 @@
                       "after8",
                       "after16",
                       "after32"
-                    ]
+                    ],
+                    "type": "string"
                   },
                   "op": {
                     "const": "add_grace"
@@ -1358,7 +1145,8 @@
                       "HBox",
                       "TBox",
                       "FBox"
-                    ]
+                    ],
+                    "type": "string"
                   },
                   "op": {
                     "const": "insert_measures"
@@ -1417,7 +1205,8 @@
                     "const": "set_meter"
                   },
                   "sig": {
-                    "$ref": "#/$defs/fraction"
+                    "description": "Time signature, e.g. \"4/4\" or \"6/8\".",
+                    "type": "string"
                   }
                 },
                 "required": [
@@ -1455,7 +1244,7 @@
                 "additionalProperties": false,
                 "properties": {
                   "at": {
-                    "$ref": "#/$defs/position"
+                    "$ref": "#/$defs/ref"
                   },
                   "beat_unit": {
                     "$ref": "#/$defs/fraction",
@@ -1471,6 +1260,7 @@
                     "type": "integer"
                   },
                   "follow_text": {
+                    "description": "Derive BPM from standard tempo text when bpm is omitted.",
                     "type": "boolean"
                   },
                   "op": {
@@ -1496,11 +1286,13 @@
                 "additionalProperties": false,
                 "properties": {
                   "count": {
+                    "description": "Repeat playback count (2..1024).",
                     "maximum": 1024,
                     "minimum": 2,
                     "type": "integer"
                   },
                   "end": {
+                    "description": "Set or clear end repeat.",
                     "type": "boolean"
                   },
                   "measure": {
@@ -1510,6 +1302,7 @@
                     "const": "set_repeat_barlines"
                   },
                   "start": {
+                    "description": "Set or clear start repeat.",
                     "type": "boolean"
                   }
                 },
@@ -1522,6 +1315,7 @@
                 "additionalProperties": false,
                 "properties": {
                   "closed": {
+                    "description": "Close the ending bracket with a down-hook (default true).",
                     "type": "boolean"
                   },
                   "endings": {
@@ -1571,6 +1365,7 @@
                 "additionalProperties": false,
                 "properties": {
                   "actual": {
+                    "description": "Written notes in the tuplet.",
                     "maximum": 1024,
                     "minimum": 1,
                     "type": "integer"
@@ -1582,6 +1377,7 @@
                     "$ref": "#/$defs/ref"
                   },
                   "normal": {
+                    "description": "Normal notes in the same time.",
                     "maximum": 1024,
                     "minimum": 1,
                     "type": "integer"
@@ -1598,149 +1394,35 @@
               },
               {
                 "additionalProperties": false,
-                "anyOf": [
-                  {
-                    "required": [
-                      "value"
-                    ]
-                  },
-                  {
-                    "required": [
-                      "custom_text"
-                    ]
-                  }
-                ],
+                "description": "Point marking (use add_lyrics for lyrics).",
                 "properties": {
                   "at": {
-                    "$ref": "#/$defs/ref"
+                    "$ref": "#/$defs/anchor",
+                    "description": "Target ref (barline also accepts 1-based measure)."
+                  },
+                  "clef": {
+                    "description": "clef: treble, bass, alto, tenor, treble_8vb, G, F, C3, C4, PERC, TAB, ...",
+                    "type": "string"
                   },
                   "custom_text": {
+                    "description": "dynamic: custom text (omit value).",
                     "type": "string"
-                  },
-                  "op": {
-                    "const": "add_mark"
-                  },
-                  "rich": {
-                    "type": "boolean"
-                  },
-                  "scope": {
-                    "$ref": "#/$defs/scope"
-                  },
-                  "set": {
-                    "$ref": "#/$defs/set"
-                  },
-                  "type": {
-                    "const": "dynamic"
-                  },
-                  "value": {
-                    "description": "Pair other-dynamics with custom_text.",
-                    "enum": [
-                      "other-dynamics",
-                      "pppppp",
-                      "ppppp",
-                      "pppp",
-                      "ppp",
-                      "pp",
-                      "p",
-                      "mp",
-                      "mf",
-                      "f",
-                      "ff",
-                      "fff",
-                      "ffff",
-                      "fffff",
-                      "ffffff",
-                      "fp",
-                      "pf",
-                      "sf",
-                      "sfz",
-                      "sff",
-                      "sffz",
-                      "sfff",
-                      "sfffz",
-                      "sfp",
-                      "sfpp",
-                      "rfz",
-                      "rf",
-                      "fz"
-                    ]
-                  }
-                },
-                "required": [
-                  "op",
-                  "type",
-                  "at"
-                ]
-              },
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "begin_text": {
-                    "type": "string"
-                  },
-                  "continue_text": {
-                    "type": "string"
-                  },
-                  "end": {
-                    "$ref": "#/$defs/anchor"
-                  },
-                  "niente": {
-                    "type": "boolean"
-                  },
-                  "op": {
-                    "const": "add_mark"
-                  },
-                  "rich": {
-                    "type": "boolean"
-                  },
-                  "scope": {
-                    "$ref": "#/$defs/scope"
-                  },
-                  "set": {
-                    "$ref": "#/$defs/set"
-                  },
-                  "start": {
-                    "$ref": "#/$defs/ref"
-                  },
-                  "subtype": {
-                    "default": "crescendo",
-                    "enum": [
-                      "crescendo",
-                      "diminuendo",
-                      "crescendo_line",
-                      "diminuendo_line"
-                    ]
-                  },
-                  "type": {
-                    "const": "hairpin"
-                  }
-                },
-                "required": [
-                  "op",
-                  "type",
-                  "start",
-                  "end"
-                ]
-              },
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "at": {
-                    "$ref": "#/$defs/ref"
                   },
                   "kind": {
-                    "default": "staff_text",
+                    "description": "text: kind (default staff_text).",
                     "enum": [
                       "expression",
                       "staff_text",
                       "system_text",
                       "rehearsal_mark"
-                    ]
+                    ],
+                    "type": "string"
                   },
                   "op": {
                     "const": "add_mark"
                   },
                   "rich": {
+                    "description": "Text field contains engine XML markup.",
                     "type": "boolean"
                   },
                   "scope": {
@@ -1749,163 +1431,37 @@
                   "set": {
                     "$ref": "#/$defs/set"
                   },
-                  "text": {
+                  "subtype": {
+                    "description": "arpeggio/barline/tremolo: kind-specific subtype (snake_case; r-series for single tremolo).",
                     "type": "string"
-                  },
-                  "type": {
-                    "const": "text"
-                  }
-                },
-                "required": [
-                  "op",
-                  "type",
-                  "at"
-                ]
-              },
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "at": {
-                    "$ref": "#/$defs/ref"
-                  },
-                  "op": {
-                    "const": "add_mark"
-                  },
-                  "set": {
-                    "$ref": "#/$defs/set"
                   },
                   "symbol": {
-                    "description": "A SMuFL name, or staccato staccatissimo accent tenuto marcato portato upbow downbow harmonic snap_pizzicato",
+                    "description": "articulation/ornament/fermata: SMuFL name or alias (e.g. staccato, accent, trill, fermata).",
                     "type": "string"
-                  },
-                  "type": {
-                    "const": "articulation"
-                  }
-                },
-                "required": [
-                  "op",
-                  "type",
-                  "at"
-                ]
-              },
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "at": {
-                    "$ref": "#/$defs/ref"
-                  },
-                  "op": {
-                    "const": "add_mark"
-                  },
-                  "set": {
-                    "$ref": "#/$defs/set"
-                  },
-                  "symbol": {
-                    "description": "A SMuFL name, or trill mordent prall turn inverted_turn schleifer",
-                    "type": "string"
-                  },
-                  "type": {
-                    "const": "ornament"
-                  }
-                },
-                "required": [
-                  "op",
-                  "type",
-                  "at"
-                ]
-              },
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "at": {
-                    "$ref": "#/$defs/ref"
-                  },
-                  "op": {
-                    "const": "add_mark"
-                  },
-                  "set": {
-                    "$ref": "#/$defs/set"
-                  },
-                  "symbol": {
-                    "default": "fermataAbove",
-                    "description": "A SMuFL name, or fermata short long very_short very_long",
-                    "type": "string"
-                  },
-                  "type": {
-                    "const": "fermata"
-                  }
-                },
-                "required": [
-                  "op",
-                  "type",
-                  "at"
-                ]
-              },
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "at": {
-                    "$ref": "#/$defs/ref"
-                  },
-                  "op": {
-                    "const": "add_mark"
-                  },
-                  "rich": {
-                    "type": "boolean"
-                  },
-                  "set": {
-                    "$ref": "#/$defs/set"
                   },
                   "text": {
+                    "description": "text/harmony: display text.",
                     "type": "string"
                   },
                   "type": {
-                    "const": "harmony"
-                  }
-                },
-                "required": [
-                  "op",
-                  "type",
-                  "at"
-                ]
-              },
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "at": {
-                    "$ref": "#/$defs/ref"
-                  },
-                  "melisma": {
-                    "$ref": "#/$defs/fraction"
-                  },
-                  "op": {
-                    "const": "add_mark"
-                  },
-                  "rich": {
-                    "type": "boolean"
-                  },
-                  "set": {
-                    "$ref": "#/$defs/set"
-                  },
-                  "syllabic": {
-                    "default": "single",
+                    "description": "Point mark kind. Use runtime_info(scope:\"ops\", op:\"add_mark\") for full tokens.",
                     "enum": [
-                      "single",
-                      "begin",
-                      "end",
-                      "middle"
-                    ]
-                  },
-                  "text": {
+                      "dynamic",
+                      "text",
+                      "articulation",
+                      "ornament",
+                      "fermata",
+                      "harmony",
+                      "arpeggio",
+                      "tremolo",
+                      "clef",
+                      "barline"
+                    ],
                     "type": "string"
                   },
-                  "type": {
-                    "const": "lyric"
-                  },
-                  "verse": {
-                    "maximum": 64,
-                    "minimum": 1,
-                    "type": "integer"
+                  "value": {
+                    "description": "dynamic: standard value (e.g. pp, mf, f, sfz).",
+                    "type": "string"
                   }
                 },
                 "required": [
@@ -1916,257 +1472,50 @@
               },
               {
                 "additionalProperties": false,
+                "description": "Spanning marking.",
                 "properties": {
-                  "at": {
-                    "$ref": "#/$defs/ref"
+                  "begin_hook": {
+                    "$ref": "#/$defs/hook"
                   },
-                  "op": {
-                    "const": "add_mark"
+                  "begin_text": {
+                    "description": "hairpin/ottava/pedal/text_line: opening text.",
+                    "type": "string"
                   },
-                  "set": {
-                    "$ref": "#/$defs/set"
+                  "continue_text": {
+                    "description": "hairpin/ottava/pedal/text_line: continuation text.",
+                    "type": "string"
                   },
-                  "subtype": {
-                    "default": "normal",
-                    "enum": [
-                      "normal",
-                      "up",
-                      "down",
-                      "bracket",
-                      "up_straight",
-                      "down_straight"
-                    ]
-                  },
-                  "type": {
-                    "const": "arpeggio"
-                  }
-                },
-                "required": [
-                  "op",
-                  "type",
-                  "at"
-                ]
-              },
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "at": {
-                    "$ref": "#/$defs/ref"
-                  },
-                  "op": {
-                    "const": "add_mark"
-                  },
-                  "set": {
-                    "$ref": "#/$defs/set"
-                  },
-                  "subtype": {
-                    "enum": [
-                      "r8",
-                      "r16",
-                      "r32",
-                      "r64",
-                      "r128",
-                      "r256",
-                      "buzzroll"
-                    ]
-                  },
-                  "type": {
-                    "const": "tremolo"
-                  }
-                },
-                "required": [
-                  "op",
-                  "type",
-                  "at",
-                  "subtype"
-                ]
-              },
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "end": {
-                    "$ref": "#/$defs/anchor"
-                  },
-                  "op": {
-                    "const": "add_mark"
-                  },
-                  "set": {
-                    "$ref": "#/$defs/set"
-                  },
-                  "start": {
-                    "$ref": "#/$defs/ref"
-                  },
-                  "subtype": {
-                    "enum": [
-                      "c8",
-                      "c16",
-                      "c32",
-                      "c64",
-                      "c128",
-                      "c256"
-                    ]
-                  },
-                  "type": {
-                    "const": "tremolo"
-                  }
-                },
-                "required": [
-                  "op",
-                  "type",
-                  "start",
-                  "end",
-                  "subtype"
-                ]
-              },
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "at": {
-                    "$ref": "#/$defs/ref"
-                  },
-                  "clef": {
-                    "enum": [
-                      "G",
-                      "G15mb",
-                      "G8vb",
-                      "G8va",
-                      "G15ma",
-                      "G8vbo",
-                      "G8vbp",
-                      "G1",
-                      "C1",
-                      "C2",
-                      "C3",
-                      "C4",
-                      "C5",
-                      "C_19C",
-                      "C1_F18C",
-                      "C3_F18C",
-                      "C4_F18C",
-                      "C1_F20C",
-                      "C3_F20C",
-                      "C4_F20C",
-                      "F",
-                      "F15mb",
-                      "F8vb",
-                      "F8va",
-                      "F15ma",
-                      "F3",
-                      "F5",
-                      "F_F18C",
-                      "F_19C",
-                      "PERC",
-                      "PERC2",
-                      "TAB",
-                      "TAB4",
-                      "TAB2",
-                      "TAB4_SERIF",
-                      "C4_8VB",
-                      "G8vbc",
-                      "treble",
-                      "bass",
-                      "alto",
-                      "tenor",
-                      "treble_8vb"
-                    ]
-                  },
-                  "op": {
-                    "const": "add_mark"
-                  },
-                  "set": {
-                    "$ref": "#/$defs/set"
-                  },
-                  "type": {
-                    "const": "clef"
-                  }
-                },
-                "required": [
-                  "op",
-                  "type",
-                  "at"
-                ]
-              },
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "at": {
-                    "$ref": "#/$defs/anchor"
-                  },
-                  "op": {
-                    "const": "add_mark"
-                  },
-                  "set": {
-                    "$ref": "#/$defs/set"
-                  },
-                  "subtype": {
-                    "default": "normal",
-                    "enum": [
-                      "normal",
-                      "double",
-                      "dashed",
-                      "end",
-                      "dotted",
-                      "reverse-end",
-                      "heavy",
-                      "double-heavy",
-                      "final",
-                      "reverse_end",
-                      "double_heavy"
-                    ]
-                  },
-                  "type": {
-                    "const": "barline"
-                  }
-                },
-                "required": [
-                  "op",
-                  "type",
-                  "at"
-                ]
-              },
-              {
-                "additionalProperties": false,
-                "properties": {
                   "direction": {
+                    "description": "slur: curve direction.",
                     "enum": [
                       "up",
                       "down"
-                    ]
+                    ],
+                    "type": "string"
                   },
                   "end": {
                     "$ref": "#/$defs/anchor"
                   },
-                  "op": {
-                    "const": "add_mark"
+                  "end_hook": {
+                    "$ref": "#/$defs/hook"
                   },
-                  "set": {
-                    "$ref": "#/$defs/set"
+                  "end_text": {
+                    "description": "ottava/pedal/text_line: closing text.",
+                    "type": "string"
                   },
-                  "start": {
-                    "$ref": "#/$defs/ref"
-                  },
-                  "type": {
-                    "const": "slur"
-                  }
-                },
-                "required": [
-                  "op",
-                  "type",
-                  "start",
-                  "end"
-                ]
-              },
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "end": {
-                    "$ref": "#/$defs/anchor"
+                  "niente": {
+                    "description": "hairpin: niente circle.",
+                    "type": "boolean"
                   },
                   "op": {
                     "const": "add_mark"
                   },
                   "rich": {
+                    "description": "Text fields contain engine XML markup.",
                     "type": "boolean"
+                  },
+                  "scope": {
+                    "$ref": "#/$defs/scope"
                   },
                   "set": {
                     "$ref": "#/$defs/set"
@@ -2175,189 +1524,26 @@
                     "$ref": "#/$defs/ref"
                   },
                   "subtype": {
-                    "default": "straight",
-                    "enum": [
-                      "straight",
-                      "wavy"
-                    ]
+                    "description": "hairpin/glissando/trill/ottava/tremolo: kind-specific subtype (c-series for two-chord tremolo).",
+                    "type": "string"
                   },
                   "text": {
+                    "description": "glissando: label text.",
                     "type": "string"
                   },
                   "type": {
-                    "const": "glissando"
-                  }
-                },
-                "required": [
-                  "op",
-                  "type",
-                  "start",
-                  "end"
-                ]
-              },
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "end": {
-                    "$ref": "#/$defs/anchor"
-                  },
-                  "op": {
-                    "const": "add_mark"
-                  },
-                  "set": {
-                    "$ref": "#/$defs/set"
-                  },
-                  "start": {
-                    "$ref": "#/$defs/ref"
-                  },
-                  "subtype": {
-                    "default": "trill",
+                    "description": "Span mark kind. Use runtime_info(scope:\"ops\", op:\"add_mark\") for full tokens.",
                     "enum": [
+                      "hairpin",
+                      "tremolo",
+                      "slur",
+                      "glissando",
                       "trill",
-                      "upprall",
-                      "downprall",
-                      "prallprall"
-                    ]
-                  },
-                  "type": {
-                    "const": "trill"
-                  }
-                },
-                "required": [
-                  "op",
-                  "type",
-                  "start",
-                  "end"
-                ]
-              },
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "begin_text": {
+                      "ottava",
+                      "pedal",
+                      "text_line"
+                    ],
                     "type": "string"
-                  },
-                  "continue_text": {
-                    "type": "string"
-                  },
-                  "end": {
-                    "$ref": "#/$defs/anchor"
-                  },
-                  "end_text": {
-                    "type": "string"
-                  },
-                  "op": {
-                    "const": "add_mark"
-                  },
-                  "rich": {
-                    "type": "boolean"
-                  },
-                  "set": {
-                    "$ref": "#/$defs/set"
-                  },
-                  "start": {
-                    "$ref": "#/$defs/ref"
-                  },
-                  "subtype": {
-                    "default": "8va",
-                    "enum": [
-                      "8va",
-                      "8vb",
-                      "15ma",
-                      "15mb",
-                      "22ma",
-                      "22mb"
-                    ]
-                  },
-                  "type": {
-                    "const": "ottava"
-                  }
-                },
-                "required": [
-                  "op",
-                  "type",
-                  "start",
-                  "end"
-                ]
-              },
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "begin_hook": {
-                    "$ref": "#/$defs/hook"
-                  },
-                  "begin_text": {
-                    "type": "string"
-                  },
-                  "continue_text": {
-                    "type": "string"
-                  },
-                  "end": {
-                    "$ref": "#/$defs/anchor"
-                  },
-                  "end_hook": {
-                    "$ref": "#/$defs/hook"
-                  },
-                  "end_text": {
-                    "type": "string"
-                  },
-                  "op": {
-                    "const": "add_mark"
-                  },
-                  "rich": {
-                    "type": "boolean"
-                  },
-                  "set": {
-                    "$ref": "#/$defs/set"
-                  },
-                  "start": {
-                    "$ref": "#/$defs/ref"
-                  },
-                  "type": {
-                    "const": "pedal"
-                  }
-                },
-                "required": [
-                  "op",
-                  "type",
-                  "start",
-                  "end"
-                ]
-              },
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "begin_hook": {
-                    "$ref": "#/$defs/hook"
-                  },
-                  "begin_text": {
-                    "type": "string"
-                  },
-                  "continue_text": {
-                    "type": "string"
-                  },
-                  "end": {
-                    "$ref": "#/$defs/anchor"
-                  },
-                  "end_hook": {
-                    "$ref": "#/$defs/hook"
-                  },
-                  "end_text": {
-                    "type": "string"
-                  },
-                  "op": {
-                    "const": "add_mark"
-                  },
-                  "rich": {
-                    "type": "boolean"
-                  },
-                  "set": {
-                    "$ref": "#/$defs/set"
-                  },
-                  "start": {
-                    "$ref": "#/$defs/ref"
-                  },
-                  "type": {
-                    "const": "text_line"
                   }
                 },
                 "required": [
@@ -2427,7 +1613,8 @@
                       "page",
                       "section",
                       "nobreak"
-                    ]
+                    ],
+                    "type": "string"
                   },
                   "measure": {
                     "$ref": "#/$defs/measure"
@@ -2748,36 +1935,10 @@
                 "additionalProperties": false,
                 "properties": {
                   "end": {
-                    "$ref": "#/$defs/ref"
+                    "$ref": "#/$defs/anchor"
                   },
                   "op": {
                     "const": "add_spanner"
-                  },
-                  "props": {
-                    "$ref": "#/$defs/props"
-                  },
-                  "start": {
-                    "$ref": "#/$defs/ref"
-                  },
-                  "type": {
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "op",
-                  "type",
-                  "start",
-                  "end"
-                ]
-              },
-              {
-                "additionalProperties": false,
-                "properties": {
-                  "end": {
-                    "$ref": "#/$defs/measure"
-                  },
-                  "op": {
-                    "const": "add_spanner_to_bar_end"
                   },
                   "props": {
                     "$ref": "#/$defs/props"
@@ -2821,288 +1982,193 @@
     "description": "Write a score, image, audio file or position map. PNG and SVG paths name directories of page files.",
     "inputSchema": {
       "additionalProperties": false,
-      "anyOf": [
-        {
-          "properties": {
-            "format": {
-              "enum": [
-                "mscz",
-                "mscx"
-              ]
-            },
-            "options": {
-              "anyOf": [
-                {
-                  "additionalProperties": false,
-                  "properties": {
-                    "native_version": {
-                      "type": "string"
-                    }
-                  },
-                  "type": "object"
-                },
-                {
-                  "additionalProperties": false,
-                  "properties": {
-                    "fail_on_loss": {
-                      "description": "native_version 4.70 only: refuse the export on a degradation warning.",
-                      "type": "boolean"
-                    },
-                    "native_version": {
-                      "const": "4.70"
-                    }
-                  },
-                  "required": [
-                    "native_version"
-                  ],
-                  "type": "object"
-                }
-              ]
-            }
-          }
-        },
-        {
-          "properties": {
-            "format": {
-              "enum": [
-                "midi"
-              ]
-            },
-            "options": {
-              "additionalProperties": false,
-              "properties": {
-                "midi_expand_repeats": {
-                  "type": "boolean"
-                },
-                "midi_rpns": {
-                  "type": "boolean"
-                }
-              },
-              "type": "object"
-            }
-          }
-        },
-        {
-          "properties": {
-            "format": {
-              "enum": [
-                "pdf",
-                "svg"
-              ]
-            },
-            "options": {
-              "additionalProperties": false,
-              "properties": {
-                "background": {
-                  "type": "boolean"
-                },
-                "first_page": {
-                  "minimum": 1,
-                  "type": "integer"
-                },
-                "last_page": {
-                  "description": "Defaults to the last page.",
-                  "minimum": 1,
-                  "type": "integer"
-                }
-              },
-              "type": "object"
-            }
-          }
-        },
-        {
-          "properties": {
-            "format": {
-              "enum": [
-                "png"
-              ]
-            },
-            "options": {
-              "additionalProperties": false,
-              "properties": {
-                "background": {
-                  "type": "boolean"
-                },
-                "dpi": {
-                  "maximum": 1200,
-                  "minimum": 36,
-                  "type": "integer"
-                },
-                "first_page": {
-                  "minimum": 1,
-                  "type": "integer"
-                },
-                "last_page": {
-                  "description": "Defaults to the last page.",
-                  "minimum": 1,
-                  "type": "integer"
-                },
-                "transparent": {
-                  "type": "boolean"
-                }
-              },
-              "type": "object"
-            }
-          }
-        },
-        {
-          "properties": {
-            "format": {
-              "enum": [
-                "wav",
-                "flac",
-                "opus",
-                "mp3"
-              ]
-            },
-            "options": {
-              "additionalProperties": false,
-              "description": "Omitted mix values keep the document's mix (set_mix).",
-              "properties": {
-                "bit_depth": {
-                  "description": "WAV defaults to 0 (32-bit float); FLAC to 16.",
-                  "enum": [
-                    0,
-                    16,
-                    24,
-                    32
-                  ],
-                  "type": "integer"
-                },
-                "bitrate_kbps": {
-                  "maximum": 512,
-                  "minimum": 0,
-                  "type": "integer"
-                },
-                "master_balance": {
-                  "maximum": 1,
-                  "minimum": -1,
-                  "type": "number"
-                },
-                "master_volume_db": {
-                  "maximum": 24,
-                  "minimum": -120,
-                  "type": "number"
-                },
-                "reverb": {
-                  "type": "boolean"
-                },
-                "reverb_send": {
-                  "maximum": 1,
-                  "minimum": 0,
-                  "type": "number"
-                },
-                "sample_rate": {
-                  "maximum": 384000,
-                  "minimum": 1,
-                  "type": "integer"
-                },
-                "tracks": {
-                  "description": "Defaults to the first instrument.",
-                  "items": {
-                    "additionalProperties": false,
-                    "properties": {
-                      "balance": {
-                        "maximum": 1,
-                        "minimum": -1,
-                        "type": "number"
-                      },
-                      "chord_symbols": {
-                        "type": "boolean"
-                      },
-                      "instrument_id": {
-                        "type": "string"
-                      },
-                      "mute": {
-                        "type": "boolean"
-                      },
-                      "part": {
-                        "anyOf": [
-                          {
-                            "minimum": 1,
-                            "type": "integer"
-                          },
-                          {
-                            "type": "string"
-                          }
-                        ]
-                      },
-                      "solo": {
-                        "type": "boolean"
-                      },
-                      "soundfont": {
-                        "anyOf": [
-                          {
-                            "minimum": 0,
-                            "type": "integer"
-                          },
-                          {
-                            "type": "string"
-                          }
-                        ],
-                        "description": "Asset ID, or SoundFont name, path or default."
-                      },
-                      "volume_db": {
-                        "maximum": 24,
-                        "minimum": -120,
-                        "type": "number"
-                      }
-                    },
-                    "required": [
-                      "part"
-                    ],
-                    "type": "object"
-                  },
-                  "type": "array"
-                },
-                "use_repeats": {
-                  "type": "boolean"
-                }
-              },
-              "type": "object"
-            }
-          }
-        },
-        {
-          "properties": {
-            "format": {
-              "enum": [
-                "musicxml",
-                "mxl",
-                "measure_positions",
-                "segment_positions"
-              ]
-            },
-            "options": {
-              "additionalProperties": false,
-              "properties": {},
-              "type": "object"
-            }
-          }
-        }
-      ],
       "properties": {
         "document": {
           "type": "string"
         },
         "excerpt": {
+          "description": "Excerpt ID (omit for master).",
           "type": "string"
         },
         "expected_revision": {
-          "minimum": 0,
+          "description": "Expected revision string.",
           "pattern": "^(0|[1-9][0-9]*)$",
-          "type": [
-            "integer",
-            "string"
-          ]
+          "type": "string"
         },
         "format": {
+          "enum": [
+            "mscz",
+            "mscx",
+            "musicxml",
+            "mxl",
+            "midi",
+            "pdf",
+            "png",
+            "svg",
+            "wav",
+            "flac",
+            "opus",
+            "mp3",
+            "measure_positions",
+            "segment_positions"
+          ],
           "type": "string"
         },
         "options": {
+          "additionalProperties": false,
+          "description": "Format-specific export options. Audio options override set_mix defaults when present.",
+          "properties": {
+            "background": {
+              "description": "pdf/svg/png: draw page background.",
+              "type": "boolean"
+            },
+            "bit_depth": {
+              "description": "wav/flac: sample format (WAV defaults to float32; FLAC to 16; float32 is WAV-only).",
+              "enum": [
+                "float32",
+                "16",
+                "24",
+                "32"
+              ],
+              "type": "string"
+            },
+            "bitrate_kbps": {
+              "description": "opus/mp3: target bitrate in kbps.",
+              "maximum": 512,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "dpi": {
+              "description": "png: pixels per inch (36..1200).",
+              "maximum": 1200,
+              "minimum": 36,
+              "type": "integer"
+            },
+            "fail_on_loss": {
+              "description": "mscz/mscx (native_version 4.70 only): refuse export on degradation warnings.",
+              "type": "boolean"
+            },
+            "first_page": {
+              "description": "pdf/svg/png: 1-based first page.",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "last_page": {
+              "description": "pdf/svg/png: 1-based last page (defaults to last).",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "master_balance": {
+              "description": "audio: master pan override (-1..1).",
+              "maximum": 1,
+              "minimum": -1,
+              "type": "number"
+            },
+            "master_volume_db": {
+              "description": "audio: master gain override in dB.",
+              "maximum": 24,
+              "minimum": -120,
+              "type": "number"
+            },
+            "midi_expand_repeats": {
+              "description": "midi: expand repeats.",
+              "type": "boolean"
+            },
+            "midi_rpns": {
+              "description": "midi: emit RPN controllers.",
+              "type": "boolean"
+            },
+            "native_version": {
+              "description": "mscz/mscx: target format version (e.g. \"4.70\").",
+              "type": "string"
+            },
+            "reverb": {
+              "description": "audio: enable reverb.",
+              "type": "boolean"
+            },
+            "reverb_send": {
+              "description": "audio: reverb send level (0..1).",
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            "sample_rate": {
+              "description": "audio: sample rate in Hz.",
+              "maximum": 384000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "tracks": {
+              "description": "audio: per-track mix and soundfont overrides.",
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "balance": {
+                    "maximum": 1,
+                    "minimum": -1,
+                    "type": "number"
+                  },
+                  "chord_symbols": {
+                    "type": "boolean"
+                  },
+                  "instrument_id": {
+                    "type": "string"
+                  },
+                  "mute": {
+                    "type": "boolean"
+                  },
+                  "part": {
+                    "anyOf": [
+                      {
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      {
+                        "type": "string"
+                      }
+                    ]
+                  },
+                  "solo": {
+                    "type": "boolean"
+                  },
+                  "soundfont": {
+                    "anyOf": [
+                      {
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      {
+                        "type": "string"
+                      }
+                    ],
+                    "description": "Asset ID, or SoundFont name, path or default."
+                  },
+                  "volume_db": {
+                    "maximum": 24,
+                    "minimum": -120,
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "part"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "transparent": {
+              "description": "png: transparent background.",
+              "type": "boolean"
+            },
+            "use_repeats": {
+              "description": "audio: expand repeats.",
+              "type": "boolean"
+            }
+          },
           "type": "object"
         },
         "path": {
+          "description": "Output file path (or output directory for png/svg).",
           "type": "string"
         }
       },
@@ -3122,11 +2188,12 @@
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Inspect capabilities, limits, assets and engine catalogues.",
+    "description": "Inspect capabilities, limits, open documents, assets and engine catalogues.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
         "op": {
+          "description": "Operation name filter (optional with scope ops).",
           "type": "string"
         },
         "query": {
@@ -3134,6 +2201,7 @@
           "type": "string"
         },
         "scope": {
+          "description": "Catalogue section (default overview).",
           "enum": [
             "overview",
             "templates",
@@ -3146,6 +2214,7 @@
           "type": "string"
         },
         "type": {
+          "description": "Element type name (required with scope type).",
           "type": "string"
         }
       },
@@ -3160,100 +2229,40 @@
       "openWorldHint": false,
       "readOnlyHint": false
     },
-    "description": "Save a named in-memory snapshot.",
+    "description": "Save, restore, drop or list named in-memory snapshots.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
+        "action": {
+          "description": "save: create/overwrite; restore: roll back and advance revision; drop: delete; list: list names.",
+          "enum": [
+            "save",
+            "restore",
+            "drop",
+            "list"
+          ],
+          "type": "string"
+        },
         "document": {
           "type": "string"
         },
         "expected_revision": {
-          "minimum": 0,
+          "description": "Expected revision string.",
           "pattern": "^(0|[1-9][0-9]*)$",
-          "type": [
-            "integer",
-            "string"
-          ]
+          "type": "string"
         },
         "name": {
+          "description": "Snapshot name (required for save, restore and drop; omit for list).",
           "type": "string"
         }
       },
       "required": [
         "document",
-        "name"
+        "action"
       ],
       "type": "object"
     },
-    "name": "checkpoint"
-  },
-  {
-    "annotations": {
-      "destructiveHint": true,
-      "idempotentHint": false,
-      "openWorldHint": false,
-      "readOnlyHint": false
-    },
-    "description": "Restore a named snapshot and advance the revision.",
-    "inputSchema": {
-      "additionalProperties": false,
-      "properties": {
-        "document": {
-          "type": "string"
-        },
-        "expected_revision": {
-          "minimum": 0,
-          "pattern": "^(0|[1-9][0-9]*)$",
-          "type": [
-            "integer",
-            "string"
-          ]
-        },
-        "name": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "document",
-        "name"
-      ],
-      "type": "object"
-    },
-    "name": "restore_checkpoint"
-  },
-  {
-    "annotations": {
-      "destructiveHint": true,
-      "idempotentHint": false,
-      "openWorldHint": false,
-      "readOnlyHint": false
-    },
-    "description": "Release a named snapshot.",
-    "inputSchema": {
-      "additionalProperties": false,
-      "properties": {
-        "document": {
-          "type": "string"
-        },
-        "expected_revision": {
-          "minimum": 0,
-          "pattern": "^(0|[1-9][0-9]*)$",
-          "type": [
-            "integer",
-            "string"
-          ]
-        },
-        "name": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "document",
-        "name"
-      ],
-      "type": "object"
-    },
-    "name": "drop_checkpoint"
+    "name": "score_checkpoint"
   },
   {
     "annotations": {

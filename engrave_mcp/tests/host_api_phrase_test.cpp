@@ -179,7 +179,8 @@ TEST("HostApiTest/PhraseAndMarksShareOneAtomicBatch") {
         return object;
     };
     const auto written = ok(api, "score_edit",
-                            edit_ops(doc, {phrase, with(mark("dynamic", pos(1)), "value", "mf"), with(mark("lyric", pos(1)), "text", "glo"),
+                            edit_ops(doc, {phrase, with(mark("dynamic", pos(1)), "value", "mf"),
+                                           json_obj({{"op", "add_lyrics"}, {"at", pos(1)}, {"text", "glo"}}),
                                            with(mark("arpeggio", pos(1, "1/2")), "subtype", "up"),
                                            json_obj({{"op", "add_mark"}, {"type", "slur"}, {"start", pos(1)}, {"end", pos(1, "1/2")}})}));
     CHECK(json_at(written, "applied") == 5);

@@ -20,9 +20,7 @@ constexpr loia::Array specs = {ToolSpec{"score_open", HandlerId::OPEN},
                                ToolSpec{"score_edit", HandlerId::EDIT},
                                ToolSpec{"score_export", HandlerId::EXPORT},
                                ToolSpec{"runtime_info", HandlerId::RUNTIME_INFO},
-                               ToolSpec{"checkpoint", HandlerId::CHECKPOINT},
-                               ToolSpec{"restore_checkpoint", HandlerId::RESTORE_CHECKPOINT},
-                               ToolSpec{"drop_checkpoint", HandlerId::DROP_CHECKPOINT},
+                               ToolSpec{"score_checkpoint", HandlerId::CHECKPOINT},
                                ToolSpec{"runtime_configure", HandlerId::CONFIGURE}};
 
 consteval bool complete() {

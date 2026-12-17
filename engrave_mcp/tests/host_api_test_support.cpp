@@ -137,8 +137,12 @@ Json pos(int measure, const char *offset, int staff, int voice) {
 }
 
 Json enter_at(const Json &at, int pitch) {
-    return json_obj(
-        {{"op", "enter_notes"}, {"at", at}, {"duration", "1/4"}, {"pitches", music::json_array({json_obj({{"pitch", pitch}})})}});
+    static constexpr const char *names[] = {"C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"};
+    const int pc = ((pitch % 12) + 12) % 12;
+    const int octave = (pitch - pc) / 12 - 1;
+    Json lane = at;
+    music::json_set(lane, "content", loia::format("{}{}:1/4", names[pc], octave));
+    return json_obj({{"op", "write_phrase"}, {"lanes", music::json_array({loia::move(lane)})}});
 }
 
 Json edit_ops(const Json &doc, loia::Span<const Json> ops) { return json_obj({{"document", doc}, {"ops", music::json_array(ops)}}); }

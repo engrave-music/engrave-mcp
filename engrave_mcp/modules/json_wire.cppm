@@ -216,9 +216,9 @@ struct WireRevision {
     u64 value = 0;
 };
 
-inline constexpr auto bit_depth_check = loia::json_check([](i32 v) -> loia::StrView {
-    return (v == 0 || v == 16 || v == 24 || v == 32) ? loia::StrView{} : loia::StrView("invalid bit depth; expected 0, 16, 24 or 32");
-});
+struct WireBitDepth {
+    i32 value = 0; // 0 = 32-bit float ("float32"), 16/24/32 = PCM integer
+};
 
 } // namespace detail
 
@@ -293,7 +293,7 @@ struct ExportOptionsWire {
     loia::Optional<bool> background{};
     loia::Optional<bool> transparent{};
     loia::Optional<i32> bitrate_kbps{};
-    loia::Optional<i32> bit_depth{};
+    loia::Optional<WireBitDepth> bit_depth{};
     loia::Optional<bool> use_repeats{};
     loia::Optional<f64> master_volume_db{};
     loia::Optional<f64> master_balance{};
@@ -373,10 +373,9 @@ struct ScoreExportWire {
 };
 
 struct QueryFilterWire {
-    loia::Optional<engrave::ElementId> excerpt{};
     loia::Optional<loia::Vec<WireText<text_max_chars>>> types{};
-    loia::Optional<i32> first_measure{};
-    loia::Optional<i32> measure_count{};
+    loia::Optional<i32> measure{};
+    loia::Optional<i32> count{};
     loia::Optional<engrave::ElementId> from_measure{};
     loia::Optional<engrave::ElementId> to_measure{};
     loia::Optional<loia::Vec<WireInt<1, max_i32>>> staves{};
@@ -454,13 +453,6 @@ struct AuthoredTargetWire {
     loia::Optional<i32> subordinal{};
 };
 
-struct RelativePositionWire {
-    i32 measure = 0;
-    loia::Optional<engrave::Fraction> offset{};
-    loia::Optional<i32> staff{};
-    loia::Optional<i32> voice{};
-};
-
 struct OpRefWire {
     i32 from_op = 0;
     i32 item = 0;
@@ -478,10 +470,11 @@ struct NamedPropWire {
 
 namespace args_wire {
 
-enum struct QueryMode : u8 { ELEMENTS, PROPERTIES, DESCRIBE, AUDIO_MIX, LINT };
+enum struct QueryMode : u8 { ELEMENTS, PROPERTIES, AUDIO_MIX, LINT };
 enum struct LayoutMode : u8 { PAGES, BOXES, LINT, DRIFT };
 enum struct ReadFormat : u8 { TEXT, EVENTS, BOTH };
 enum struct RuntimeScope : u8 { OVERVIEW, TEMPLATES, INSTRUMENTS, TYPES, TYPE, STYLES, OPS };
+enum struct CheckpointAction : u8 { SAVE, RESTORE, DROP, LIST };
 
 struct ScoreOpenArgs {
     loia::Optional<loia::String> path{};
@@ -525,7 +518,6 @@ struct ScoreQueryArgs {
     loia::Optional<QueryTargetWire> target{};
     loia::Optional<loia::Vec<WireText<text_max_chars>>> props{};
     loia::Optional<engrave::ElementId> excerpt{};
-    loia::Optional<loia::String> type{};
 };
 
 struct ScoreLayoutArgs {
@@ -572,8 +564,9 @@ struct RuntimeInfoArgs {
 
 struct CheckpointArgs {
     loia::String document{};
+    CheckpointAction action = CheckpointAction::SAVE;
+    loia::Optional<loia::String> name{};
     loia::Optional<WireRevision> expected_revision{};
-    loia::String name{};
 };
 
 struct RuntimeConfigureArgs {
@@ -708,6 +701,40 @@ struct JsonCodec<music::api::detail::WireRevision> {
         }
         out.value = *rev;
         return true;
+    }
+};
+
+template <>
+struct JsonCodec<music::api::detail::WireBitDepth> {
+    static constexpr auto json_kind_mask = JsonKindMask::String | JsonKindMask::Number;
+
+    static inline bool read_dom(JsonRef ref, music::api::detail::WireBitDepth &out, JsonDecodeError &err) {
+        if (const auto s = ref.try_str()) {
+            if (*s == "float32") {
+                out.value = 0;
+                return true;
+            }
+            if (*s == "16") {
+                out.value = 16;
+                return true;
+            }
+            if (*s == "24") {
+                out.value = 24;
+                return true;
+            }
+            if (*s == "32") {
+                out.value = 32;
+                return true;
+            }
+        } else if (const auto n = ref.try_int<i32>()) {
+            if (*n == 16 || *n == 24 || *n == 32) {
+                out.value = *n;
+                return true;
+            }
+        }
+        err.code = JsonErrorCode::ConstraintViolated;
+        err.detail.assign("invalid bit depth; expected float32, 16, 24 or 32");
+        return false;
     }
 };
 
@@ -1087,7 +1114,6 @@ struct JsonMeta<music::api::detail::ExportOptionsWire> {
         json_fields(json_field(&T::native_version, json_max_chars(music::api::text_max_chars)),
                     json_field(&T::first_page, json_range(1, music::max_i32)), json_field(&T::last_page, json_range(1, music::max_i32)),
                     json_field(&T::dpi, json_range(36, 1200)), json_field(&T::bitrate_kbps, json_range(0, 512)),
-                    json_field(&T::bit_depth, json_range(0, 32), music::api::detail::bit_depth_check),
                     json_field(&T::master_volume_db, json_range(-120.0, 24.0)), json_field(&T::master_balance, json_range(-1.0, 1.0)),
                     json_field(&T::reverb_send, json_range(0.0, 1.0)), json_field(&T::sample_rate, json_range(1, 384000)));
 };
@@ -1102,15 +1128,15 @@ struct JsonMeta<music::api::detail::ScoreExportWire> {
 template <>
 struct JsonMeta<music::api::detail::QueryFilterWire> {
     using T = music::api::detail::QueryFilterWire;
-    static constexpr auto fields = json_fields(json_field(&T::first_measure, json_range(1, music::max_i32)),
-                                               json_field(&T::measure_count, json_range(1, music::api::window_max_measures)),
+    static constexpr auto fields = json_fields(json_field(&T::measure, json_range(1, music::max_i32)),
+                                               json_field(&T::count, json_range(1, music::api::window_max_measures)),
                                                json_field(&T::limit, json_range(usize{1}, music::api::query_max_results)),
                                                json_field(&T::cursor, json_range(usize{0}, music::api::query_max_results)));
 
     static inline bool validate(const T &v, JsonDecodeError &err) {
-        if ((v.first_measure.has_value() || v.measure_count.has_value()) && (v.from_measure.has_value() || v.to_measure.has_value())) {
+        if ((v.measure.has_value() || v.count.has_value()) && (v.from_measure.has_value() || v.to_measure.has_value())) {
             err.code = JsonErrorCode::ConstraintViolated;
-            err.path.assign("first_measure");
+            err.path.assign("measure");
             err.detail.assign("mixed selectors; expected either measure numbers or EIDs");
             return false;
         }
@@ -1212,14 +1238,6 @@ struct JsonMeta<music::api::detail::AuthoredTargetWire> {
 };
 
 template <>
-struct JsonMeta<music::api::detail::RelativePositionWire> {
-    using T = music::api::detail::RelativePositionWire;
-    static constexpr auto fields =
-        json_fields(json_field(&T::measure, json_range(1, music::max_i32)), json_field(&T::staff, json_range(1, music::max_i32)),
-                    json_field(&T::voice, json_range(1, music::api::max_voices)));
-};
-
-template <>
 struct JsonMeta<music::api::detail::OpRefWire> {
     using T = music::api::detail::OpRefWire;
     static constexpr auto fields = json_fields(json_field(&T::from_op, json_range(0, static_cast<i32>(music::api::batch_max_ops) - 1)),
@@ -1241,10 +1259,9 @@ struct JsonMeta<music::api::detail::NamedPropWire> {
 template <>
 struct JsonEnum<music::api::detail::args_wire::QueryMode> {
     using M = music::api::detail::args_wire::QueryMode;
-    static constexpr Array<Pair<StrView, M>, 5> table{{
+    static constexpr Array<Pair<StrView, M>, 4> table{{
         {"elements", M::ELEMENTS},
         {"properties", M::PROPERTIES},
-        {"describe", M::DESCRIBE},
         {"audio_mix", M::AUDIO_MIX},
         {"lint", M::LINT},
     }};
@@ -1295,6 +1312,21 @@ struct JsonEnum<music::api::detail::args_wire::RuntimeScope> {
 template <>
 struct JsonCodec<music::api::detail::args_wire::RuntimeScope>
     : music::api::detail::WireEnumCodec<music::api::detail::args_wire::RuntimeScope> {};
+
+template <>
+struct JsonEnum<music::api::detail::args_wire::CheckpointAction> {
+    using A = music::api::detail::args_wire::CheckpointAction;
+    static constexpr Array<Pair<StrView, A>, 4> table{{
+        {"save", A::SAVE},
+        {"restore", A::RESTORE},
+        {"drop", A::DROP},
+        {"list", A::LIST},
+    }};
+};
+
+template <>
+struct JsonCodec<music::api::detail::args_wire::CheckpointAction>
+    : music::api::detail::WireEnumCodec<music::api::detail::args_wire::CheckpointAction> {};
 
 template <>
 struct JsonEnum<engrave::PitchDomain> {
@@ -1364,8 +1396,7 @@ template <>
 struct JsonMeta<music::api::detail::args_wire::ScoreQueryArgs> {
     using T = music::api::detail::args_wire::ScoreQueryArgs;
     using M = music::api::detail::args_wire::QueryMode;
-    static constexpr auto fields = json_fields(json_field(&T::document, json_max_chars(music::api::document_max_chars)),
-                                               json_field(&T::type, json_max_chars(music::api::text_max_chars)));
+    static constexpr auto fields = json_fields(json_field(&T::document, json_max_chars(music::api::document_max_chars)));
 
     static inline bool validate(const T &v, JsonDecodeError &err) {
         if (v.mode == M::PROPERTIES && !v.target.has_value()) {
@@ -1383,15 +1414,7 @@ struct JsonMeta<music::api::detail::args_wire::ScoreQueryArgs> {
         if (v.props.has_value() && v.mode != M::PROPERTIES) return reject_for_mode("props");
         if (v.target.has_value() && v.mode != M::PROPERTIES) return reject_for_mode("target");
         if (v.query.has_value() && v.mode != M::ELEMENTS) return reject_for_mode("query");
-        if (v.excerpt && (v.mode == M::PROPERTIES || v.mode == M::DESCRIBE)) return reject_for_mode("excerpt");
-        if (v.type.has_value() != (v.mode == M::DESCRIBE)) return reject_for_mode("type");
-        if (v.mode == M::ELEMENTS && v.excerpt.has_value() && v.query.has_value() && v.query->excerpt.has_value() &&
-            *v.excerpt != *v.query->excerpt) {
-            err.code = JsonErrorCode::ConstraintViolated;
-            err.path.assign("excerpt");
-            err.detail.assign("conflicting score selectors; expected matching excerpt IDs");
-            return false;
-        }
+        if (v.excerpt && v.mode == M::PROPERTIES) return reject_for_mode("excerpt");
         return true;
     }
 };
@@ -1410,9 +1433,6 @@ struct JsonMeta<music::api::detail::args_wire::ScoreLayoutArgs> {
         } else if (v.query && v.mode != M::BOXES) {
             err.path.assign("query");
             err.detail.assign("expected query only for boxes");
-        } else if (v.query && v.excerpt && v.query->excerpt && *v.excerpt != *v.query->excerpt) {
-            err.path.assign("excerpt");
-            err.detail.assign("conflicting score selectors");
         } else {
             return true;
         }
@@ -1470,8 +1490,28 @@ struct JsonMeta<music::api::detail::args_wire::RuntimeInfoArgs> {
 template <>
 struct JsonMeta<music::api::detail::args_wire::CheckpointArgs> {
     using T = music::api::detail::args_wire::CheckpointArgs;
+    using A = music::api::detail::args_wire::CheckpointAction;
     static constexpr auto fields = json_fields(json_field(&T::document, json_max_chars(music::api::document_max_chars)),
                                                json_field(&T::name, json_max_chars(music::api::text_max_chars)));
+
+    static inline bool validate(const T &v, JsonDecodeError &err) {
+        if (v.action == A::LIST) {
+            if (v.name.has_value()) {
+                err.code = JsonErrorCode::ConstraintViolated;
+                err.path.assign("name");
+                err.detail.assign("invalid for action; expected name only for save, restore or drop");
+                return false;
+            }
+            return true;
+        }
+        if (!v.name.has_value()) {
+            err.code = JsonErrorCode::ConstraintViolated;
+            err.path.assign("name");
+            err.detail.assign("missing field; expected a checkpoint name");
+            return false;
+        }
+        return true;
+    }
 };
 
 template <>

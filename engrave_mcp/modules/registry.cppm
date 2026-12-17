@@ -21,23 +21,7 @@ inline constexpr auto phrase_grammar =
 
 Json declared_tools();
 
-enum struct HandlerId {
-    OPEN,
-    CREATE,
-    CLOSE,
-    OUTLINE,
-    QUERY,
-    LAYOUT,
-    READ_MUSIC,
-    EDIT,
-    EXPORT,
-    RUNTIME_INFO,
-    CHECKPOINT,
-    RESTORE_CHECKPOINT,
-    DROP_CHECKPOINT,
-    CONFIGURE,
-    COUNT
-};
+enum struct HandlerId { OPEN, CREATE, CLOSE, OUTLINE, QUERY, LAYOUT, READ_MUSIC, EDIT, EXPORT, RUNTIME_INFO, CHECKPOINT, CONFIGURE, COUNT };
 
 // Known-tool decode failures return the error envelope with MCP isError=true;
 // unknown tools remain JSON-RPC invalid parameters. structuredContent is the

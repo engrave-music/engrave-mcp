@@ -345,7 +345,6 @@ engrave::Query query_from_wire(QueryFilterWire &&wire);
 engrave::SegmentAddress segment_from_wire(SegmentAddressWire &&wire);
 engrave::Address address_from_wire(AddressWire &&wire);
 engrave::AuthoredTargetRef authored_from_wire(AuthoredTargetWire &&wire);
-engrave::RelativePosition relative_from_wire(const RelativePositionWire &wire);
 
 // Why a pitch or drum token is refused, worded for "<path>: <reason>; expected <expected>".
 using TokenError = engrave::TokenError;
@@ -510,8 +509,6 @@ public:
     Json configure(const Json &);
     Json edit(const Json &, const loia::Atomic<bool> *cancelled = nullptr);
     Json checkpoint(const Json &, const loia::Atomic<bool> *cancelled = nullptr);
-    Json restore_checkpoint(const Json &);
-    Json drop_checkpoint(const Json &);
     Json runtime_info(const Json &);
 
     Result<void> with_document(loia::StrView token, loia::Optional<u64> expected_revision, FnRef<Result<void>(engrave::Document &)> fn);

@@ -281,7 +281,7 @@ Result<ExportRequest> decode_export(const Json &j) {
         o.format = *audio_fmt;
         if (opts) {
             if (opts->bitrate_kbps.has_value()) o.bitrate_kbps = opts->bitrate_kbps.value();
-            if (opts->bit_depth.has_value()) o.bit_depth = opts->bit_depth.value();
+            if (opts->bit_depth.has_value()) o.bit_depth = opts->bit_depth->value;
             if (opts->use_repeats.has_value()) o.use_repeats = opts->use_repeats.value();
             if (opts->reverb.has_value()) o.reverb = opts->reverb.value();
             if (opts->reverb_send.has_value()) o.reverb_send = opts->reverb_send.value();

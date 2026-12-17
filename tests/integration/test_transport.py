@@ -253,6 +253,27 @@ def _check_main_responses(failures: list[str], responses: list[dict]) -> list[st
                     set(tool_names) == set(EXPECTED_TOOLS),
                     f"id 3 (tools/list): expected tool names {EXPECTED_TOOLS!r}, got {tool_names!r}",
                 )
+                edit_tool = next(
+                    (tool for tool in tools if isinstance(tool, dict) and tool.get("name") == "score_edit"), None
+                )
+                if edit_tool:
+                    ops = edit_tool["inputSchema"]["properties"]["ops"]["items"]["anyOf"]
+                    phrase = next(op for op in ops if op["properties"]["op"]["const"] == "write_phrase")
+                    grammar = phrase["properties"]["lanes"]["items"]["properties"]["content"]["description"]
+                    for term in (
+                        "content string",
+                        "C###4",
+                        "acciac(D5)",
+                        "after16",
+                        "3:2",
+                        "|",
+                        "an optional duration suffix. Numbered kinds default to and require",
+                    ):
+                        _check(
+                            failures,
+                            term in grammar,
+                            f"id 3 (tools/list): write_phrase content grammar missing {term!r}",
+                        )
 
     expected_errors = (
         (2, -32600, "tools/list before initialized"),
@@ -590,13 +611,12 @@ def main() -> int:
         assert run["returncode"] == 0, run
         reply = json.loads(run["stdout"])
         assert reply["result"]["protocolVersion"] == negotiated
-        assert "write_phrase" in reply["result"]["instructions"]
-        for term in ("content string", "C###4", "acciac(D5)", "after16", "3:2", "|"):
-            assert term in reply["result"]["instructions"], term
-        # The grace defaults continue the grace sentence.
+        instructions = reply["result"]["instructions"]
+        for term in ("write_phrase.lanes[].content", "score_checkpoint", "score_layout"):
+            assert term in instructions, term
+        # Full phrase grammar lives in write_phrase.lanes[].content rather than duplicated in instructions.
         grace_rules = "an optional duration suffix. Numbered kinds default to and require"
-        assert grace_rules in reply["result"]["instructions"]
-        assert "score_layout" in reply["result"]["instructions"]
+        assert grace_rules not in instructions
         if requested == negotiated:
             _check_legacy_music(exe, output_path.parent / f"{output_path.stem}.{requested}", requested)
 

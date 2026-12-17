@@ -115,17 +115,43 @@ def main() -> int:
                 inputs[name].validate(arguments)
                 if name == "runtime_info" and arguments == {"scope": "ops"}:
                     for entry in payload["ops"]:
-                        # Each published operation schema is the one its tool lists, and its example satisfies both.
+                        # Each published operation schema matches its tool (with add_mark expanding to per-kind
+                        # branches), and its example satisfies both the published schema and the tool's inputSchema.
                         tool = tools[entry["tool"]]["inputSchema"]
+                        Draft202012Validator.check_schema(entry["schema"])
                         schema = {k: v for k, v in entry["schema"].items() if k != "$defs"}
-                        items = tool["properties"]["ops"]["items"]
-                        # The shared array item schema supplies type=object for every branch.
-                        branches = [dict(branch, type=items["type"]) for branch in items["anyOf"]]
-                        assert schema in branches or all(b in branches for b in schema.get("anyOf", [None])), entry[
-                            "op"
-                        ]
+                        if entry["op"] == "add_mark":
+                            kinds = schema.get("anyOf")
+                            assert isinstance(kinds, list) and len(kinds) == 18, entry["op"]
+                            seen_kinds = []
+                            for branch in kinds:
+                                assert branch.get("type") == "object" and branch.get("additionalProperties") is False, (
+                                    branch
+                                )
+                                assert "anyOf" not in branch, branch
+                                props = branch.get("properties", {})
+                                assert props.get("op") == {"const": "add_mark"}, branch
+                                kind = props.get("type", {}).get("const")
+                                assert isinstance(kind, str) and kind != "lyric", branch
+                                assert set(branch.get("required", [])) <= set(props), branch
+                                assert ("at" in props) != ("start" in props and "end" in props), branch
+                                if kind == "dynamic":
+                                    assert "other-dynamics" not in props["value"]["enum"], branch
+                                if kind == "barline":
+                                    assert all("-" not in tok for tok in props["subtype"]["enum"]), branch
+                                seen_kinds.append(kind)
+                            assert seen_kinds.count("tremolo") == 2, seen_kinds
+                        else:
+                            items = tool["properties"]["ops"]["items"]
+                            # The shared array item schema supplies type=object for every branch.
+                            branches = [dict(branch, type=items["type"]) for branch in items["anyOf"]]
+                            assert schema in branches or all(b in branches for b in schema.get("anyOf", [None])), entry[
+                                "op"
+                            ]
+                        tool_defs = tool.get("$defs", {})
                         for key, value in entry["schema"].get("$defs", {}).items():
-                            assert tool["$defs"][key] == value, (entry["op"], key)
+                            if entry["op"] != "add_mark" or key in tool_defs:
+                                assert tool_defs[key] == value, (entry["op"], key)
                         Draft202012Validator(entry["schema"]).validate(entry["example"])
                         inputs[entry["tool"]].validate({"document": "doc-A-1", "ops": [entry["example"]]})
                         ops_examples_checked += 1
@@ -141,9 +167,7 @@ def main() -> int:
         "runtime_configure",
         "score_edit",
         "runtime_info",
-        "checkpoint",
-        "restore_checkpoint",
-        "drop_checkpoint",
+        "score_checkpoint",
     }
     missing_pass_shards = [
         shard_index for shard_index, result in shard_results if "host_api_test passed" not in result.stdout

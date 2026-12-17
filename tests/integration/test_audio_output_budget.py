@@ -51,12 +51,14 @@ def main():
     evidence = {
         "duration_seconds_rounded": duration,
         "tiny_wav": live_budget(args, source, {"format": "wav"}, 64, "ResourceLimit"),
-        "wav16": live_budget(args, source, {"format": "wav", "bit_depth": 16}, wav_budget, "success"),
-        "wav16_large_budget": live_budget(args, source, {"format": "wav", "bit_depth": 16}, 2 * wav_budget, "success"),
+        "wav16": live_budget(args, source, {"format": "wav", "bit_depth": "16"}, wav_budget, "success"),
+        "wav16_large_budget": live_budget(
+            args, source, {"format": "wav", "bit_depth": "16"}, 2 * wav_budget, "success"
+        ),
         "wav24": live_budget(
             args,
             source,
-            {"format": "wav", "bit_depth": 24},
+            {"format": "wav", "bit_depth": "24"},
             wav_budget,
             "ResourceLimit",
         ),
@@ -76,10 +78,10 @@ def main():
     # half-budget cap; one byte less must fail without leaving staging behind.
     wav16_size = evidence["wav16"]["output_bytes"]
     evidence["wav16_exact_budget"] = live_budget(
-        args, source, {"format": "wav", "bit_depth": 16}, wav16_size, "success"
+        args, source, {"format": "wav", "bit_depth": "16"}, wav16_size, "success"
     )
     evidence["wav16_one_byte_short"] = live_budget(
-        args, source, {"format": "wav", "bit_depth": 16}, wav16_size - 1, "ResourceLimit"
+        args, source, {"format": "wav", "bit_depth": "16"}, wav16_size - 1, "ResourceLimit"
     )
     assert wav16_size > wav_budget // 2, (wav16_size, wav_budget)
     assert evidence["wav16"]["sha256"] == evidence["wav16_large_budget"]["sha256"]

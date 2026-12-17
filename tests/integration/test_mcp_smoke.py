@@ -79,24 +79,23 @@ async def main():
 
                 info = await call("runtime_info", {})
                 assert info["tool_revision"] == "5" and info["limits"]["transport_request_bytes"] == 4194304
+                assert info["documents"] == []
                 opened = await call(
                     "score_open", {"path": str(REPO_ROOT / "vendor/engrave/tests/data/inputs/evening.musicxml")}
                 )
                 doc, revision = opened["document"], opened["revision"]
                 outline = await call("score_outline", {"document": doc})
                 assert outline["outline"]["measure_count"] > 0 and outline["revision"] == revision
+                assert outline["checkpoints"] == []
                 notes = await call(
                     "score_query",
                     {"document": doc, "mode": "elements", "query": {"types": ["Note"]}},
                 )
                 note = notes["elements"][0]["id"]
-                pages = await call(
-                    "score_layout", {"document": doc, "mode": "pages", "expected_revision": int(revision)}
-                )
+                pages = await call("score_layout", {"document": doc, "mode": "pages", "expected_revision": revision})
                 assert len(pages["pages"]) == pages["page_count"] > 0
-                description = await call("score_query", {"document": doc, "mode": "describe", "type": "Note"})
+                description = await call("runtime_info", {"scope": "type", "type": "Note"})
                 assert all("mutation" in prop for prop in description["type"]["props"])
-                await call("runtime_info", {"scope": "type", "type": "Note"})
                 bad = await call("score_edit", {"document": doc, "ops": [{"op": "unknown"}]}, True)
                 assert bad["error"]["code"] == "InvalidArgument"
                 edited = await call(
@@ -201,7 +200,7 @@ async def main():
                     {
                         "document": sketch_doc,
                         "ops": [
-                            {"op": "enter_notes", "at": {"measure": 1}, "duration": "1/4", "pitches": ["C4", "Eb4"]},
+                            {"op": "write_phrase", "lanes": [{"measure": 1, "content": "[C4 Eb4]:q"}]},
                             {"op": "add_mark", "type": "dynamic", "value": "mf", "at": {"measure": 1}},
                             {"op": "set_pitch", "note": {"measure": 1, "pitch": "Eb4"}, "pitch": "E4"},
                         ],
@@ -229,7 +228,9 @@ async def main():
                 assert top["properties"][0]["value"] == 64
                 ops = await call("runtime_info", {"scope": "ops", "op": "add_mark"})
                 kinds = [kind["properties"]["type"]["const"] for kind in ops["ops"][0]["schema"]["anyOf"]]
-                assert "articulation" in kinds and "lyric" in kinds, kinds
+                assert "articulation" in kinds and "dynamic" in kinds and "lyric" not in kinds, kinds
+                all_ops = await call("runtime_info", {"scope": "ops"})
+                assert "add_lyrics" in {entry["op"] for entry in all_ops["ops"]}
                 await call("score_close", {"document": sketch_doc})
                 for _ in range(20):
                     item = await call("score_create", {"template_id": "Treble_Clef"})

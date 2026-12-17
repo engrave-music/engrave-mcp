@@ -65,14 +65,32 @@ TEST("HostApiTest/RuntimeOperationExamplesDecodeAndAddAnArticulation") {
     const auto tokens = [&](loia::StrView name, loia::StrView field) -> const Json & {
         return json_at(json_at(json_at(kind(name), "properties"), field), "enum");
     };
-    CHECK(kinds.size() == 19u);
+    CHECK(kinds.size() == 18u);
+    for (const auto &k : kinds.elements()) {
+        CHECK(json_at(json_at(json_at(k, "properties"), "type"), "const") != "lyric");
+    }
     CHECK(json_at(kind("barline"), "required") == music::json_array({"op", "type", "at"}));
     CHECK(json_at(kind("slur"), "required") == music::json_array({"op", "type", "start", "end"}));
 
-    static constexpr const char *barlines[] = {"end", "double-heavy", "reverse-end"};
+    static constexpr const char *barlines[] = {"end", "double_heavy", "reverse_end"};
     for (const auto *token : barlines) {
         const auto list = tokens("barline", "subtype").elements();
         CHECK(loia::find(list.begin(), list.end(), Json(loia::StrView(token))) != list.end(), "{}", token);
+    }
+    // dynamic detailed schema omits the internal "other-dynamics" sentinel and inner anyOf, and exposes custom_text.
+    {
+        const auto &dyn = kind("dynamic");
+        CHECK(!dyn.contains("anyOf"));
+        const auto dyn_values = tokens("dynamic", "value").elements();
+        CHECK(loia::find(dyn_values.begin(), dyn_values.end(), Json("other-dynamics")) == dyn_values.end());
+        CHECK(json_at(dyn, "properties").contains("custom_text"));
+    }
+    // clef detailed schema publishes the compact common clef list.
+    {
+        const auto clefs = tokens("clef", "clef").elements();
+        for (const auto *c : loia::Array{"treble", "bass", "alto", "tenor", "G", "F", "C3", "C4", "PERC", "TAB"}) {
+            CHECK(loia::find(clefs.begin(), clefs.end(), Json(loia::StrView(c))) != clefs.end(), "{}", c);
+        }
     }
     loia::usize tremolo_tokens = 0;
     for (const auto &branch : kinds.elements()) {
@@ -89,26 +107,29 @@ TEST("HostApiTest/RuntimeOperationExamplesDecodeAndAddAnArticulation") {
         }
     }
     CHECK(tremolo_tokens == 13u);
-    CHECK(json_at(json_at(json_at(kind("lyric"), "properties"), "verse"), "maximum") == 64);
+    const auto add_lyrics_schema =
+        json_at(json_at(ok(api, "runtime_info", json_obj({{"scope", "ops"}, {"op", "add_lyrics"}})), "ops")[0], "schema");
+    CHECK(json_at(json_at(json_at(add_lyrics_schema, "properties"), "verse"), "maximum") == 64);
     CHECK(music::json_sv(json_at(json_at(json_at(kind("articulation"), "properties"), "symbol"), "description")).contains("staccato"));
     CHECK(!json_at(kind("articulation"), "properties").contains("props"));
     CHECK(json_at(json_at(mark[0], "schema"), "$defs").contains("anchor"));
-    // set_pitch's schema refers to the shared selector shape, which its $defs carry.
+    // set_pitch and set_tempo refer to the shared ref/selector shape, which their $defs carry.
     const auto set_pitch = json_at(json_at(ok(api, "runtime_info", json_obj({{"scope", "ops"}, {"op", "set_pitch"}})), "ops")[0], "schema");
     CHECK(json_at(json_at(set_pitch, "properties"), "note") == json_obj({{"$ref", "#/$defs/ref"}}));
     CHECK(json_at(set_pitch, "$defs").contains("selector"));
+    const auto set_tempo = json_at(json_at(ok(api, "runtime_info", json_obj({{"scope", "ops"}, {"op", "set_tempo"}})), "ops")[0], "schema");
+    CHECK(json_at(json_at(set_tempo, "properties"), "at") == json_obj({{"$ref", "#/$defs/ref"}}));
     const auto selected = json_at(ok(api, "runtime_info", json_obj({{"scope", "ops"}, {"op", "add"}})), "ops");
     REQUIRE(selected.size() == 1u);
     CHECK(json_at(selected[0], "tool") == "score_edit");
     const auto example = json_at(selected[0], "example");
     REQUIRE(json_at(example, "anchor") == json_obj({{"measure", 1}}));
     ok(api, "score_edit",
-       json_obj({{"document", doc},
-                 {"include_ids", true},
-                 {"ops", music::json_array({json_obj({{"op", "enter_notes"},
-                                                      {"at", json_obj({{"measure", 1}})},
-                                                      {"duration", "1/4"},
-                                                      {"pitches", music::json_array({json_obj({{"pitch", 60}})})}})})}}));
+       json_obj(
+           {{"document", doc},
+            {"include_ids", true},
+            {"ops", music::json_array({json_obj(
+                        {{"op", "write_phrase"}, {"lanes", music::json_array({json_obj({{"measure", 1}, {"content", "C4:1/4"}})})}})})}}));
     const auto added = ok(api, "score_edit", json_obj({{"document", doc}, {"ops", music::json_array({example})}}));
     CHECK(json_at(added, "applied") == 1);
     CHECK(json_at(added, "created_count") == 1);
@@ -204,8 +225,14 @@ TEST("HostApi/ToolContractRuntimeAndMetadata") {
     auto doc = json_at(created, "document");
     REQUIRE((json_at(created, "revision") == "1"), "new revision differs from 1");
     auto outline = ok(host, "score_outline", json_obj({{"document", doc}, {"expected_revision", "1"}}));
+    CHECK(json_at(outline, "checkpoints") == music::make_array());
     CHECK(json_at(created["outline"], "pages") == json_at(outline["outline"], "pages"));
     REQUIRE((json_at(json_at(outline, "outline"), "title") == "Store test"), "template metadata missing");
+    auto overview = ok(host, "runtime_info", json_obj({{"scope", "overview"}}));
+    REQUIRE(json_at(overview, "documents").size() == 1u);
+    CHECK(json_at(overview, "documents").elements()[0] ==
+          json_obj({{"document", doc}, {"title", "Store test"}, {"revision", "1"}, {"checkpoints", music::make_array()}}));
+    CHECK(json_at(ok(host, "runtime_info", music::make_object()), "documents") == json_at(overview, "documents"));
     auto measure = music::json_string(json_at(json_at(json_at(outline, "outline"), "measures")[0], "id"));
     const Json phrase = json_obj({{"op", "write_phrase"}, {"lanes", music::json_array({json_obj({{"measure", 1}, {"content", "Eb4"}})})}});
     loia::Atomic<bool> cancelled{true};
@@ -283,8 +310,6 @@ TEST("HostApi/ToolContractDecodeOpsAndErrors") {
     const Json r = idref(measure), a = pos(1), f = fraction("1", "4");
     const Json edit_samples = music::json_array(
         {json_obj({{"op", "write_phrase"}, {"lanes", music::json_array({json_obj({{"measure", 1}, {"content", "C4"}})})}}),
-         json_obj({{"op", "enter_notes"}, {"at", a}, {"duration", f}, {"pitches", music::json_array({json_obj({{"pitch", 60}})})}}),
-         json_obj({{"op", "enter_drums"}, {"at", a}, {"duration", f}, {"keys", music::json_array({36})}}),
          json_obj({{"op", "add_grace"},
                    {"principal", r},
                    {"kind", "acciac"},
@@ -320,7 +345,6 @@ TEST("HostApi/ToolContractDecodeOpsAndErrors") {
         json_obj({{"op", "set_style"}, {"style", "staffDistance"}, {"value", 9.0}}),
         json_obj({{"op", "add"}, {"anchor", r}, {"type", "StaffText"}}),
         json_obj({{"op", "add_spanner"}, {"type", "LetRing"}, {"start", r}, {"end", r}}),
-        json_obj({{"op", "add_spanner_to_bar_end"}, {"type", "PalmMute"}, {"start", r}, {"end", r}}),
     });
     music::api::ValueCatalogue catalogue;
     catalogue.properties["color"] = engrave::ValueKind::COLOR;
@@ -337,10 +361,25 @@ TEST("HostApi/ToolContractDecodeOpsAndErrors") {
             CHECK(!decode_ops(music::json_array({extra}), catalogue), "unknown key accepted: {}", music::dump_json(sample));
         }
     }
+    // Retired ops are rejected; add_spanner with integer end decodes to AddSpannerToBarEnd.
+    const Json retired_ops[] = {
+        json_obj({{"op", "enter_notes"}, {"at", a}, {"duration", f}, {"pitches", music::json_array({json_obj({{"pitch", 60}})})}}),
+        json_obj({{"op", "enter_drums"}, {"at", a}, {"duration", f}, {"keys", music::json_array({36})}}),
+        json_obj({{"op", "add_spanner_to_bar_end"}, {"type", "PalmMute"}, {"start", r}, {"end", 1}}),
+    };
+    for (const auto &retired : retired_ops) {
+        CHECK(!decode_ops(music::json_array({retired}), catalogue), "retired op accepted: {}", music::dump_json(retired));
+    }
+    {
+        const auto bar_end =
+            decode_ops(music::json_array({json_obj({{"op", "add_spanner"}, {"type", "PalmMute"}, {"start", r}, {"end", 1}})}), catalogue);
+        REQUIRE(bar_end, "{}", bar_end.error().message);
+        CHECK(loia::holds_alternative<engrave::AddSpannerToBarEnd>(bar_end->ops[0]));
+    }
     const auto sample_list = edit_samples.elements();
     const auto dom_list = dom_samples.elements();
     REQUIRE(!decode_ops(music::json_array({json_obj({{"op", "remove"}, {"target", opref(0, 0)}})})), "forward OpRef accepted");
-    auto bad_fraction = sample_list[1];
+    auto bad_fraction = sample_list[1]; // add_grace has a duration field
     music::json_set(bad_fraction, "duration", "9223372036854775808/4");
     REQUIRE(!decode_ops(music::json_array({bad_fraction})), "overflowing int64 accepted");
     auto malformed =
@@ -396,8 +435,7 @@ TEST("HostApi/ToolContractDecodeOpsAndErrors") {
     }
     ok(host, "score_close", json_obj({{"document", all_ops_doc}}));
 
-    Json enter1 =
-        json_obj({{"op", "enter_notes"}, {"at", pos(1)}, {"duration", f}, {"pitches", music::json_array({json_obj({{"pitch", 60}})})}});
+    Json enter1 = enter_at(pos(1), 60);
     auto bad_text = error(
         host, "score_edit",
         json_obj({{"document", doc},
@@ -409,8 +447,7 @@ TEST("HostApi/ToolContractDecodeOpsAndErrors") {
                     {"ops",
                      music::json_array({json_obj({{"op", "set_property"}, {"target", r}, {"property", "text"}, {"value", "bad\x01"}})})}}),
           "InvalidArgument");
-    Json enter2 = json_obj(
-        {{"op", "enter_notes"}, {"at", pos(1, "1/4")}, {"duration", f}, {"pitches", music::json_array({json_obj({{"pitch", 60}})})}});
+    Json enter2 = enter_at(pos(1, "1/4"), 60);
     auto entered =
         ok(host, "score_edit",
            json_obj({{"document", doc},
@@ -426,7 +463,7 @@ TEST("HostApi/ToolContractDecodeOpsAndErrors") {
        json_obj({{"document", doc},
                  {"ops", music::json_array({json_obj(
                              {{"op", "add_mark"}, {"type", "slur"}, {"start", idref(first_chord)}, {"end", idref(second_chord)}})})}}));
-    ok(host, "checkpoint", json_obj({{"document", doc}, {"name", "before_stale_opref"}}));
+    ok(host, "score_checkpoint", json_obj({{"document", doc}, {"action", "save"}, {"name", "before_stale_opref"}}));
     auto stale_opref = error(host, "score_edit",
                              json_obj({{"document", doc},
                                        {"atomic", false},
@@ -439,8 +476,8 @@ TEST("HostApi/ToolContractDecodeOpsAndErrors") {
              stale_error.contains("revision") && json_at(stale_error, "created_count") == 0 && json_at(stale_error, "removed_count") == 0 &&
              json_at(stale_error, "replaced_count") == 0 && !stale_error.contains("created")),
             "stale OpRef did not identify the operation, applied count, and prefix diff");
-    ok(host, "restore_checkpoint", json_obj({{"document", doc}, {"name", "before_stale_opref"}}));
-    ok(host, "drop_checkpoint", json_obj({{"document", doc}, {"name", "before_stale_opref"}}));
+    ok(host, "score_checkpoint", json_obj({{"document", doc}, {"action", "restore"}, {"name", "before_stale_opref"}}));
+    ok(host, "score_checkpoint", json_obj({{"document", doc}, {"action", "drop"}, {"name", "before_stale_opref"}}));
     auto ephemeral_tie = ok(host, "score_edit",
                             json_obj({{"document", doc},
                                       {"include_ids", true},
@@ -512,18 +549,20 @@ TEST("HostApi/ToolContractScoreEditAndCheckpoints") {
     CHECK(json_at(part_window, "score") == "excerpt");
     CHECK(json_at(part_window, "excerpt") == excerpt);
     CHECK(music::json_sv(json_at(part_window, "summary")).starts_with("Excerpt " + music::json_string(excerpt) + "\n"));
-    Json part_query =
-        json_obj({{"document", linked_doc}, {"mode", "elements"}, {"query", json_obj({{"types", music::json_array({"Note"})}})}});
-    music::json_set(json_at(part_query, "query"), "excerpt", excerpt);
-    const auto nested = ok(host, "score_query", part_query);
-    REQUIRE(!json_at(nested, "elements").empty());
-    CHECK(json_at(json_at(json_at(nested, "elements")[0], "score"), "excerpt") == excerpt);
-    music::json_set(part_query, "excerpt", excerpt);
-    CHECK(ok(host, "score_query", part_query) == nested);
-    music::json_set(part_query, "query", json_obj({{"types", music::json_array({"Note"})}}));
-    CHECK(ok(host, "score_query", part_query) == nested);
+    Json part_query = json_obj({{"document", linked_doc},
+                                {"mode", "elements"},
+                                {"excerpt", excerpt},
+                                {"query", json_obj({{"types", music::json_array({"Note"})}})}});
+    const auto scoped = ok(host, "score_query", part_query);
+    REQUIRE(!json_at(scoped, "elements").empty());
+    CHECK(json_at(json_at(json_at(scoped, "elements")[0], "score"), "excerpt") == excerpt);
+    // query.excerpt is retired; excerpt is top-level only.
+    Json nested_excerpt = json_obj({{"document", linked_doc},
+                                    {"mode", "elements"},
+                                    {"query", json_obj({{"excerpt", excerpt}, {"types", music::json_array({"Note"})}})}});
+    error(host, "score_query", nested_excerpt, "InvalidArgument");
     const auto bar_id = json_at(json_at(json_at(linked, "outline"), "measures")[0], "id");
-    music::json_set(json_at(part_query, "query"), "excerpt", bar_id);
+    music::json_set(part_query, "excerpt", bar_id);
     error(host, "score_query", part_query, "InvalidArgument");
     const auto invalid_read = host.read_music(json_obj({{"document", linked_doc}, {"format", "both"}, {"excerpt", bar_id}}));
     const auto invalid_write = host.edit(json_obj({{"document", linked_doc}, {"excerpt", bar_id}, {"ops", music::json_array({phrase})}}));
@@ -549,7 +588,12 @@ TEST("HostApi/ToolContractScoreEditAndCheckpoints") {
     const Json initial_pitch = json_at(json_at(initial_note_props, "properties")[1], "value");
     REQUIRE((initial_pitch != Json(74)), "fixture note already at test pitch");
 
-    ok(host, "checkpoint", json_obj({{"document", linked_doc}, {"name", "initial"}}));
+    ok(host, "score_checkpoint", json_obj({{"document", linked_doc}, {"action", "save"}, {"name", "initial"}}));
+    const auto listed = ok(host, "score_checkpoint", json_obj({{"document", linked_doc}, {"action", "list"}}));
+    CHECK(json_at(listed, "checkpoints") == music::json_array("initial"));
+    CHECK(json_at(ok(host, "score_outline", json_obj({{"document", linked_doc}})), "checkpoints") == music::json_array("initial"));
+    error(host, "score_checkpoint", json_obj({{"document", linked_doc}, {"action", "list"}, {"name", "initial"}}), "InvalidArgument");
+    error(host, "score_checkpoint", json_obj({{"document", linked_doc}, {"action", "save"}}), "InvalidArgument");
     Json color = json_obj({{"r", 12}, {"g", 34}, {"b", 56}, {"a", 255}});
     ok(host, "score_edit",
        json_obj({{"document", linked_doc},
@@ -563,20 +607,20 @@ TEST("HostApi/ToolContractScoreEditAndCheckpoints") {
            json_obj({{"document", linked_doc}, {"mode", "properties"}, {"target", idref(copy)}, {"props", music::json_array({"pitch"})}}));
     REQUIRE((json_at(json_at(linked_prop, "properties")[0], "value") == Json(74)), "linked pitch did not propagate");
 
-    auto restored = ok(host, "restore_checkpoint", json_obj({{"document", linked_doc}, {"name", "initial"}}));
-    REQUIRE((json_at(restored, "revision") != json_at(linked_prop, "revision")), "restore_checkpoint did not advance revision");
+    auto restored = ok(host, "score_checkpoint", json_obj({{"document", linked_doc}, {"action", "restore"}, {"name", "initial"}}));
+    REQUIRE((json_at(restored, "revision") != json_at(linked_prop, "revision")), "score_checkpoint restore did not advance revision");
     auto after_restore = ok(
         host, "score_query",
         json_obj(
             {{"document", linked_doc}, {"mode", "properties"}, {"target", idref(note)}, {"props", music::json_array({"color", "pitch"})}}));
     REQUIRE((json_at(json_at(after_restore, "properties")[0], "value") == initial_color &&
              json_at(json_at(after_restore, "properties")[1], "value") == initial_pitch),
-            "restore_checkpoint did not revert note edits");
+            "score_checkpoint restore did not revert note edits");
     auto copy_after_restore =
         ok(host, "score_query",
            json_obj({{"document", linked_doc}, {"mode", "properties"}, {"target", idref(copy)}, {"props", music::json_array({"pitch"})}}));
     REQUIRE((json_at(json_at(copy_after_restore, "properties")[0], "value") == initial_pitch),
-            "restore_checkpoint did not revert linked copy pitch");
+            "score_checkpoint restore did not revert linked copy pitch");
 
     auto export_mscx = [&](const Json &token) {
         loia::Vec<loia::u8> out;
@@ -644,32 +688,31 @@ TEST("HostApi/ToolContractScoreEditAndCheckpoints") {
            json_obj({{"document", linked_doc}, {"mode", "properties"}, {"target", idref(note)}, {"props", music::json_array({"pitch"})}}));
     REQUIRE((json_at(json_at(after_followup, "properties")[0], "value") == Json(75)), "follow-up edit after mid-batch rejection failed");
 
-    ok(host, "restore_checkpoint", json_obj({{"document", linked_doc}, {"name", "initial"}}));
-    REQUIRE((export_mscx(linked_doc) == mscx_before), "restore_checkpoint did not restore original native export bytes");
+    ok(host, "score_checkpoint", json_obj({{"document", linked_doc}, {"action", "restore"}, {"name", "initial"}}));
+    REQUIRE((export_mscx(linked_doc) == mscx_before), "score_checkpoint restore did not restore original native export bytes");
 
     // Execution-time rejection after an op creates IDs exposes those IDs on the error for follow-up edits.
     const auto prefix_doc =
         json_at(ok(host, "score_create", json_obj({{"template_id", "Treble_Clef"}, {"title", "Prefix test"}})), "document");
     const auto prefix_m0 = music::json_string(
         json_at(json_at(json_at(ok(host, "score_outline", json_obj({{"document", prefix_doc}})), "outline"), "measures")[0], "id"));
-    auto prefix_rests =
-        ok(host, "score_query",
-           json_obj({{"document", prefix_doc},
-                     {"mode", "elements"},
-                     {"query", json_obj({{"types", music::json_array({"Rest"})}, {"first_measure", 1}, {"measure_count", 1}})}}));
+    auto prefix_rests = ok(host, "score_query",
+                           json_obj({{"document", prefix_doc},
+                                     {"mode", "elements"},
+                                     {"query", json_obj({{"types", music::json_array({"Rest"})}, {"measure", 1}, {"count", 1}})}}));
     REQUIRE((json_at(prefix_rests, "elements").size() == 1), "expected one initial rest in template measure");
     const auto prefix_rest = music::json_string(json_at(json_at(prefix_rests, "elements")[0], "id"));
-    auto prefix_fail = error(host, "score_edit",
-                             json_obj({{"document", prefix_doc},
-                                       {"expected_revision", "1"},
-                                       {"include_ids", true},
-                                       {"atomic", false},
-                                       {"ops", music::json_array({json_obj({{"op", "enter_notes"},
-                                                                            {"at", address(prefix_m0, "0", "1")},
-                                                                            {"duration", fraction("1", "4")},
-                                                                            {"pitches", music::json_array({json_obj({{"pitch", 60}})})}}),
-                                                                  json_obj({{"op", "remove"}, {"target", idref(prefix_rest)}})})}}),
-                             "StaleHandle");
+    auto prefix_fail = error(
+        host, "score_edit",
+        json_obj({{"document", prefix_doc},
+                  {"expected_revision", "1"},
+                  {"include_ids", true},
+                  {"atomic", false},
+                  {"ops", music::json_array({json_obj({{"op", "write_phrase"},
+                                                       {"lanes", music::json_array({json_obj(
+                                                                     {{"measure", prefix_m0}, {"offset", "0"}, {"content", "C4:1/4"}})})}}),
+                                             json_obj({{"op", "remove"}, {"target", idref(prefix_rest)}})})}}),
+        "StaleHandle");
     const auto &prefix_err = json_at(prefix_fail, "error");
     REQUIRE((json_at(prefix_err, "op_index") == 1 && json_at(prefix_err, "applied") == 1 && !prefix_err.contains("poisoned") &&
              json_at(prefix_err, "revision") == "2" && json_at(prefix_err, "created").size() == 4 &&
@@ -710,9 +753,11 @@ TEST("HostApi/ToolContractScoreEditAndCheckpoints") {
        json_obj({{"document", linked_doc},
                  {"ops", music::json_array({json_obj({{"op", "set_pitch"}, {"note", idref(note)}, {"pitch", 76}})})}}));
 
-    error(host, "restore_checkpoint", json_obj({{"document", linked_doc}, {"name", "missing"}}), "NotFound");
-    error(host, "drop_checkpoint", json_obj({{"document", linked_doc}, {"name", "missing"}}), "NotFound");
-    ok(host, "drop_checkpoint", json_obj({{"document", linked_doc}, {"name", "initial"}}));
-    error(host, "restore_checkpoint", json_obj({{"document", linked_doc}, {"name", "initial"}}), "NotFound");
+    error(host, "score_checkpoint", json_obj({{"document", linked_doc}, {"action", "restore"}, {"name", "missing"}}), "NotFound");
+    error(host, "score_checkpoint", json_obj({{"document", linked_doc}, {"action", "drop"}, {"name", "missing"}}), "NotFound");
+    ok(host, "score_checkpoint", json_obj({{"document", linked_doc}, {"action", "drop"}, {"name", "initial"}}));
+    CHECK(json_at(ok(host, "score_checkpoint", json_obj({{"document", linked_doc}, {"action", "list"}})), "checkpoints") ==
+          music::make_array());
+    error(host, "score_checkpoint", json_obj({{"document", linked_doc}, {"action", "restore"}, {"name", "initial"}}), "NotFound");
     ok(host, "score_close", json_obj({{"document", linked_doc}}));
 }

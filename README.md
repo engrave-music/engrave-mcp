@@ -58,9 +58,10 @@ is available for MuseScore 4.x interop where the score stays inside its document
 - Read notation with `score_read_music`. Use `score_query` for source data without
   layout and `score_layout` for geometry and checkpoint comparisons.
 - Mix musical edits, property overrides and style changes in one `score_edit`
-  batch. Its 34 operations resolve references as each operation runs. Batches
+  batch. Its 31 operations resolve references as each operation runs. Batches
   are atomic by default. Set `atomic: false` for prefix commits or `include_ids: true`
-  to receive IDs alongside counts. Named checkpoints support rollback.
+  to receive IDs alongside counts. Named checkpoints (`score_checkpoint`) support
+  save, restore, drop and list.
 - Bars, staves, voices, parts, notes and pages count from 1; only positions in
   a request (`ops[i]`, `from_op`, `item`) count from 0.
 - Export score files, PDF/PNG/SVG vector and raster pages, synthesized audio
@@ -105,22 +106,20 @@ A packaged build finds its sibling `assets/` directory automatically:
 
 ## Tools
 
-| Tool                 | What it does                                                                                                                                                                       |
-| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `score_open`         | Open from `path` or base64 `data` (+ `format`, `filename_hint`, `strict_ids`).                                                                                                     |
-| `score_create`       | Choose `template_id` or `template_path`. Optional `parts` replaces the template instruments. Set `title`, `subtitle`, `composer`, `lyricist`, `key`, `meter`, `tempo`, `measures`. |
-| `score_close`        | Close a document and free its memory.                                                                                                                                              |
-| `score_outline`      | Title/metadata, parts, measures, signatures, page count, revision.                                                                                                                 |
-| `score_query`        | Read `elements`, `properties`, `describe` (pass `type` for property mutation classes), `audio_mix` (includes tracks) or source-only `lint`.                                        |
-| `score_layout`       | Read `pages` with page count and systems, `boxes` with 1-based pages, geometry and source `lint`, or `drift` against a named `checkpoint`.                                         |
-| `score_read_music`   | Read `text`, `events` or `both` from `measure`, optionally filtering by `count`, `staves`, `voices`, `excerpt` and `include_ids`.                                                  |
-| `score_edit`         | Apply up to 1,024 musical and DOM operations together. Property targets include authored sub-elements (`{owner, role, ordinal?, subordinal?}`).                                    |
-| `score_export`       | Export `format` (`mscz`, `pdf`, `png`, `svg`, `wav`, `flac`, `opus`, `mp3`, positions, etc.) to `path`.                                                                            |
-| `runtime_info`       | Inspect capabilities, limits, and catalogs (`scope`: `overview`, `templates`, `instruments`, `types`, `type`, `styles`, `ops`).                                                    |
-| `runtime_configure`  | Hot-load a font (`add_font`) and/or replace the ordered `soundfonts` list at runtime.                                                                                              |
-| `checkpoint`         | Save a named in-memory snapshot of a document.                                                                                                                                     |
-| `restore_checkpoint` | Restore a named snapshot; clears a poisoned document.                                                                                                                              |
-| `drop_checkpoint`    | Delete a named snapshot.                                                                                                                                                           |
+| Tool                | What it does                                                                                                                                                                                                            |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `score_open`        | Open from `path` or base64 `data` (+ `format`, `filename_hint`, `strict_ids`).                                                                                                                                          |
+| `score_create`      | Choose `template_id` or `template_path`. Optional `parts` replaces the template instruments. Set `title`, `subtitle`, `composer`, `lyricist`, `key`, `meter`, `tempo`, `measures`.                                      |
+| `score_close`       | Close a document, release its checkpoints, and free its memory.                                                                                                                                                         |
+| `score_outline`     | Title/metadata, parts, measures, signatures, page count, saved `checkpoints`, revision.                                                                                                                                 |
+| `score_query`       | Read `elements`, `properties`, `audio_mix` (includes tracks) or source-only `lint` without layout.                                                                                                                      |
+| `score_layout`      | Read `pages` with page count and systems, `boxes` with 1-based pages, geometry and source `lint`, or `drift` against a named `checkpoint`.                                                                              |
+| `score_read_music`  | Read `text`, `events` or `both` from `measure`, optionally filtering by `count`, `staves`, `voices`, `excerpt` and `include_ids`.                                                                                       |
+| `score_edit`        | Apply up to 1,024 musical and DOM operations together (`add_spanner` accepts an onset ref or 1-based bar-end integer for `end`; property targets include authored sub-elements `{owner, role, ordinal?, subordinal?}`). |
+| `score_export`      | Export `format` (`mscz`, `pdf`, `png`, `svg`, `wav`, `flac`, `opus`, `mp3`, positions, etc.) to `path` (audio `bit_depth`: `"float32"`, `"16"`, `"24"`, `"32"`).                                                        |
+| `runtime_info`      | Inspect capabilities, limits, open `documents` (with their saved `checkpoints`), assets, and catalogs (`scope`: `overview`, `templates`, `instruments`, `types`, `type`, `styles`, `ops`).                              |
+| `score_checkpoint`  | Save, restore, drop or list named in-memory snapshots (`action`: `save`, `restore`, `drop`, `list`). Restoring clears a poisoned document and advances revision.                                                        |
+| `runtime_configure` | Hot-load a font (`add_font`) and/or replace the ordered `soundfonts` list at runtime.                                                                                                                                   |
 
 Every successful result carries `ok: true`. Failures carry
 `ok: false` and `error: {code, message, ...}` and set the MCP `isError` flag.
@@ -128,9 +127,9 @@ The generated tool schema lives in [engrave_mcp/tools.json](engrave_mcp/tools.js
 
 ### Reading and editing a score
 
-Pass the last revision as `expected_revision` (integer or decimal string). Responses
-use decimal strings. Optional arguments accept `null` as omitted. Whole-note
-fractions accept integers or strings such as `"0"` and `"3/8"`.
+Pass the last revision as `expected_revision` (decimal string, matching the revision
+returned by responses). Optional arguments accept `null` as omitted. Whole-note
+fractions are strings such as `"0"`, `"1/4"` and `"3/8"`.
 
 Omit `count` to fill the 32 KiB notation budget on bar boundaries. Resume with
 `measure` set to the returned `next_measure`. With `format: "events"`, the text
@@ -165,12 +164,14 @@ a new bar, add two lyric syllables and style a dynamic in one transaction.
 }
 ```
 
-Add the document handle to the example before calling `score_edit`. Use the
-canonical `add_mark` types returned by events, including `ornament`, `slur`,
-`hairpin` and `text_line`. A single lyric uses `melisma`. Use `custom_text`
-for a custom dynamic, optionally with `value: "other-dynamics"`. Both
-`add_mark` and `set_tempo` accept inline `set` fields for placement, offset,
-color and visibility. Use `set_score_info` for plain Unicode metadata.
+Add the document handle to the example before calling `score_edit`. Use `add_lyrics`
+for lyrics and `add_mark` for other markings (`dynamic`, `articulation`, `ornament`,
+`slur`, `hairpin`, `text_line`, etc.; call `runtime_info` with `scope: "ops"` and
+`op: "add_mark"` for full per-kind fields and token enums). Use `custom_text` (omitting
+`value`) for a custom dynamic. Both `add_mark` and `set_tempo` accept inline `set`
+fields for placement, offset, color and visibility, and `add_spanner` accepts an onset
+ref or a 1-based bar number (meaning bar end) for `end`. Use `set_score_info` for plain
+Unicode metadata.
 
 The following calls illustrate the arguments and returned `structuredContent`.
 

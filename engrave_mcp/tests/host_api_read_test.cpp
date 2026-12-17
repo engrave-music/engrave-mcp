@@ -628,10 +628,11 @@ TEST("HostApiTest/SelectorIndexFollowsTheReadMusicListing") {
     };
     // Entered against the order a window lists them in: verse 2 before verse 1, and texts out of alphabet order.
     ok(api, "score_edit",
-       edit_ops(doc, {add("staccato", a), add("mordent", a), add("accent", a), plus(plus(add("lyric", a), "text", "two"), "verse", 2),
-                      plus(plus(add("lyric", a), "text", "one"), "verse", 1), plus(add("staff_text", a), "text", "zeta"),
-                      plus(add("staff_text", a), "text", "alpha"), add("mordent", b), add("accent", b),
-                      plus(add("staff_text", pos(1, "1/2", 1, 2)), "text", "low")}));
+       edit_ops(doc, {add("staccato", a), add("mordent", a), add("accent", a),
+                      json_obj({{"op", "add_lyrics"}, {"at", a}, {"text", "two"}, {"verse", 2}}),
+                      json_obj({{"op", "add_lyrics"}, {"at", a}, {"text", "one"}, {"verse", 1}}),
+                      plus(add("staff_text", a), "text", "zeta"), plus(add("staff_text", a), "text", "alpha"), add("mordent", b),
+                      add("accent", b), plus(add("staff_text", pos(1, "1/2", 1, 2)), "text", "low")}));
     const auto window = ok(api, "score_read_music", json_obj({{"document", doc}, {"format", "both"}, {"count", 1}, {"include_ids", true}}));
     const auto bar = json_at(window, "measures")[0];
 
@@ -694,19 +695,13 @@ TEST("HostApiTest/LyricSyllablesReadBackThroughMusicAndProperties") {
     constexpr const char *offsets[] = {"0", "1/4", "1/2", "3/4"};
     constexpr const char *names[] = {"begin", "middle", "end", "single"};
     constexpr int values[] = {1, 3, 2, 0};
-    const auto lyric = [&](int i, bool marking) {
-        return json_obj({{"op", "add_mark"},
-                         {"at", pos(1, offsets[i])},
-                         {"type", "lyric"},
-                         {"text", names[i]},
-                         {"syllabic", names[i]},
-                         {"verse", marking ? 1 : 2}});
-    };
+    ok(api, "score_edit",
+       edit_ops(doc, {json_obj({{"op", "add_lyrics"}, {"at", pos(1)}, {"text", "begin-middle-end single"}, {"verse", 1}})}));
     for (int i = 0; i < 4; ++i) {
-        ok(api, "score_edit", edit_ops(doc, {lyric(i, true)}));
         CHECK(property_of(api, doc, plus(at_onset(1, offsets[i]), "type", "lyric"), "syllabic") == values[i]);
     }
-    ok(api, "score_edit", edit_ops(doc, {lyric(0, false), lyric(1, false), lyric(2, false), lyric(3, false)}));
+    ok(api, "score_edit",
+       edit_ops(doc, {json_obj({{"op", "add_lyrics"}, {"at", pos(1)}, {"text", "begin-middle-end single"}, {"verse", 2}})}));
     const auto window = ok(api, "score_read_music", json_obj({{"document", doc}, {"format", "both"}, {"count", 1}, {"include_ids", true}}));
     const auto bar = json_at(window, "measures")[0];
     for (int i = 0; i < 4; ++i) {
@@ -816,7 +811,7 @@ TEST("HostApiTest/PositionalMarkingsEditAndReopenThroughReturnedIds") {
                       add(pos(2), "fermata", "symbol", "fermataAbove"),
                       json_obj({{"op", "add_mark"}, {"type", "slur"}, {"start", pos(1)}, {"end", pos(1, "3/4")}}),
                       json_obj({{"op", "add_mark"}, {"type", "hairpin"}, {"start", pos(1, "1/4")}, {"end", pos(2)}}),
-                      add(pos(1, "3/4"), "lyric", "text", "la")}));
+                      json_obj({{"op", "add_lyrics"}, {"at", pos(1, "3/4")}, {"text", "la"}})}));
 
     const auto window = api.read_music(json_obj({{"document", doc}, {"format", "both"}, {"count", 2}, {"include_ids", true}}));
     REQUIRE(json_at(window, "ok") == true, "{}", music::dump_json(window));
@@ -923,7 +918,7 @@ TEST("HostApiTest/ScoreQueryBarOffsetsWindowEveryMeasure") {
     const Onset downbeats[] = {{1, "0", "0"}, {2, "0", "1/1"}};
     expect(chords(json_obj({{"to_offset", "1/4"}})), downbeats);
     const Onset one_bar[] = {{2, "1/4", "5/4"}};
-    expect(chords(json_obj({{"first_measure", 2}, {"measure_count", 1}, {"from_offset", "1/4"}})), one_bar);
+    expect(chords(json_obj({{"measure", 2}, {"count", 1}, {"from_offset", "1/4"}})), one_bar);
     const auto bars =
         ok(api, "score_query",
            json_obj({{"document", doc}, {"mode", "elements"}, {"query", json_obj({{"types", music::json_array({"Measure"})}})}}));

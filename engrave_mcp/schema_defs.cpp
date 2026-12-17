@@ -48,6 +48,7 @@ Json str_list(const loia::StrView (&values)[N]) {
 
 [[gnu::noinline]] Json choices(loia::Span<const loia::StrView> values) {
     loia::JsonObject out = loia::JsonObject::sorted();
+    out.set("type", "string");
     out.set("enum", str_list(values));
     return Json(loia::move(out));
 }
@@ -139,7 +140,11 @@ Json object_from(loia::Span<const FieldSpec> fields, const loia::StrView (&requi
 
 Json text_schema() { return primitive_type("string"); }
 
-Json revision_schema() { return json_obj({{"type", json_array("integer", "string")}, {"minimum", 0}, {"pattern", "^(0|[1-9][0-9]*)$"}}); }
+Json revision_schema() {
+    return json_obj({{"type", "string"}, {"pattern", "^(0|[1-9][0-9]*)$"}, {"description", "Expected revision string."}});
+}
+
+Json time_sig_schema() { return described(text_schema(), "Time signature, e.g. \"4/4\" or \"6/8\"."); }
 
 Json boolean_schema() { return primitive_type("boolean"); }
 
@@ -169,8 +174,6 @@ Json ref_ref() { return def("ref"); }
 
 Json authored_ref() { return def("authored"); }
 
-Json position_ref() { return def("position"); }
-
 Json measure_ref() { return def("measure"); }
 
 Json midi_schema() { return integer(0, 127); }
@@ -183,7 +186,7 @@ Json balance_schema() { return number_range(-1, 1); }
 // $defs
 // ---------------------------------------------------------------------------
 
-Json fraction_def() { return json_obj({{"type", json_array("integer", "string")}, {"description", "Whole notes, e.g. 0 or 3/8."}}); }
+Json fraction_def() { return json_obj({{"type", "string"}, {"description", "Whole notes, e.g. \"0\", \"1/4\" or \"3/8\"."}}); }
 
 Json op_ref_def() {
     static constexpr FieldSpec fields[] = {
@@ -191,16 +194,6 @@ Json op_ref_def() {
         {"item", [] { return integer(0, 65535); }},
     };
     return object_from(fields, {"from_op", "item"});
-}
-
-Json position_def() {
-    static constexpr FieldSpec fields[] = {
-        {"measure", ordinal_schema},
-        {"staff", ordinal_schema},
-        {"voice", voice_schema},
-        {"offset", fraction_ref},
-    };
-    return object_from(fields, {"measure"});
 }
 
 Json selector_def() {
@@ -291,7 +284,6 @@ constexpr DefSpec defs[] = {
          return described(schema_array(any_of({text_schema, [] { return object_from(midi, {"pitch"}); }})), "Eb4 or {pitch,tpc?}.");
      }},
     {"op_ref", op_ref_def},
-    {"position", position_def},
     {"selector", selector_def},
     {"ref", ref_def},
     {"measure", ordinal_ref_def},
@@ -394,11 +386,9 @@ Json field_schema(OpFieldKind kind) {
         case OpFieldKind::PART_REF: return def("part");
         case OpFieldKind::MEASURE_REF: return measure_ref();
         case OpFieldKind::STAFF_REF: return def("staff");
-        case OpFieldKind::AT_POS:
-        case OpFieldKind::ENTRY_AT_POS: return position_ref();
         case OpFieldKind::SCORE_EXCERPT: return text_schema();
-        case OpFieldKind::FRACTION:
-        case OpFieldKind::TIME_SIG: return fraction_ref();
+        case OpFieldKind::FRACTION: return fraction_ref();
+        case OpFieldKind::TIME_SIG: return time_sig_schema();
         case OpFieldKind::TEXT: return text_schema();
         case OpFieldKind::XML_LONG_TEXT: return text_schema();
         case OpFieldKind::LAYOUT_KIND: return choices(layout_break_kinds);
@@ -424,7 +414,6 @@ Json field_schema(OpFieldKind kind) {
         }
         case OpFieldKind::UNIT_REAL: return number_range(0, 1);
         case OpFieldKind::PITCH_LIST: return def("pitches");
-        case OpFieldKind::DRUM_KEY_LIST: return described(schema_array(def("pitch")), "MIDI keys or d0..d127.");
         case OpFieldKind::PART_REF_LIST: return schema_array(def("part"));
         case OpFieldKind::INT_1_1024_LIST: return schema_array(integer(1, 1024));
         case OpFieldKind::MEASURE_GROUPS: {
@@ -464,7 +453,7 @@ Json fields_op_schema(const OpSpec &spec) {
     return op_object(spec.name, loia::move(props), loia::move(required), spec.doc);
 }
 
-Json mark_field_schema(const engrave::MarkFieldSpec &field, loia::Optional<bool> paired) {
+Json mark_field_schema(const engrave::MarkKindSpec &kind, const engrave::MarkFieldSpec &field, loia::Optional<bool> paired) {
     using enum engrave::MarkFieldKind;
     switch (field.kind) {
         case BOOL: return boolean_schema();
@@ -472,22 +461,31 @@ Json mark_field_schema(const engrave::MarkFieldSpec &field, loia::Optional<bool>
         case FRACTION: return fraction_ref();
         case HOOK: return def("hook");
         case TEXT:
+            if (kind.kind == "dynamic" && field.name == "custom_text") {
+                return described(text_schema(), "Custom dynamic text (e.g. \"p dolce\").");
+            }
+            return text_schema();
         case TOKEN:
         case SYMBOL:
         case CLEF:
         case DYNAMIC: break;
     }
     Json out = text_schema();
-    if (!field.tokens.empty()) {
+    if (field.kind == CLEF) {
+        out = choices(common_clef_tokens);
+        json_set(out, "description", "Common clefs listed; other engine clef codes (e.g. G15ma, C2, F3, TAB4) are also accepted.");
+    } else if (kind.kind == "barline" && field.name == "subtype") {
+        out = choices(canonical_barline_tokens);
+    } else if (!field.tokens.empty()) {
         loia::JsonArray names;
         for (const auto token : field.tokens) {
-            if (field.kind == DYNAMIC && dynamic_fragment(token)) continue;
+            if (field.kind == DYNAMIC && (token == "other-dynamics" || dynamic_fragment(token))) continue;
             if (paired.has_value() && field.name == "subtype" && two_chord_tremolo(token) != *paired) continue;
             names.emplace_back(token);
         }
         for (const auto &alias : mark_aliases(field)) names.emplace_back(alias.alias);
-        out = make_object();
-        if (field.kind == DYNAMIC) json_set(out, "description", "Pair other-dynamics with custom_text.");
+        out = primitive_type("string");
+        if (field.kind == DYNAMIC) json_set(out, "description", "Standard dynamic (e.g. pp, mf, f, sfz). Omit when using custom_text.");
         json_set(out, "enum", Json(loia::move(names)));
     } else if (field.kind == SYMBOL && !field.aliases.empty()) {
         loia::String doc("A SMuFL name, or");
@@ -498,7 +496,7 @@ Json mark_field_schema(const engrave::MarkFieldSpec &field, loia::Optional<bool>
     return out;
 }
 
-// Separate closed objects make the two tremolo anchor forms mutually exclusive.
+// Detailed per-kind schema returned by runtime_info(scope: "ops", op: "add_mark").
 Json mark_branch(const engrave::MarkKindSpec &kind, bool line) {
     loia::JsonObject props = loia::JsonObject::sorted();
     loia::JsonArray required;
@@ -522,32 +520,99 @@ Json mark_branch(const engrave::MarkKindSpec &kind, bool line) {
         paired = line;
         required.emplace_back("subtype");
     }
-    for (const auto &field : kind.fields) props.set(mark_field_name(field.name), mark_field_schema(field, paired));
-    auto branch = op_object("add_mark", loia::move(props), loia::move(required), nullptr);
-    if (kind.kind == "dynamic") {
-        json_set(branch, "anyOf",
-                 json_array(json_obj({{"required", json_array("value")}}), json_obj({{"required", json_array("custom_text")}})));
-    }
-    return branch;
+    for (const auto &field : kind.fields) props.set(mark_field_name(field.name), mark_field_schema(kind, field, paired));
+    return op_object("add_mark", loia::move(props), loia::move(required), nullptr);
 }
 
-Json mark_schema() {
+Json mark_schema_detailed() {
     loia::JsonArray kinds;
     for (const auto &kind : engrave::mark_vocabulary()) {
-        if (!kind.writable) continue;
+        if (!is_published_mark_kind(kind)) continue;
         if (kind.anchor_mode != engrave::MarkAnchorMode::LINE) kinds.push_back(mark_branch(kind, false));
         if (kind.anchor_mode != engrave::MarkAnchorMode::POINT) kinds.push_back(mark_branch(kind, true));
     }
     return json_obj({{"anyOf", Json(loia::move(kinds))}});
 }
 
-Json spec_schema(const OpSpec &spec) { return spec.name == OpTraits<engrave::AddMark>::name ? mark_schema() : fields_op_schema(spec); }
+// Compact two-branch schema published inside score_edit's inputSchema (point marks vs span marks).
+Json mark_schema_compact() {
+    loia::JsonArray point_types;
+    loia::JsonArray span_types;
+    for (const auto &kind : engrave::mark_vocabulary()) {
+        if (!is_published_mark_kind(kind)) continue;
+        if (kind.anchor_mode != engrave::MarkAnchorMode::LINE) point_types.emplace_back(kind.kind);
+        if (kind.anchor_mode != engrave::MarkAnchorMode::POINT) span_types.emplace_back(kind.kind);
+    }
+
+    auto enum_str = [](loia::JsonArray values, const char *desc) {
+        loia::JsonObject out = loia::JsonObject::sorted();
+        out.set("type", "string");
+        out.set("enum", Json(loia::move(values)));
+        out.set("description", desc);
+        return Json(loia::move(out));
+    };
+
+    auto point_props = loia::JsonObject::sorted();
+    point_props.set(
+        "type", enum_str(loia::move(point_types), "Point mark kind. Use runtime_info(scope:\"ops\", op:\"add_mark\") for full tokens."));
+    point_props.set("at", described(def("anchor"), "Target ref (barline also accepts 1-based measure)."));
+    point_props.set("scope", def("scope"));
+    point_props.set("rich", described(boolean_schema(), "Text field contains engine XML markup."));
+    point_props.set("set", def("set"));
+    point_props.set("value", described(text_schema(), "dynamic: standard value (e.g. pp, mf, f, sfz)."));
+    point_props.set("custom_text", described(text_schema(), "dynamic: custom text (omit value)."));
+    point_props.set("kind",
+                    described(choices({"expression", "staff_text", "system_text", "rehearsal_mark"}), "text: kind (default staff_text)."));
+    point_props.set("text", described(text_schema(), "text/harmony: display text."));
+    point_props.set(
+        "symbol", described(text_schema(), "articulation/ornament/fermata: SMuFL name or alias (e.g. staccato, accent, trill, fermata)."));
+    point_props.set("subtype",
+                    described(text_schema(), "arpeggio/barline/tremolo: kind-specific subtype (snake_case; r-series for single tremolo)."));
+    point_props.set("clef", described(text_schema(), "clef: treble, bass, alto, tenor, treble_8vb, G, F, C3, C4, PERC, TAB, ..."));
+    loia::JsonArray point_req;
+    point_req.emplace_back("op");
+    point_req.emplace_back("type");
+    point_req.emplace_back("at");
+    Json point = op_object("add_mark", loia::move(point_props), loia::move(point_req), "Point marking (use add_lyrics for lyrics).");
+
+    auto span_props = loia::JsonObject::sorted();
+    span_props.set("type",
+                   enum_str(loia::move(span_types), "Span mark kind. Use runtime_info(scope:\"ops\", op:\"add_mark\") for full tokens."));
+    span_props.set("start", ref_ref());
+    span_props.set("end", def("anchor"));
+    span_props.set("scope", def("scope"));
+    span_props.set("rich", described(boolean_schema(), "Text fields contain engine XML markup."));
+    span_props.set("set", def("set"));
+    span_props.set("subtype", described(text_schema(),
+                                        "hairpin/glissando/trill/ottava/tremolo: kind-specific subtype (c-series for two-chord tremolo)."));
+    span_props.set("direction", described(choices({"up", "down"}), "slur: curve direction."));
+    span_props.set("niente", described(boolean_schema(), "hairpin: niente circle."));
+    span_props.set("text", described(text_schema(), "glissando: label text."));
+    span_props.set("begin_text", described(text_schema(), "hairpin/ottava/pedal/text_line: opening text."));
+    span_props.set("continue_text", described(text_schema(), "hairpin/ottava/pedal/text_line: continuation text."));
+    span_props.set("end_text", described(text_schema(), "ottava/pedal/text_line: closing text."));
+    span_props.set("begin_hook", def("hook"));
+    span_props.set("end_hook", def("hook"));
+    loia::JsonArray span_req;
+    span_req.emplace_back("op");
+    span_req.emplace_back("type");
+    span_req.emplace_back("start");
+    span_req.emplace_back("end");
+    Json span = op_object("add_mark", loia::move(span_props), loia::move(span_req), "Spanning marking.");
+
+    return json_obj({{"anyOf", json_array(loia::move(point), loia::move(span))}});
+}
+
+Json spec_schema(const OpSpec &spec, bool detailed) {
+    if (spec.name == OpTraits<engrave::AddMark>::name) return detailed ? mark_schema_detailed() : mark_schema_compact();
+    return fields_op_schema(spec);
+}
 
 Json ops_schema() {
     loia::JsonArray branches;
     for (const OpSpec &spec : edit_op_specs) {
-        Json schema = spec_schema(spec);
-        // add_mark's kinds join the list directly instead of nesting one anyOf in another.
+        Json schema = spec_schema(spec, false);
+        // add_mark's point/span forms join the list directly instead of nesting one anyOf in another.
         if (const auto *kinds = schema.find("anyOf")) {
             for (const auto &kind : kinds->elements()) branches.push_back(kind);
         } else {
@@ -570,25 +635,28 @@ Json ops_schema() {
 
 Json score_open_schema() {
     static constexpr FieldSpec fields[] = {
-        {"path", text_schema},          {"data", text_schema},          {"format", enum_choices<engrave::Format>},
-        {"filename_hint", text_schema}, {"strict_ids", boolean_schema},
+        {"path", [] { return described(text_schema(), "File path to open (mutually exclusive with data)."); }},
+        {"data", [] { return described(text_schema(), "Base64-encoded score bytes (mutually exclusive with path)."); }},
+        {"format", [] { return described(enum_choices<engrave::Format>(), "Override format detection."); }},
+        {"filename_hint", [] { return described(text_schema(), "Filename hint for format detection when using data."); }},
+        {"strict_ids", [] { return described(boolean_schema(), "Reject files with invalid or duplicate element IDs."); }},
     };
     return object_from(fields, {});
 }
 
 Json score_create_schema() {
     static constexpr FieldSpec fields[] = {
-        {"template_id", text_schema},
-        {"template_path", text_schema},
+        {"template_id", [] { return described(text_schema(), "Built-in template ID (default Treble_Clef)."); }},
+        {"template_path", [] { return described(text_schema(), "Custom template file path (mutually exclusive with template_id)."); }},
         {"title", text_schema},
         {"subtitle", text_schema},
         {"composer", text_schema},
         {"lyricist", text_schema},
         {"parts", [] { return described(schema_array(text_schema()), "Instrument IDs replacing the template parts."); }},
-        {"key", [] { return integer(-7, 7); }},
-        {"meter", fraction_ref},
-        {"tempo", [] { return field_schema(OpFieldKind::POSITIVE_REAL); }},
-        {"measures", [] { return integer(1, 1024); }},
+        {"key", [] { return described(integer(-7, 7), "Key signature in fifths (-7 flats to +7 sharps)."); }},
+        {"meter", time_sig_schema},
+        {"tempo", [] { return described(field_schema(OpFieldKind::POSITIVE_REAL), "Initial quarter-note tempo in BPM."); }},
+        {"measures", [] { return described(integer(1, 1024), "Initial measure count."); }},
     };
     return object_from(fields, {});
 }
@@ -611,12 +679,11 @@ Json score_outline_schema() {
 
 Json query_schema() {
     static constexpr FieldSpec fields[] = {
-        {"excerpt", text_schema},
         {"types", [] { return schema_array(text_schema()); }},
-        {"first_measure", ordinal_schema},
-        {"measure_count", count_schema},
-        {"from_measure", text_schema},
-        {"to_measure", text_schema},
+        {"measure", [] { return described(ordinal_schema(), "1-based start measure (mutually exclusive with from_measure/to_measure)."); }},
+        {"count", [] { return described(count_schema(), "Measure count from measure."); }},
+        {"from_measure", [] { return described(text_schema(), "Start measure EID (mutually exclusive with measure/count)."); }},
+        {"to_measure", [] { return described(text_schema(), "End measure EID (mutually exclusive with measure/count)."); }},
         {"staves", [] { return schema_array(ordinal_schema()); }},
         {"voices", [] { return schema_array(voice_schema()); }},
         {"from_tick", fraction_ref},
@@ -630,38 +697,37 @@ Json query_schema() {
     return described(object_from(fields, {}), "Offsets apply per bar. Use offsets or ticks.");
 }
 
-Json mode_schema(loia::StrView mode, loia::Span<const FieldSpec> fields = {}, loia::StrView required_field = {}) {
-    auto props = loia::JsonObject::sorted();
-    props.set("document", text_schema());
-    props.set("expected_revision", def("revision"));
-    props.set("mode", const_of(mode));
-    if (mode != "properties" && mode != "describe") props.set("excerpt", text_schema());
-    for (const auto &field : fields) props.set(field.key, field.build());
-    auto branch = json_obj({{"properties", Json(loia::move(props))}, {"additionalProperties", false}});
-    if (!required_field.empty()) json_set(branch, "required", json_array(required_field));
-    return branch;
-}
-
-Json read_modes(Json branches) {
-    return json_obj({{"type", "object"}, {"required", json_array("document", "mode")}, {"anyOf", loia::move(branches)}});
-}
-
 Json score_query_schema() {
-    static constexpr FieldSpec query[] = {{"query", query_schema}};
-    static constexpr FieldSpec properties[] = {
-        {"target", [] { return any_of({ref_ref, authored_ref}); }},
-        {"props", [] { return schema_array(text_schema()); }},
+    static constexpr FieldSpec fields[] = {
+        {"document", text_schema},
+        {"expected_revision", revision_schema},
+        {"mode",
+         [] {
+             return described(enum_choices<detail::args_wire::QueryMode>(),
+                              "elements: filter DOM; properties: inspect one target; audio_mix: tracks & mix; lint: source lint.");
+         }},
+        {"excerpt", [] { return described(text_schema(), "Excerpt ID (omit for master; not used in properties mode)."); }},
+        {"query", [] { return described(query_schema(), "elements mode only: element filter."); }},
+        {"target", [] { return described(any_of({ref_ref, authored_ref}), "properties mode only: target element or authored child."); }},
+        {"props", [] { return described(schema_array(text_schema()), "properties mode only: property names (omit for all)."); }},
     };
-    static constexpr FieldSpec describe[] = {{"type", text_schema}};
-    return read_modes(json_array(mode_schema("elements", query), mode_schema("properties", properties, "target"),
-                                 mode_schema("describe", describe, "type"), mode_schema("audio_mix"), mode_schema("lint")));
+    return object_from(fields, {"document", "mode"});
 }
 
 Json score_layout_schema() {
-    static constexpr FieldSpec query[] = {{"query", query_schema}};
-    static constexpr FieldSpec drift[] = {{"checkpoint", text_schema}};
-    return read_modes(
-        json_array(mode_schema("pages"), mode_schema("boxes", query), mode_schema("lint"), mode_schema("drift", drift, "checkpoint")));
+    static constexpr FieldSpec fields[] = {
+        {"document", text_schema},
+        {"expected_revision", revision_schema},
+        {"mode",
+         [] {
+             return described(enum_choices<detail::args_wire::LayoutMode>(),
+                              "pages: page/system breaks; boxes: geometry query; lint: geometry lint; drift: compare to checkpoint.");
+         }},
+        {"excerpt", [] { return described(text_schema(), "Excerpt ID (omit for master)."); }},
+        {"query", [] { return described(query_schema(), "boxes mode only: element filter."); }},
+        {"checkpoint", [] { return described(text_schema(), "drift mode only: checkpoint name to compare against."); }},
+    };
+    return object_from(fields, {"document", "mode"});
 }
 
 Json score_read_music_schema() {
@@ -685,7 +751,7 @@ Json edit_schema() {
         {"document", text_schema},
         {"expected_revision", revision_schema},
         {"excerpt", text_schema},
-        {"atomic", boolean_schema},
+        {"atomic", [] { return described(boolean_schema(), "Roll back the whole batch on any error (default true)."); }},
         {"include_ids", [] { return described(boolean_schema(), "Return changed IDs."); }},
         {"ops", ops_schema},
     };
@@ -706,72 +772,61 @@ Json export_track_schema() {
     return described(schema_array(object_from(fields, {"part"})), "Defaults to the first instrument.");
 }
 
-Json export_options_schema(const detail::ExportCapabilities &group) {
+Json export_options_schema() {
     static constexpr FieldSpec fields[] = {
-        {"midi_expand_repeats", boolean_schema},
-        {"midi_rpns", boolean_schema},
-        {"native_version", text_schema},
+        {"native_version", [] { return described(text_schema(), "mscz/mscx: target format version (e.g. \"4.70\")."); }},
         {"fail_on_loss",
-         [] { return described(boolean_schema(), "native_version 4.70 only: refuse the export on a degradation warning."); }},
-        {"first_page", ordinal_schema},
-        {"last_page", [] { return described(ordinal_schema(), "Defaults to the last page."); }},
-        {"dpi", [] { return integer(36, 1200); }},
-        {"background", boolean_schema},
-        {"transparent", boolean_schema},
-        {"bitrate_kbps", [] { return integer(0, 512); }},
+         [] { return described(boolean_schema(), "mscz/mscx (native_version 4.70 only): refuse export on degradation warnings."); }},
+        {"midi_expand_repeats", [] { return described(boolean_schema(), "midi: expand repeats."); }},
+        {"midi_rpns", [] { return described(boolean_schema(), "midi: emit RPN controllers."); }},
+        {"first_page", [] { return described(ordinal_schema(), "pdf/svg/png: 1-based first page."); }},
+        {"last_page", [] { return described(ordinal_schema(), "pdf/svg/png: 1-based last page (defaults to last)."); }},
+        {"background", [] { return described(boolean_schema(), "pdf/svg/png: draw page background."); }},
+        {"dpi", [] { return described(integer(36, 1200), "png: pixels per inch (36..1200)."); }},
+        {"transparent", [] { return described(boolean_schema(), "png: transparent background."); }},
+        {"bitrate_kbps", [] { return described(integer(0, 512), "opus/mp3: target bitrate in kbps."); }},
         {"bit_depth",
          [] {
-             Json out = primitive_type("integer");
-             json_set(out, "enum", json_array(0, 16, 24, 32));
-             return described(loia::move(out), "WAV defaults to 0 (32-bit float); FLAC to 16.");
+             return described(choices({"float32", "16", "24", "32"}),
+                              "wav/flac: sample format (WAV defaults to float32; FLAC to 16; float32 is WAV-only).");
          }},
-        {"use_repeats", boolean_schema},
-        {"master_volume_db", volume_schema},
-        {"master_balance", balance_schema},
-        {"tracks", export_track_schema},
-        {"reverb", boolean_schema},
-        {"reverb_send", [] { return number_range(0, 1); }},
-        {"sample_rate", [] { return integer(1, 384000); }},
+        {"use_repeats", [] { return described(boolean_schema(), "audio: expand repeats."); }},
+        {"master_volume_db", [] { return described(volume_schema(), "audio: master gain override in dB."); }},
+        {"master_balance", [] { return described(balance_schema(), "audio: master pan override (-1..1)."); }},
+        {"tracks", [] { return described(export_track_schema(), "audio: per-track mix and soundfont overrides."); }},
+        {"reverb", [] { return described(boolean_schema(), "audio: enable reverb."); }},
+        {"reverb_send", [] { return described(number_range(0, 1), "audio: reverb send level (0..1)."); }},
+        {"sample_rate", [] { return described(integer(1, 384000), "audio: sample rate in Hz."); }},
     };
     auto props = loia::JsonObject::sorted();
-    for (const auto &field : fields) {
-        if (group.allows(field.key)) props.set(field.key, field.build());
+    for (const auto &field : fields) props.set(field.key, field.build());
+    for (const auto &group : detail::export_formats::groups) {
+        for (const auto key : group.options) {
+            if (!props.contains(key)) loia::panic("missing export option schema");
+        }
     }
-    if (props.size() != group.options.size()) loia::panic("missing export option schema");
-    if (group.allows("fail_on_loss")) {
-        static constexpr FieldSpec version[] = {{"native_version", text_schema}};
-        props.set("native_version", const_of("4.70"));
-        return json_obj({{"anyOf", json_array(object_from(version), object_of(loia::move(props), json_array("native_version")))}});
-    }
-    auto options = object_of(loia::move(props), make_array());
-    if (group.allows("tracks")) json_set(options, "description", "Omitted mix values keep the document's mix (set_mix).");
-    return options;
+    return described(object_of(loia::move(props), make_array()),
+                     "Format-specific export options. Audio options override set_mix defaults when present.");
 }
 
 Json score_export_schema() {
     static constexpr FieldSpec fields[] = {
-        {"document", text_schema}, {"expected_revision", revision_schema}, {"format", text_schema}, {"path", text_schema},
-        {"excerpt", text_schema},  {"options", object_type_schema},
+        {"document", text_schema},
+        {"expected_revision", revision_schema},
+        {"format", enum_choices<detail::ExportFormatWire>},
+        {"path", [] { return described(text_schema(), "Output file path (or output directory for png/svg)."); }},
+        {"excerpt", [] { return described(text_schema(), "Excerpt ID (omit for master)."); }},
+        {"options", export_options_schema},
     };
-    auto schema = object_from(fields, {"document", "format", "path"});
-    // The outer object closes the common keys. Each branch narrows only format and options.
-    loia::JsonArray branches;
-    for (const auto &group : detail::export_formats::groups) {
-        loia::JsonArray formats;
-        for (const auto format : group.formats) formats.emplace_back(json_enum_name(format));
-        auto props = json_obj({{"format", json_obj({{"enum", Json(loia::move(formats))}})}, {"options", export_options_schema(group)}});
-        branches.push_back(json_obj({{"properties", loia::move(props)}}));
-    }
-    json_set(schema, "anyOf", Json(loia::move(branches)));
-    return schema;
+    return object_from(fields, {"document", "format", "path"});
 }
 
 Json runtime_info_schema() {
     static constexpr FieldSpec fields[] = {
-        {"scope", enum_choices<detail::args_wire::RuntimeScope>},
+        {"scope", [] { return described(enum_choices<detail::args_wire::RuntimeScope>(), "Catalogue section (default overview)."); }},
         {"query", [] { return described(text_schema(), "Case-insensitive name filter."); }},
-        {"type", text_schema},
-        {"op", text_schema},
+        {"type", [] { return described(text_schema(), "Element type name (required with scope type)."); }},
+        {"op", [] { return described(text_schema(), "Operation name filter (optional with scope ops)."); }},
     };
     return object_from(fields, {});
 }
@@ -779,10 +834,15 @@ Json runtime_info_schema() {
 Json checkpoint_schema() {
     static constexpr FieldSpec fields[] = {
         {"document", text_schema},
+        {"action",
+         [] {
+             return described(enum_choices<detail::args_wire::CheckpointAction>(),
+                              "save: create/overwrite; restore: roll back and advance revision; drop: delete; list: list names.");
+         }},
+        {"name", [] { return described(text_schema(), "Snapshot name (required for save, restore and drop; omit for list)."); }},
         {"expected_revision", revision_schema},
-        {"name", text_schema},
     };
-    return object_from(fields, {"document", "name"});
+    return object_from(fields, {"document", "action"});
 }
 
 Json runtime_configure_schema() {
@@ -813,16 +873,16 @@ Json runtime_configure_schema() {
 
 } // namespace
 
-Json op_schema(const OpSpec &spec) { return with_defs(spec_schema(spec)); }
+Json op_schema(const OpSpec &spec) { return with_defs(spec_schema(spec, true)); }
 
 Json declared_tools() {
     static constexpr ToolDef tools[] = {
         {"score_open", "Open one path or base64 data and return its document handle and outline.", score_open_schema, false, false},
         {"score_create", "Create a score from a template. The default is Treble_Clef.", score_create_schema, false, false},
         {"score_close", "Release this document and its checkpoints.", score_close_schema, false, true},
-        {"score_outline", "Read score metadata, staves, measures and signatures.", score_outline_schema, true, false},
-        {"score_query", "Read source elements, properties, type metadata, mix and tracks, or source lint without layout.",
-         score_query_schema, true, false},
+        {"score_outline", "Read score metadata, staves, measures, signatures and saved checkpoints.", score_outline_schema, true, false},
+        {"score_query", "Read source elements, properties, mix and tracks, or source lint without layout.", score_query_schema, true,
+         false},
         {"score_layout", "Read pages and systems, element boxes, geometry lint or drift from a checkpoint.", score_layout_schema, true,
          false},
         {"score_read_music", "Read bars up to 32 KiB. Resume with measure=next_measure.", score_read_music_schema, true, false},
@@ -831,10 +891,8 @@ Json declared_tools() {
          edit_schema, false, true},
         {"score_export", "Write a score, image, audio file or position map. PNG and SVG paths name directories of page files.",
          score_export_schema, false, true},
-        {"runtime_info", "Inspect capabilities, limits, assets and engine catalogues.", runtime_info_schema, true, false},
-        {"checkpoint", "Save a named in-memory snapshot.", checkpoint_schema, false, true},
-        {"restore_checkpoint", "Restore a named snapshot and advance the revision.", checkpoint_schema, false, true},
-        {"drop_checkpoint", "Release a named snapshot.", checkpoint_schema, false, true},
+        {"runtime_info", "Inspect capabilities, limits, open documents, assets and engine catalogues.", runtime_info_schema, true, false},
+        {"score_checkpoint", "Save, restore, drop or list named in-memory snapshots.", checkpoint_schema, false, true},
         {"runtime_configure", "Add a font or replace the ordered SoundFont list.", runtime_configure_schema, false, true},
     };
     loia::JsonArray items;

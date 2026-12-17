@@ -152,7 +152,7 @@ Result<engrave::MarkBody> body(StrView kind, MarkFields &f, StrView path) {
 
 const engrave::MarkKindSpec *writable_kind(StrView name) {
     for (const auto &spec : engrave::mark_vocabulary()) {
-        if (spec.writable && spec.kind == name) return &spec;
+        if (is_published_mark_kind(spec) && spec.kind == name) return &spec;
     }
     return nullptr;
 }
@@ -163,6 +163,7 @@ Result<engrave::Op> decode_mark(loia::JsonRef j, const EditDecodeContext &ctx) {
     const auto type_path = edit_child(ctx.path, "type");
     const auto type = j["type"].try_str();
     if (!type) return loia::Unexpected(field_error(type_path, "missing mark type", "a mark_vocabulary kind"));
+    if (*type == "lyric") return loia::Unexpected(field_error(type_path, "use add_lyrics", "a score_edit add_lyrics op"));
     const auto *kind = writable_kind(*type);
     if (!kind) return loia::Unexpected(field_error(type_path, "unknown mark type", "a writable mark_vocabulary kind"));
     engrave::AddMark op;

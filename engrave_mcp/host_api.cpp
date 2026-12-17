@@ -159,6 +159,13 @@ Json encoded_array(const loia::Vec<T> &values) {
     return encoded_array(values, [](const auto &) { return true; });
 }
 
+Json string_array(const loia::Vec<loia::String> &values) {
+    loia::JsonArray result;
+    result.reserve(values.size());
+    for (const auto &value : values) result.emplace_back(value);
+    return Json(loia::move(result));
+}
+
 Result<Json> describe(engrave::Engine &engine, args_wire::RuntimeScope scope, loia::StrView type, loia::StrView query) {
     using args_wire::RuntimeScope;
     if (scope == RuntimeScope::TYPES) {
@@ -198,10 +205,30 @@ Result<Json> operation_catalogue(loia::StrView requested, loia::StrView query) {
     return Json(loia::move(entries));
 }
 
-Result<Json> build_runtime_info(engrave::Engine &engine, ExportLimits limits, const args_wire::RuntimeInfoArgs &args) {
+Result<Json> build_runtime_info(engrave::Engine &engine, ExportLimits limits,
+                                const HashMap<loia::String, loia::Box<engrave::Document>> &documents,
+                                const args_wire::RuntimeInfoArgs &args) {
     using args_wire::RuntimeScope;
     Json catalog = make_object();
     const auto query = args.query ? ascii_lower(*args.query) : loia::String{};
+    if (!args.scope || *args.scope == RuntimeScope::OVERVIEW) {
+        loia::Vec<loia::StrView> tokens;
+        tokens.reserve(documents.size());
+        for (const auto &[token, _] : documents) tokens.push_back(token.view());
+        loia::sort(tokens.begin(), tokens.end(), [](loia::StrView a, loia::StrView b) noexcept { return a < b; });
+        loia::JsonArray open_docs;
+        open_docs.reserve(tokens.size());
+        for (const loia::StrView token : tokens) {
+            const auto &doc = *documents.find(loia::String(token))->second;
+            loia::String title;
+            if (auto outline = doc.outline()) title = loia::move(outline->title);
+            open_docs.push_back(json_obj({{"document", token},
+                                          {"title", loia::move(title)},
+                                          {"revision", revision_json(doc.revision())},
+                                          {"checkpoints", string_array(doc.checkpoints())}}));
+        }
+        json_set(catalog, "documents", Json(loia::move(open_docs)));
+    }
     if (args.scope == RuntimeScope::TEMPLATES) {
         json_set(catalog, "templates", encoded_array(engine.templates(), [&](const auto &t) {
                      return matches(t.id, query) || matches(t.title, query) || matches(t.category, query);
@@ -394,8 +421,6 @@ Json HostApi::call(HandlerId handler, const Json &arguments, const loia::Atomic<
         case HandlerId::EDIT: return edit(arguments, cancelled);
         case HandlerId::RUNTIME_INFO: return runtime_info(arguments);
         case HandlerId::CHECKPOINT: return checkpoint(arguments, cancelled);
-        case HandlerId::RESTORE_CHECKPOINT: return restore_checkpoint(arguments);
-        case HandlerId::DROP_CHECKPOINT: return drop_checkpoint(arguments);
         case HandlerId::LAYOUT: return layout(arguments);
         case HandlerId::CONFIGURE: return configure(arguments);
         case HandlerId::EXPORT:
@@ -471,7 +496,10 @@ Json HostApi::outline(const Json &j) {
         LOIA_TRY_LET(auto pages, unwrap_doc(doc.page_count(score), args.document));
         LOIA_TRY_LET(auto result, unwrap_doc(doc.outline(score), args.document));
         result.pages = pages;
-        return json_obj({{"ok", true}, {"revision", revision_json(doc.revision())}, {"outline", encode(result)}});
+        return json_obj({{"ok", true},
+                         {"revision", revision_json(doc.revision())},
+                         {"checkpoints", string_array(doc.checkpoints())},
+                         {"outline", encode(result)}});
     });
 }
 
@@ -512,11 +540,6 @@ Json HostApi::query(const Json &j) {
                     }
                     LOIA_TRY_LET(auto out, unwrap_doc(doc.get(target, props), args.document));
                     json_set(result, "properties", encoded_array(out));
-                    break;
-                }
-                case args_wire::QueryMode::DESCRIBE: {
-                    LOIA_TRY_LET(auto info, unwrap_engine(impl_->engine->describe(*args.type)));
-                    json_set(result, "type", encode(info));
                     break;
                 }
                 case args_wire::QueryMode::AUDIO_MIX: {
@@ -672,29 +695,30 @@ Json HostApi::edit(const Json &j, const loia::Atomic<bool> *cancelled) {
 
 Json HostApi::checkpoint(const Json &j, const loia::Atomic<bool> *cancelled) {
     return impl_->with_doc(j, detail::decode_checkpoint, [&](args_wire::CheckpointArgs &args, engrave::Document &doc) -> Result<Json> {
-        const CancelPoll cancel{cancelled};
-        return run_checkpoint_op(args.name, doc, args.document,
-                                 [&](engrave::Document &d, loia::StrView name) { return d.checkpoint(name, cancel.fn()); });
-    });
-}
-
-Json HostApi::restore_checkpoint(const Json &j) {
-    return impl_->with_doc(j, detail::decode_checkpoint, [&](args_wire::CheckpointArgs &args, engrave::Document &doc) -> Result<Json> {
-        return run_checkpoint_op(args.name, doc, args.document,
-                                 [](engrave::Document &d, loia::StrView name) { return d.restore_checkpoint(name); });
-    });
-}
-
-Json HostApi::drop_checkpoint(const Json &j) {
-    return impl_->with_doc(j, detail::decode_checkpoint, [&](args_wire::CheckpointArgs &args, engrave::Document &doc) -> Result<Json> {
-        return run_checkpoint_op(args.name, doc, args.document,
-                                 [](engrave::Document &d, loia::StrView name) { return d.drop_checkpoint(name); });
+        using args_wire::CheckpointAction;
+        switch (args.action) {
+            case CheckpointAction::SAVE: {
+                const CancelPoll cancel{cancelled};
+                return run_checkpoint_op(*args.name, doc, args.document,
+                                         [&](engrave::Document &d, loia::StrView name) { return d.checkpoint(name, cancel.fn()); });
+            }
+            case CheckpointAction::RESTORE:
+                return run_checkpoint_op(*args.name, doc, args.document,
+                                         [](engrave::Document &d, loia::StrView name) { return d.restore_checkpoint(name); });
+            case CheckpointAction::DROP:
+                return run_checkpoint_op(*args.name, doc, args.document,
+                                         [](engrave::Document &d, loia::StrView name) { return d.drop_checkpoint(name); });
+            case CheckpointAction::LIST:
+                return json_obj(
+                    {{"ok", true}, {"revision", revision_json(doc.revision())}, {"checkpoints", string_array(doc.checkpoints())}});
+        }
+        loia::unreachable();
     });
 }
 
 Json HostApi::runtime_info(const Json &j) {
     return impl_->run(j, detail::decode_runtime_info, [&](args_wire::RuntimeInfoArgs &args) -> Result<Json> {
-        return build_runtime_info(*impl_->engine, impl_->limits, args);
+        return build_runtime_info(*impl_->engine, impl_->limits, impl_->documents, args);
     });
 }
 
@@ -718,7 +742,7 @@ Json HostApi::configure(const Json &j) {
             }
         }
         LOIA_TRY_VOID(unwrap_engine(engine.configure_assets(config)));
-        return build_runtime_info(engine, impl_->limits, args_wire::RuntimeInfoArgs{});
+        return build_runtime_info(engine, impl_->limits, impl_->documents, args_wire::RuntimeInfoArgs{});
     });
 }
 

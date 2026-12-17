@@ -179,7 +179,7 @@ TEST("HostApi/Native470FailOnLoss") {
     const auto sung = short_score(host, 1);
     ok(host, "score_edit", phrase_ops(sung, music::json_array({json_obj({{"measure", 1}, {"content", "C4:w"}})})));
     ok(host, "score_edit",
-       edit_ops(sung, {json_obj({{"op", "add_mark"}, {"type", "lyric"}, {"at", pos(1)}, {"text", "blue"}}),
+       edit_ops(sung, {json_obj({{"op", "add_lyrics"}, {"at", pos(1)}, {"text", "blue"}}),
                        json_obj({{"op", "add_mark"}, {"type", "dynamic"}, {"value", "mf"}, {"at", pos(1)}})}));
     const auto lyrics_path = scratch.child("lyrics.mscx");
     const auto lyrics = run(sung, lyrics_path, lenient);
@@ -309,14 +309,24 @@ TEST("HostApi/AudioExportReportsPostMasterClippingOnlyAboveFullScale") {
     ok(host, "score_edit", phrase_ops(doc, music::json_array({json_obj({{"measure", 1}, {"staff", 1}, {"content", "C4:w"}})})));
     const auto runtime = host.runtime_options();
     REQUIRE(runtime);
-    for (auto [gain, depth] : loia::Array{loia::Pair{-60, 0}, loia::Pair{24, 0}, loia::Pair{24, 16}, loia::Pair{24, 32}}) {
-        const auto path = scratch.child(loia::format("gain-{}-depth-{}.wav", gain, depth));
+
+    struct DepthCase {
+        int gain;
+        const char *depth;
+        bool preserved;
+    };
+
+    const DepthCase depth_cases[] = {
+        {-60, nullptr, true}, {24, nullptr, true}, {24, "float32", true}, {24, "16", false}, {24, "32", true},
+    };
+    for (const auto &[gain, depth, preserved] : depth_cases) {
+        const auto path = scratch.child(loia::format("gain-{}-depth-{}.wav", gain, depth ? depth : "default"));
         const auto tracks = music::json_array(json_obj({{"part", 1}, {"volume_db", 24}}));
         auto options = json_obj({{"master_volume_db", gain}, {"tracks", tracks}, {"reverb", false}});
-        if (depth > 0) music::json_set(options, "bit_depth", depth);
+        if (depth) music::json_set(options, "bit_depth", depth);
         const auto request =
             music::api::decode_export(json_obj({{"document", doc}, {"format", "wav"}, {"path", path_text(path)}, {"options", options}}));
-        REQUIRE(request);
+        REQUIRE(request, "{}", request.error().message.c_str());
         Json report;
         const auto result = host.with_document(music::json_sv(doc), {}, [&](engrave::Document &document) -> music::api::Result<void> {
             music::api::ExportTiming timing("test", path);
@@ -335,7 +345,7 @@ TEST("HostApi/AudioExportReportsPostMasterClippingOnlyAboveFullScale") {
             CHECK(warnings[0]["code"].str_or() == "AUDIO_CLIPPING");
             const auto message = warnings[0]["message"].str_or();
             CHECK(message.contains("exceeded 0 dBFS"));
-            CHECK(message.contains("preserved") == (depth != 16));
+            CHECK(message.contains("preserved") == preserved);
             CHECK(json_as<double>(warnings[0]["peak_dbfs"]) > 0.);
             CHECK(json_as<int>(warnings[0]["clipped_samples"]) > 0);
         }
@@ -811,7 +821,7 @@ TEST("HostApi/ExportPagesCountFromOneAndMsczReportsItsArchive") {
         });
         return result ? report : music::api::error_envelope(result.error());
     };
-    const auto query = json_obj({{"types", music::json_array({"Measure"})}, {"first_measure", 2}, {"measure_count", 1}});
+    const auto query = json_obj({{"types", music::json_array({"Measure"})}, {"measure", 2}, {"count", 1}});
     const auto bars = ok(host, "score_layout", json_obj({{"document", doc}, {"mode", "boxes"}, {"query", query}}));
     REQUIRE(json_at(bars, "elements").size() == 1u, "{}", music::dump_json(bars));
     const auto page = json_at(bars["elements"][0]["box"], "page");
