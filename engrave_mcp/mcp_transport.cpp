@@ -97,31 +97,19 @@ bool valid_log_level(loia::JsonRef level) noexcept {
 Json supported_versions() { return json_array(modern_version, latest_legacy_version, oldest_legacy_version); }
 
 loia::String server_instructions() {
-    return "Start with score_create or score_open. Keep the document handle and revision, then inspect the returned outline for "
-           "measure lengths, staves, signatures and excerpts. Bars, staves, voices, parts, notes and pages start at 1; only "
-           "positions in a request (ops[i], from_op, item) start at 0. Enter notes and drums with the score_edit write_phrase op "
-           "(see write_phrase.lanes[].content for the full phrase grammar: pitches, chords, ties, durations, tuplets and graces), then "
-           "call score_read_music to verify in short windows, setting measure to next_measure when a window is long. Compact positions "
-           "use exact whole-note offsets relative to the start of the measure: \"0\", \"1/4\" and \"3/8\" (explicit segment "
-           "addresses use score-wide tick). A pickup uses its actual duration. "
-           "Pitch defaults to concert; choose written pitch_mode on a lane when copying a transposed part. "
-           "Echo the last revision as expected_revision to guard writes and reads. score_edit batches are atomic by "
-           "default. Use score_checkpoint (action save/restore/drop/list) before experimenting; runtime_info overview lists open "
-           "documents and their checkpoints. "
-           "Use score_query for source data and score_layout for pages, boxes, geometry lint and checkpoint drift. "
-           "runtime_info scope ops shows each operation's detailed schema (including per-kind add_mark fields), and scope instruments "
-           "finds instrument IDs. "
-           "score_edit numbers resolve against the live score as each op runs, so a later op sees bars and staves an "
-           "earlier one inserted. Use set_pickup with duration (e.g. \"1/4\") before writing a pickup bar (measure defaults to 1). "
-           "Address a position as {measure, staff?, voice?, offset?}; set top-level excerpt to "
-           "scope a whole batch to one excerpt. score_read_music lists dynamics, articulations, lyrics, text and other "
-           "markings on each bar's marks: line. Add lyrics with add_lyrics and other marks with add_mark after the notes, using "
-           "scope 'staff' on dynamics, hairpins and paired expressions to keep piano hands independent and aligned. "
-           "Change or remove what a window shows by naming it as {measure, offset?, staff?, voice?, note?|pitch?, type?, index?}: "
-           "note or pitch picks a chord note, type and index pick an attached marking. Request include_ids on a music window or an "
-           "edit only when a later call needs an element ID. "
-           "Export the finished document with score_export by supplying format and path (use mscz for an editable score). "
-           "Close the document when finished.";
+    return "engrave-mcp (9 tools):\n"
+           "- Lifecycle: score_create (parts, key, meter, tempo, measures, pickup) or score_open -> keep document + revision -> "
+           "score_close.\n"
+           "- Indexing: physical measure/staff/voice/part/note/page are 1-based; printed bar is 0 (pickup) or 1..N; ops[i] and "
+           "{from_op,item} are 0-based. Offsets are exact whole-note fractions from bar start (\"0\", \"1/4\", \"3/8\").\n"
+           "- Read: score_read supports music (default; pitch_mode concert/written/both; resume via measure=next_measure), outline, "
+           "elements, properties, audio_mix, styles. score_layout: pages, boxes, lint (layout:false = source-only), drift.\n"
+           "- Edit: score_edit runs atomic batches (expected_revision guards writes; score_checkpoint snapshots). Use write_phrase (| "
+           "spans "
+           "bars), add_lyrics, add_mark (at=point, start+end=span; scope:\"staff\" for piano; upserts unless stack:true). Keys: fifths or "
+           "\"Eb\"/\"F#m\"; colors: \"#RRGGBB\". Selectors: {measure|bar, offset?, staff?, voice?, note?|pitch?, type?, index?}.\n"
+           "- Export & runtime: score_export writes format+path or outputs[] (mix via set_mix; .png/.svg take dir or 1-page file). "
+           "runtime: overview, instruments, templates, types, type, styles, ops, configure.";
 }
 
 void add_cache_fields(Json &result) {
@@ -883,12 +871,8 @@ private:
             }
             if (ok) ok = out.append_raw(R"("content":[{"text":)");
             if (ok) {
-                if (prep.text_buffer.size() <= (256u * 1024u)) {
-                    ok = out.append_json_string(prep.text_buffer);
-                } else {
-                    ok = out.append_char('"') && out.append_json_escaped(code) && out.append_raw(": ") &&
-                         out.append_json_escaped(message) && out.append_char('"');
-                }
+                ok = out.append_char('"') && out.append_json_escaped(code) && out.append_raw(": ") && out.append_json_escaped(message) &&
+                     out.append_char('"');
             }
             if (ok) ok = out.append_raw(R"(,"type":"text"}],"isError":true,)");
             if (ok && modern) ok = out.append_raw(R"("resultType":"complete",)");

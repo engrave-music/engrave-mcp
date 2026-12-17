@@ -140,11 +140,9 @@ Json object_from(loia::Span<const FieldSpec> fields, const loia::StrView (&requi
 
 Json text_schema() { return primitive_type("string"); }
 
-Json revision_schema() {
-    return json_obj({{"type", "string"}, {"pattern", "^(0|[1-9][0-9]*)$"}, {"description", "Expected revision string."}});
-}
+Json revision_schema() { return json_obj({{"type", "string"}, {"pattern", "^(0|[1-9][0-9]*)$"}}); }
 
-Json time_sig_schema() { return described(text_schema(), "Time signature, e.g. \"4/4\" or \"6/8\"."); }
+Json time_sig_schema() { return described(text_schema(), "e.g. 4/4, 6/8."); }
 
 Json boolean_schema() { return primitive_type("boolean"); }
 
@@ -157,6 +155,8 @@ Json object_type_schema() { return primitive_type("object"); }
 Json null_type_schema() { return primitive_type("null"); }
 
 Json ordinal_schema() { return integer(1, max_i32); }
+
+Json bar_schema() { return integer(0, max_i32); }
 
 Json count_schema() { return integer(1, window_max_measures); }
 
@@ -186,7 +186,7 @@ Json balance_schema() { return number_range(-1, 1); }
 // $defs
 // ---------------------------------------------------------------------------
 
-Json fraction_def() { return json_obj({{"type", "string"}, {"description", "Whole notes, e.g. \"0\", \"1/4\" or \"3/8\"."}}); }
+Json fraction_def() { return json_obj({{"type", "string"}, {"description", "Whole notes: 0, 1/4, 3/8."}}); }
 
 Json op_ref_def() {
     static constexpr FieldSpec fields[] = {
@@ -198,17 +198,34 @@ Json op_ref_def() {
 
 Json selector_def() {
     static constexpr FieldSpec fields[] = {
-        {"measure", ordinal_schema}, {"offset", fraction_ref},  {"staff", ordinal_schema},
-        {"voice", voice_schema},     {"note", ordinal_schema},  {"pitch", [] { return def("pitch"); }},
-        {"type", text_schema},       {"index", ordinal_schema}, {"part", ordinal_schema},
+        {"measure", ordinal_schema},
+        {"bar", bar_schema},
+        {"offset", fraction_ref},
+        {"staff", ordinal_schema},
+        {"voice", voice_schema},
+        {"note", ordinal_schema},
+        {"pitch", [] { return def("pitch"); }},
+        {"type", text_schema},
+        {"index", ordinal_schema},
+        {"part", ordinal_schema},
     };
-    return described(object_from(fields),
-                     "Onset, note by pitch or number (lowest first), attachment by type/index, or Measure, Staff or Part.");
+    return described(object_from(fields), "Onset (measure|bar: 0=pickup), note (note|pitch), mark (type/index), or Measure/Staff/Part.");
 }
 
 Json ref_def() { return any_of({text_schema, selector_ref, op_ref_ref}); }
 
 Json ordinal_ref_def() { return any_of({ordinal_schema, text_schema, op_ref_ref}); }
+
+Json bar_ref_obj() {
+    static constexpr FieldSpec fields[] = {{"bar", bar_schema}};
+    return object_from(fields, {"bar"});
+}
+
+Json measure_ref_def() { return any_of({ordinal_schema, text_schema, op_ref_ref, bar_ref_obj}); }
+
+Json key_def() {
+    return described(any_of({[] { return integer(-7, 7); }, text_schema}), "Fifths (-7..7) or C, Eb, F#m, Dm.");
+}
 
 Json authored_def() {
     static constexpr FieldSpec fields[] = {
@@ -217,12 +234,12 @@ Json authored_def() {
         {"ordinal", ordinal_schema},
         {"subordinal", ordinal_schema},
     };
-    return described(object_from(fields, {"owner", "role"}), "E.g. role stem on a chord.");
+    return described(object_from(fields, {"owner", "role"}), "e.g. stem on chord.");
 }
 
 Json value_def() {
     return described(any_of({boolean_schema, num_schema, text_schema, int_array_schema, object_type_schema, null_type_schema}),
-                     "The property's or style's native JSON value.");
+                     "Native JSON value.");
 }
 
 Json mix_def() {
@@ -240,9 +257,12 @@ struct DefSpec {
     SchemaBuilder build;
 };
 
+Json export_options_schema();
+
 constexpr DefSpec defs[] = {
     {"revision", revision_schema},
     {"fraction", fraction_def},
+    {"key", key_def},
     {"pitch", [] { return any_of({midi_schema, text_schema}); }},
     {"pitch_mode", enum_choices<engrave::PitchDomain>},
     {"scope", [] { return choices({"instrument", "staff", "voice"}); }},
@@ -263,13 +283,7 @@ constexpr DefSpec defs[] = {
                                                      static constexpr FieldSpec xy[] = {{"x", num_schema}, {"y", num_schema}};
                                                      return object_from(xy, {"x", "y"});
                                                  }},
-                                                {"color",
-                                                 [] {
-                                                     static constexpr auto byte = +[] { return integer(0, 255); };
-                                                     static constexpr FieldSpec rgba[] = {
-                                                         {"r", byte}, {"g", byte}, {"b", byte}, {"a", byte}};
-                                                     return object_from(rgba, {"r", "g", "b", "a"});
-                                                 }},
+                                                {"color", [] { return described(text_schema(), "#RRGGBB[AA]"); }},
                                                 {"visible", boolean_schema}};
          return object_from(fields);
      }},
@@ -278,21 +292,16 @@ constexpr DefSpec defs[] = {
          static constexpr FieldSpec fields[] = {{"name", text_schema}, {"value", [] { return def("value"); }}};
          return schema_array(object_from(fields, {"name", "value"}));
      }},
-    {"pitches",
-     [] {
-         static constexpr FieldSpec midi[] = {{"pitch", midi_schema}, {"tpc", [] { return integer(-8, 40); }}};
-         return described(schema_array(any_of({text_schema, [] { return object_from(midi, {"pitch"}); }})), "Eb4 or {pitch,tpc?}.");
-     }},
     {"op_ref", op_ref_def},
     {"selector", selector_def},
     {"ref", ref_def},
-    {"measure", ordinal_ref_def},
-    {"staff", ordinal_ref_def},
-    {"part", ordinal_ref_def},
-    {"anchor", [] { return described(any_of({ordinal_schema, ref_ref}), "An integer means bar end."); }},
+    {"measure", measure_ref_def},
+    {"ord_ref", ordinal_ref_def},
+    {"anchor", [] { return described(any_of({ordinal_schema, ref_ref}), "Int = bar end."); }},
     {"authored", authored_def},
     {"value", value_def},
     {"mix", mix_def},
+    {"export_options", export_options_schema},
 };
 
 void collect_refs(const Json &node, HashSet<loia::String> &seen) {
@@ -341,23 +350,18 @@ Json lane_content_schema() {
 
 Json lanes_schema() {
     static constexpr FieldSpec fields[] = {
-        {"measure", measure_ref},
-        {"offset", fraction_ref},
-        {"staff", ordinal_schema},
-        {"voice", voice_schema},
-        {"pitch_mode", [] { return def("pitch_mode"); }},
+        {"measure", measure_ref},         {"bar", bar_schema},     {"offset", fraction_ref},
+        {"staff", ordinal_schema},        {"voice", voice_schema}, {"pitch_mode", [] { return def("pitch_mode"); }},
         {"content", lane_content_schema},
     };
-    Json lanes = schema_array(object_from(fields, {"measure", "content"}));
+    Json lanes = schema_array(object_from(fields, {"content"}));
     json_set(lanes, "minItems", 1);
     return lanes;
 }
 
-Json part_selector_schema() { return any_of({ordinal_schema, text_schema}); }
-
 Json mix_tracks_schema() {
     static constexpr FieldSpec fields[] = {
-        {"part", [] {return def("part"); }},
+        {"part", [] { return def("ord_ref"); }},
         {"instrument_id", text_schema},
         {"chord_symbols", boolean_schema},
         {"volume_db", volume_schema},
@@ -365,14 +369,7 @@ Json mix_tracks_schema() {
         {"mute", boolean_schema},
         {"solo", boolean_schema},
     };
-    return described(schema_array(object_from(fields, {"part"})), "Defaults to the first instrument.");
-}
-
-Json grace_kind_schema() {
-    loia::Array<loia::StrView, engrave::grace_kind_tokens.size()> names{};
-    usize i = 0;
-    for (const auto &[name, kind] : engrave::grace_kind_tokens) names[i++] = name;
-    return choices(loia::Span<const loia::StrView>(names));
+    return schema_array(object_from(fields, {"part"}));
 }
 
 Json field_schema(OpFieldKind kind) {
@@ -383,9 +380,9 @@ Json field_schema(OpFieldKind kind) {
         case OpFieldKind::ANCHOR: return ref_ref();
         case OpFieldKind::ANCHOR_OR_MEASURE: return def("anchor");
         case OpFieldKind::DOM_TARGET: return any_of({ref_ref, authored_ref});
-        case OpFieldKind::PART_REF: return def("part");
+        case OpFieldKind::PART_REF:
+        case OpFieldKind::STAFF_REF: return def("ord_ref");
         case OpFieldKind::MEASURE_REF: return measure_ref();
-        case OpFieldKind::STAFF_REF: return def("staff");
         case OpFieldKind::SCORE_EXCERPT: return text_schema();
         case OpFieldKind::FRACTION: return fraction_ref();
         case OpFieldKind::TIME_SIG: return time_sig_schema();
@@ -393,12 +390,12 @@ Json field_schema(OpFieldKind kind) {
         case OpFieldKind::XML_LONG_TEXT: return text_schema();
         case OpFieldKind::LAYOUT_KIND: return choices(layout_break_kinds);
         case OpFieldKind::MEASURE_KIND: return choices(measure_kinds);
-        case OpFieldKind::GRACE_KIND: return grace_kind_schema();
         case OpFieldKind::LOCK_MODE: return enum_choices<engrave::LockSystems::Mode>();
         case OpFieldKind::BOOL: return boolean_schema();
+        case OpFieldKind::KEY_SIG: return def("key");
+        case OpFieldKind::BAR_INT: return bar_schema();
         case OpFieldKind::PITCH: return def("pitch");
         case OpFieldKind::PITCH_MODE: return def("pitch_mode");
-        case OpFieldKind::KEY_INT:
         case OpFieldKind::TPC_INT:
         case OpFieldKind::VERSE:
         case OpFieldKind::DOTS:
@@ -413,8 +410,7 @@ Json field_schema(OpFieldKind kind) {
             return out;
         }
         case OpFieldKind::UNIT_REAL: return number_range(0, 1);
-        case OpFieldKind::PITCH_LIST: return def("pitches");
-        case OpFieldKind::PART_REF_LIST: return schema_array(def("part"));
+        case OpFieldKind::PART_REF_LIST: return schema_array(def("ord_ref"));
         case OpFieldKind::INT_1_1024_LIST: return schema_array(integer(1, 1024));
         case OpFieldKind::MEASURE_GROUPS: {
             static constexpr FieldSpec range[] = {{"first", measure_ref}, {"last", measure_ref}};
@@ -496,7 +492,7 @@ Json mark_field_schema(const engrave::MarkKindSpec &kind, const engrave::MarkFie
     return out;
 }
 
-// Detailed per-kind schema returned by runtime_info(scope: "ops", op: "add_mark").
+// Detailed per-kind schema returned by runtime(scope: "ops", op: "add_mark").
 Json mark_branch(const engrave::MarkKindSpec &kind, bool line) {
     loia::JsonObject props = loia::JsonObject::sorted();
     loia::JsonArray required;
@@ -504,6 +500,7 @@ Json mark_branch(const engrave::MarkKindSpec &kind, bool line) {
     required.emplace_back("type");
     props.set("type", const_of(kind.kind));
     props.set("set", def("set"));
+    props.set("stack", described(boolean_schema(), "Keep existing singleton mark at onset (default false)."));
     if (line) {
         props.set("start", ref_ref());
         props.set("end", def("anchor"));
@@ -534,73 +531,47 @@ Json mark_schema_detailed() {
     return json_obj({{"anyOf", Json(loia::move(kinds))}});
 }
 
-// Compact two-branch schema published inside score_edit's inputSchema (point marks vs span marks).
+// Single-branch schema published inside score_edit's inputSchema (point marks use at; spans use start+end).
 Json mark_schema_compact() {
-    loia::JsonArray point_types;
-    loia::JsonArray span_types;
+    loia::JsonArray all_types;
     for (const auto &kind : engrave::mark_vocabulary()) {
         if (!is_published_mark_kind(kind)) continue;
-        if (kind.anchor_mode != engrave::MarkAnchorMode::LINE) point_types.emplace_back(kind.kind);
-        if (kind.anchor_mode != engrave::MarkAnchorMode::POINT) span_types.emplace_back(kind.kind);
+        all_types.emplace_back(kind.kind);
     }
 
-    auto enum_str = [](loia::JsonArray values, const char *desc) {
-        loia::JsonObject out = loia::JsonObject::sorted();
-        out.set("type", "string");
-        out.set("enum", Json(loia::move(values)));
-        out.set("description", desc);
-        return Json(loia::move(out));
-    };
+    loia::JsonObject type_schema = loia::JsonObject::sorted();
+    type_schema.set("type", "string");
+    type_schema.set("enum", Json(loia::move(all_types)));
+    type_schema.set("description", "Point marks use at; spans use start+end; tremolo uses at (r*) or start+end (c*).");
 
-    auto point_props = loia::JsonObject::sorted();
-    point_props.set(
-        "type", enum_str(loia::move(point_types), "Point mark kind. Use runtime_info(scope:\"ops\", op:\"add_mark\") for full tokens."));
-    point_props.set("at", described(def("anchor"), "Target ref (barline also accepts 1-based measure)."));
-    point_props.set("scope", def("scope"));
-    point_props.set("rich", described(boolean_schema(), "Text field contains engine XML markup."));
-    point_props.set("set", def("set"));
-    point_props.set("value", described(text_schema(), "dynamic: standard value (e.g. pp, mf, f, sfz)."));
-    point_props.set("custom_text", described(text_schema(), "dynamic: custom text (omit value)."));
-    point_props.set("kind",
-                    described(choices({"expression", "staff_text", "system_text", "rehearsal_mark"}), "text: kind (default staff_text)."));
-    point_props.set("text", described(text_schema(), "text/harmony: display text."));
-    point_props.set(
-        "symbol", described(text_schema(), "articulation/ornament/fermata: SMuFL name or alias (e.g. staccato, accent, trill, fermata)."));
-    point_props.set("subtype",
-                    described(text_schema(), "arpeggio/barline/tremolo: kind-specific subtype (snake_case; r-series for single tremolo)."));
-    point_props.set("clef", described(text_schema(), "clef: treble, bass, alto, tenor, treble_8vb, G, F, C3, C4, PERC, TAB, ..."));
-    loia::JsonArray point_req;
-    point_req.emplace_back("op");
-    point_req.emplace_back("type");
-    point_req.emplace_back("at");
-    Json point = op_object("add_mark", loia::move(point_props), loia::move(point_req), "Point marking (use add_lyrics for lyrics).");
-
-    auto span_props = loia::JsonObject::sorted();
-    span_props.set("type",
-                   enum_str(loia::move(span_types), "Span mark kind. Use runtime_info(scope:\"ops\", op:\"add_mark\") for full tokens."));
-    span_props.set("start", ref_ref());
-    span_props.set("end", def("anchor"));
-    span_props.set("scope", def("scope"));
-    span_props.set("rich", described(boolean_schema(), "Text fields contain engine XML markup."));
-    span_props.set("set", def("set"));
-    span_props.set("subtype", described(text_schema(),
-                                        "hairpin/glissando/trill/ottava/tremolo: kind-specific subtype (c-series for two-chord tremolo)."));
-    span_props.set("direction", described(choices({"up", "down"}), "slur: curve direction."));
-    span_props.set("niente", described(boolean_schema(), "hairpin: niente circle."));
-    span_props.set("text", described(text_schema(), "glissando: label text."));
-    span_props.set("begin_text", described(text_schema(), "hairpin/ottava/pedal/text_line: opening text."));
-    span_props.set("continue_text", described(text_schema(), "hairpin/ottava/pedal/text_line: continuation text."));
-    span_props.set("end_text", described(text_schema(), "ottava/pedal/text_line: closing text."));
-    span_props.set("begin_hook", def("hook"));
-    span_props.set("end_hook", def("hook"));
-    loia::JsonArray span_req;
-    span_req.emplace_back("op");
-    span_req.emplace_back("type");
-    span_req.emplace_back("start");
-    span_req.emplace_back("end");
-    Json span = op_object("add_mark", loia::move(span_props), loia::move(span_req), "Spanning marking.");
-
-    return json_obj({{"anyOf", json_array(loia::move(point), loia::move(span))}});
+    auto props = loia::JsonObject::sorted();
+    props.set("type", Json(loia::move(type_schema)));
+    props.set("at", def("anchor"));
+    props.set("start", ref_ref());
+    props.set("end", def("anchor"));
+    props.set("stack", described(boolean_schema(), "Stack instead of replacing."));
+    props.set("scope", def("scope"));
+    props.set("rich", boolean_schema());
+    props.set("set", def("set"));
+    props.set("value", described(text_schema(), "pp, mf, f, sfz, ..."));
+    props.set("custom_text", text_schema());
+    props.set("kind", choices({"expression", "staff_text", "system_text", "rehearsal_mark"}));
+    props.set("text", text_schema());
+    props.set("symbol", described(text_schema(), "staccato/accent/tenuto/trill/fermata or SMuFL."));
+    props.set("subtype", described(text_schema(), "crescendo/diminuendo, 8va/8vb/15ma, double/final/dashed, r8..r256/c8..c256."));
+    props.set("clef", described(text_schema(), "treble/bass/alto/tenor/G/F/C3/C4/PERC/TAB."));
+    props.set("direction", choices({"up", "down"}));
+    props.set("niente", boolean_schema());
+    props.set("begin_text", text_schema());
+    props.set("continue_text", text_schema());
+    props.set("end_text", text_schema());
+    props.set("begin_hook", def("hook"));
+    props.set("end_hook", def("hook"));
+    loia::JsonArray req;
+    req.emplace_back("op");
+    req.emplace_back("type");
+    return op_object("add_mark", loia::move(props), loia::move(req),
+                     "Point (at) or span (start+end) marking. See runtime(scope:\"ops\", op:\"add_mark\").");
 }
 
 Json spec_schema(const OpSpec &spec, bool detailed) {
@@ -652,11 +623,17 @@ Json score_create_schema() {
         {"subtitle", text_schema},
         {"composer", text_schema},
         {"lyricist", text_schema},
-        {"parts", [] { return described(schema_array(text_schema()), "Instrument IDs replacing the template parts."); }},
-        {"key", [] { return described(integer(-7, 7), "Key signature in fifths (-7 flats to +7 sharps)."); }},
+        {"parts",
+         [] {
+             return described(schema_array(text_schema()),
+                              "Instrument IDs replacing template parts (e.g. voice, piano, acoustic-guitar, electric-bass, contrabass, "
+                              "violin, cello, flute, bb-clarinet, trumpet, alto-sax, drumset).");
+         }},
+        {"key", [] { return def("key"); }},
         {"meter", time_sig_schema},
         {"tempo", [] { return described(field_schema(OpFieldKind::POSITIVE_REAL), "Initial quarter-note tempo in BPM."); }},
-        {"measures", [] { return described(integer(1, 1024), "Initial measure count."); }},
+        {"measures", [] { return described(integer(1, 1024), "Initial full measure count."); }},
+        {"pickup", [] { return described(fraction_ref(), "Optional pickup duration (e.g. \"1/4\") prepended before measures."); }},
     };
     return object_from(fields, {});
 }
@@ -668,132 +645,91 @@ Json score_close_schema() {
     return object_from(fields, {"document"});
 }
 
-Json score_outline_schema() {
-    static constexpr FieldSpec fields[] = {
-        {"document", text_schema},
-        {"expected_revision", revision_schema},
-        {"excerpt", text_schema},
-    };
-    return object_from(fields, {"document"});
-}
-
 Json query_schema() {
     static constexpr FieldSpec fields[] = {
         {"types", [] { return schema_array(text_schema()); }},
-        {"measure", [] { return described(ordinal_schema(), "1-based start measure (mutually exclusive with from_measure/to_measure)."); }},
-        {"count", [] { return described(count_schema(), "Measure count from measure."); }},
-        {"from_measure", [] { return described(text_schema(), "Start measure EID (mutually exclusive with measure/count)."); }},
-        {"to_measure", [] { return described(text_schema(), "End measure EID (mutually exclusive with measure/count)."); }},
+        {"measure", [] { return described(ordinal_schema(), "1-based physical start measure."); }},
+        {"bar", [] { return described(bar_schema(), "Printed start bar (0=pickup, 1..N)."); }},
+        {"count", count_schema},
         {"staves", [] { return schema_array(ordinal_schema()); }},
         {"voices", [] { return schema_array(voice_schema()); }},
-        {"from_tick", fraction_ref},
-        {"to_tick", fraction_ref},
         {"from_offset", fraction_ref},
         {"to_offset", fraction_ref},
         {"props", [] { return schema_array(text_schema()); }},
         {"limit", [] { return integer(1, static_cast<i64>(query_max_results)); }},
         {"cursor", [] { return integer(0, static_cast<i64>(query_max_results)); }},
     };
-    return described(object_from(fields, {}), "Offsets apply per bar. Use offsets or ticks.");
+    return described(object_from(fields, {}), "Offsets apply per bar.");
 }
 
-Json score_query_schema() {
+Json score_read_schema() {
     static constexpr FieldSpec fields[] = {
         {"document", text_schema},
-        {"expected_revision", revision_schema},
         {"mode",
          [] {
-             return described(enum_choices<detail::args_wire::QueryMode>(),
-                              "elements: filter DOM; properties: inspect one target; audio_mix: tracks & mix; lint: source lint.");
+             Json m = enum_choices<detail::args_wire::ReadMode>();
+             json_set(m, "default", "music");
+             json_set(m, "description", "music (default), outline, elements, properties, audio_mix, or styles.");
+             return m;
          }},
         {"excerpt", [] { return described(text_schema(), "Excerpt ID (omit for master; not used in properties mode)."); }},
-        {"query", [] { return described(query_schema(), "elements mode only: element filter."); }},
-        {"target", [] { return described(any_of({ref_ref, authored_ref}), "properties mode only: target element or authored child."); }},
-        {"props", [] { return described(schema_array(text_schema()), "properties mode only: property names (omit for all)."); }},
+        {"measure", [] { return described(ordinal_schema(), "music: 1-based physical start measure."); }},
+        {"bar", [] { return described(bar_schema(), "music: printed start bar (0=pickup, 1..N)."); }},
+        {"count", [] { return described(count_schema(), "music: measure count."); }},
+        {"staves", [] { return schema_array(ordinal_schema()); }},
+        {"voices", [] { return schema_array(voice_schema()); }},
+        {"format", [] { return described(enum_choices<detail::args_wire::ReadFormat>(), "music: text (default), events, or both."); }},
+        {"pitch_mode", [] { return described(enum_choices<engrave::ReadPitchMode>(), "music: concert (default), written, or both."); }},
+        {"include_ids", [] { return described(boolean_schema(), "music/outline: include element IDs."); }},
+        {"query", [] { return described(query_schema(), "elements: filter."); }},
+        {"target", [] { return described(any_of({ref_ref, authored_ref}), "properties: target EID, selector or authored child."); }},
+        {"props", [] { return described(schema_array(text_schema()), "properties: property names (omit for all)."); }},
+        {"names", [] { return described(schema_array(text_schema()), "styles: style names (omit for non-default styles)."); }},
     };
-    return object_from(fields, {"document", "mode"});
+    return object_from(fields, {"document"});
 }
 
 Json score_layout_schema() {
     static constexpr FieldSpec fields[] = {
         {"document", text_schema},
-        {"expected_revision", revision_schema},
         {"mode",
          [] {
              return described(enum_choices<detail::args_wire::LayoutMode>(),
-                              "pages: page/system breaks; boxes: geometry query; lint: geometry lint; drift: compare to checkpoint.");
+                              "pages: page/system breaks; boxes: geometry query; lint: unified lint; drift: compare to checkpoint.");
          }},
         {"excerpt", [] { return described(text_schema(), "Excerpt ID (omit for master)."); }},
-        {"query", [] { return described(query_schema(), "boxes mode only: element filter."); }},
-        {"checkpoint", [] { return described(text_schema(), "drift mode only: checkpoint name to compare against."); }},
+        {"query", [] { return described(query_schema(), "boxes: element filter."); }},
+        {"checkpoint", [] { return described(text_schema(), "drift: checkpoint name."); }},
+        {"layout", [] { return described(boolean_schema(), "lint: include geometry lint (default true; false for fast source-only)."); }},
     };
     return object_from(fields, {"document", "mode"});
 }
 
-Json score_read_music_schema() {
-    static constexpr FieldSpec fields[] = {
-        {"document", text_schema},
-        {"expected_revision", revision_schema},
-        {"excerpt", text_schema},
-        {"measure", ordinal_schema},
-        {"count", count_schema},
-        {"staves", [] { return schema_array(ordinal_schema()); }},
-        {"voices", [] { return schema_array(voice_schema()); }},
-        {"include_ids", boolean_schema},
-        {"format",
-         [] { return described(enum_choices<detail::args_wire::ReadFormat>(), "text (default): the summary; events: structured bars."); }},
-    };
-    return object_from(fields, {"document"});
-}
-
 Json edit_schema() {
     static constexpr FieldSpec fields[] = {
-        {"document", text_schema},
-        {"expected_revision", revision_schema},
-        {"excerpt", text_schema},
-        {"atomic", [] { return described(boolean_schema(), "Roll back the whole batch on any error (default true)."); }},
-        {"include_ids", [] { return described(boolean_schema(), "Return changed IDs."); }},
-        {"ops", ops_schema},
+        {"document", text_schema},       {"expected_revision", revision_schema},
+        {"excerpt", text_schema},        {"atomic", [] { return described(boolean_schema(), "Roll back on error (default true)."); }},
+        {"include_ids", boolean_schema}, {"ops", ops_schema},
     };
     return object_from(fields, {"document", "ops"});
-}
-
-Json export_track_schema() {
-    static constexpr FieldSpec fields[] = {
-        {"part", part_selector_schema},
-        {"instrument_id", text_schema},
-        {"chord_symbols", boolean_schema},
-        {"volume_db", volume_schema},
-        {"balance", balance_schema},
-        {"mute", boolean_schema},
-        {"solo", boolean_schema},
-        {"soundfont", [] { return alternatives({asset_id_schema, text_schema}, "Asset ID, or SoundFont name, path or default."); }},
-    };
-    return described(schema_array(object_from(fields, {"part"})), "Defaults to the first instrument.");
 }
 
 Json export_options_schema() {
     static constexpr FieldSpec fields[] = {
         {"native_version", [] { return described(text_schema(), "mscz/mscx: target format version (e.g. \"4.70\")."); }},
-        {"fail_on_loss",
-         [] { return described(boolean_schema(), "mscz/mscx (native_version 4.70 only): refuse export on degradation warnings."); }},
-        {"midi_expand_repeats", [] { return described(boolean_schema(), "midi: expand repeats."); }},
+        {"fail_on_loss", [] { return described(boolean_schema(), "mscz/mscx (4.70): refuse export on degradation warnings."); }},
+        {"expand_repeats", [] { return described(boolean_schema(), "midi/audio: expand repeats."); }},
         {"midi_rpns", [] { return described(boolean_schema(), "midi: emit RPN controllers."); }},
         {"first_page", [] { return described(ordinal_schema(), "pdf/svg/png: 1-based first page."); }},
-        {"last_page", [] { return described(ordinal_schema(), "pdf/svg/png: 1-based last page (defaults to last)."); }},
+        {"last_page", [] { return described(ordinal_schema(), "pdf/svg/png: 1-based last page."); }},
         {"background", [] { return described(boolean_schema(), "pdf/svg/png: draw page background."); }},
         {"dpi", [] { return described(integer(36, 1200), "png: pixels per inch (36..1200)."); }},
         {"transparent", [] { return described(boolean_schema(), "png: transparent background."); }},
         {"bitrate_kbps", [] { return described(integer(0, 512), "opus/mp3: target bitrate in kbps."); }},
         {"bit_depth",
          [] {
-             return described(choices({"float32", "16", "24", "32"}),
-                              "wav/flac: sample format (WAV defaults to float32; FLAC to 16; float32 is WAV-only).");
+             return described(choices({"float32", "16", "24", "32"}), "wav/flac: sample format (WAV default float32; FLAC default 16).");
          }},
-        {"use_repeats", [] { return described(boolean_schema(), "audio: expand repeats."); }},
-        {"master_volume_db", [] { return described(volume_schema(), "audio: master gain override in dB."); }},
-        {"master_balance", [] { return described(balance_schema(), "audio: master pan override (-1..1)."); }},
-        {"tracks", [] { return described(export_track_schema(), "audio: per-track mix and soundfont overrides."); }},
         {"reverb", [] { return described(boolean_schema(), "audio: enable reverb."); }},
         {"reverb_send", [] { return described(number_range(0, 1), "audio: reverb send level (0..1)."); }},
         {"sample_rate", [] { return described(integer(1, 384000), "audio: sample rate in Hz."); }},
@@ -805,8 +741,17 @@ Json export_options_schema() {
             if (!props.contains(key)) loia::panic("missing export option schema");
         }
     }
-    return described(object_of(loia::move(props), make_array()),
-                     "Format-specific export options. Audio options override set_mix defaults when present.");
+    return described(object_of(loia::move(props), make_array()), "Format-specific options. Configure audio mix via score_edit(set_mix).");
+}
+
+Json export_output_item_schema() {
+    static constexpr FieldSpec fields[] = {
+        {"format", enum_choices<detail::ExportFormatWire>},
+        {"path", text_schema},
+        {"excerpt", text_schema},
+        {"options", [] { return def("export_options"); }},
+    };
+    return object_from(fields, {"format", "path"});
 }
 
 Json score_export_schema() {
@@ -814,19 +759,42 @@ Json score_export_schema() {
         {"document", text_schema},
         {"expected_revision", revision_schema},
         {"format", enum_choices<detail::ExportFormatWire>},
-        {"path", [] { return described(text_schema(), "Output file path (or output directory for png/svg)."); }},
+        {"path", [] { return described(text_schema(), "Output file path (or directory / single-page .png/.svg path)."); }},
         {"excerpt", [] { return described(text_schema(), "Excerpt ID (omit for master)."); }},
-        {"options", export_options_schema},
+        {"options", [] { return def("export_options"); }},
+        {"outputs",
+         [] {
+             Json out = schema_array(export_output_item_schema());
+             json_set(out, "minItems", 1);
+             json_set(out, "maxItems", 16);
+             json_set(out, "description", "Batch outputs (mutually exclusive with top-level format/path/options).");
+             return out;
+         }},
     };
-    return object_from(fields, {"document", "format", "path"});
+    return object_from(fields, {"document"});
 }
 
-Json runtime_info_schema() {
+Json runtime_schema() {
     static constexpr FieldSpec fields[] = {
-        {"scope", [] { return described(enum_choices<detail::args_wire::RuntimeScope>(), "Catalogue section (default overview)."); }},
-        {"query", [] { return described(text_schema(), "Case-insensitive name filter."); }},
+        {"scope",
+         [] {
+             Json s = enum_choices<detail::args_wire::RuntimeScope>();
+             json_set(s, "default", "overview");
+             json_set(
+                 s, "description",
+                 "overview (default), templates, instruments, types, type, styles, ops, or configure (implied by add_font/soundfonts).");
+             return s;
+         }},
+        {"query", [] { return described(text_schema(), "Case-insensitive filter."); }},
         {"type", [] { return described(text_schema(), "Element type name (required with scope type)."); }},
         {"op", [] { return described(text_schema(), "Operation name filter (optional with scope ops)."); }},
+        {"include_drums", [] { return described(boolean_schema(), "instruments: include drum kit maps for multi-match results."); }},
+        {"add_font", [] { return described(text_schema(), "configure: add text font file for every document."); }},
+        {"soundfonts",
+         [] {
+             return described(schema_array(any_of({asset_id_schema, text_schema})),
+                              "configure: ordered SoundFonts or default. Empty disables audio.");
+         }},
     };
     return object_from(fields, {});
 }
@@ -845,17 +813,6 @@ Json checkpoint_schema() {
     return object_from(fields, {"document", "action"});
 }
 
-Json runtime_configure_schema() {
-    static constexpr FieldSpec fields[] = {
-        {"add_font", [] { return described(text_schema(), "A text font file for every document."); }},
-        {"soundfonts",
-         [] {
-             return described(schema_array(any_of({asset_id_schema, text_schema})), "Ordered SoundFonts or default. Empty disables audio.");
-         }},
-    };
-    return object_from(fields, {});
-}
-
 [[gnu::noinline]] Json build_tool(const ToolDef &tool) {
     loia::JsonObject annotations = loia::JsonObject::sorted();
     annotations.set("readOnlyHint", tool.read);
@@ -866,7 +823,7 @@ Json runtime_configure_schema() {
     loia::JsonObject entry = loia::JsonObject::sorted();
     entry.set("name", tool.name);
     entry.set("description", tool.description);
-    entry.set("inputSchema", with_defs(tool.schema(), loia::StrView(tool.name) == "score_query"));
+    entry.set("inputSchema", with_defs(tool.schema(), loia::StrView(tool.name) == "score_read"));
     entry.set("annotations", Json(loia::move(annotations)));
     return Json(loia::move(entry));
 }
@@ -878,22 +835,21 @@ Json op_schema(const OpSpec &spec) { return with_defs(spec_schema(spec, true)); 
 Json declared_tools() {
     static constexpr ToolDef tools[] = {
         {"score_open", "Open one path or base64 data and return its document handle and outline.", score_open_schema, false, false},
-        {"score_create", "Create a score from a template. The default is Treble_Clef.", score_create_schema, false, false},
-        {"score_close", "Release this document and its checkpoints.", score_close_schema, false, true},
-        {"score_outline", "Read score metadata, staves, measures, signatures and saved checkpoints.", score_outline_schema, true, false},
-        {"score_query", "Read source elements, properties, mix and tracks, or source lint without layout.", score_query_schema, true,
-         false},
-        {"score_layout", "Read pages and systems, element boxes, geometry lint or drift from a checkpoint.", score_layout_schema, true,
-         false},
-        {"score_read_music", "Read bars up to 32 KiB. Resume with measure=next_measure.", score_read_music_schema, true, false},
+        {"score_create", "Create a score from a template (default Treble_Clef) with optional parts, key, meter, tempo, measures, pickup.",
+         score_create_schema, false, false},
+        {"score_read", "Read music (default), outline, elements, properties, audio_mix, or styles.", score_read_schema, true, false},
+        {"score_layout", "Read pages/systems, element boxes, unified lint (layout:false for source-only), or checkpoint drift.",
+         score_layout_schema, true, false},
         {"score_edit",
-         "Atomic music and DOM edits. Numbers are 1-based and resolve live. Use zero-based {from_op,item} for earlier creations.",
+         "Atomic music and DOM edits. Physical measures/staves/voices/parts/notes are 1-based; printed bar is 0 (pickup) or 1..N. "
+         "Use {from_op,item} (0-based) for earlier creations.",
          edit_schema, false, true},
-        {"score_export", "Write a score, image, audio file or position map. PNG and SVG paths name directories of page files.",
-         score_export_schema, false, true},
-        {"runtime_info", "Inspect capabilities, limits, open documents, assets and engine catalogues.", runtime_info_schema, true, false},
         {"score_checkpoint", "Save, restore, drop or list named in-memory snapshots.", checkpoint_schema, false, true},
-        {"runtime_configure", "Add a font or replace the ordered SoundFont list.", runtime_configure_schema, false, true},
+        {"score_export", "Write one or batch outputs (score, PDF/PNG/SVG, audio, positions). PNG/SVG take a directory or single-page file.",
+         score_export_schema, false, true},
+        {"score_close", "Release this document and its checkpoints.", score_close_schema, false, true},
+        {"runtime", "Inspect runtime overview, templates, instruments, types, styles, edit ops, or configure fonts/soundfonts.",
+         runtime_schema, false, false},
     };
     loia::JsonArray items;
     items.reserve(sizeof(tools) / sizeof(tools[0]));

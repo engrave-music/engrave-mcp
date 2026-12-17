@@ -52,6 +52,7 @@ namespace music::api {
 namespace {
 using detail::ExportFormatWire;
 using detail::ExportOptionsWire;
+using detail::ExportOutputItemWire;
 using detail::host_error;
 using detail::invalid_error;
 using detail::ScoreExportWire;
@@ -169,79 +170,66 @@ loia::Optional<engrave::AudioFormat> audio_format(ExportFormatWire fmt) noexcept
     }
 }
 
-Result<void> check_export_options_for_format(loia::JsonRef options, const ExportOptionsWire &opts, ExportFormatWire fmt) {
+Result<void> check_export_options_for_format(loia::JsonRef options, const ExportOptionsWire &opts, ExportFormatWire fmt,
+                                             loia::StrView prefix = "options") {
     const auto &capabilities = detail::export_capabilities(fmt);
     for (const auto &[name, value] : options.members()) {
         // The wire codec treats null optional fields as omitted.
         if (!value.is_null() && !capabilities.allows(name.view())) {
             return loia::Unexpected(invalid_error(
-                loia::format("options.{}: unsupported for {}; expected a format-specific option", name.view(), json_enum_name(fmt))));
+                loia::format("{}.{}: unsupported for {}; expected a format-specific option", prefix, name.view(), json_enum_name(fmt))));
         }
     }
     if (opts.fail_on_loss.has_value() && (!opts.native_version || *opts.native_version != "4.70")) {
-        return loia::Unexpected(invalid_error("options.fail_on_loss: expected options.native_version to be 4.70"));
+        return loia::Unexpected(invalid_error(loia::format("{}.fail_on_loss: expected {}.native_version to be 4.70", prefix, prefix)));
     }
     return {};
 }
 
-Result<void> resolve_audio_overrides(engrave::Document &document, engrave::AudioOptions &options, loia::Span<const TrackWire> overrides) {
-    if (overrides.empty()) return {};
-    const auto tracks = document.audio_tracks(options.score);
-    if (!tracks) return loia::Unexpected(api_error(tracks.error()));
-    options.tracks.reserve(overrides.size());
-    for (usize i = 0; i < overrides.size(); ++i) {
-        const auto &t = overrides[i];
-        const auto path = loia::format("options.tracks[{}]", i);
-        auto ref = resolve_track(*tracks, t, path);
-        if (!ref) return loia::Unexpected(loia::move(ref.error()));
-        if (loia::any_of(options.tracks.begin(), options.tracks.end(), [&](const auto &other) { return other.track == *ref; })) {
-            return loia::Unexpected(invalid_error(loia::format("{}: duplicate audio track", path)));
-        }
-        auto &track = options.tracks.emplace_back();
-        track.track = loia::move(*ref);
-        track.gain_db = t.volume_db;
-        track.pan = t.balance;
-        track.mute = t.mute;
-        track.solo = t.solo;
-        if (const auto *id = t.soundfont ? loia::get_if<u64>(&*t.soundfont) : nullptr) {
-            track.soundfont = engrave::AssetRef{engrave::AssetId{*id}};
-        } else if (t.soundfont) {
-            track.soundfont = engrave::AssetRef{loia::get<loia::String>(*t.soundfont)};
-        }
+bool has_extension_ci(loia::StrView path, loia::StrView ext) noexcept {
+    if (path.size() <= ext.size()) return false;
+    if (path.back() == '/' || path.back() == '\\') return false;
+    const auto tail = path.substr(path.size() - ext.size());
+    for (usize i = 0; i < ext.size(); ++i) {
+        if (loia::to_ascii_lower(tail[i]) != ext[i]) return false;
     }
-    return {};
+    return true;
 }
-} // namespace
 
-Result<ExportRequest> decode_export(const Json &j) {
+Result<ExportRequest> build_export_item(loia::StrView document, loia::Optional<u64> expected_revision, ExportFormatWire fmt,
+                                        loia::String path, loia::Optional<engrave::ElementId> excerpt,
+                                        const loia::Optional<ExportOptionsWire> &opts_opt, loia::JsonRef opts_json,
+                                        loia::StrView opts_prefix) {
     auto destination_error = [&](HostError error) -> Result<ExportRequest> {
-        if (const auto p = j["path"].try_str()) {
-            error.message = destination_message(*p, error.message);
-        }
+        error.message = destination_message(path, error.message);
         return loia::Unexpected(loia::move(error));
     };
-    auto parsed = loia::from_json_dom<ScoreExportWire>(j);
-    if (!parsed) return destination_error(detail::decode_error(parsed.error()));
-    auto &wire = *parsed;
-
     ExportRequest result;
-    result.document = loia::move(wire.document);
-    if (wire.expected_revision.has_value()) result.expected_revision = wire.expected_revision.value().value;
+    result.document.assign(document);
+    result.expected_revision = expected_revision;
+    result.format_name.assign(json_enum_name(fmt));
 
-    const auto fmt = wire.format;
-    result.destination.directory = fmt == ExportFormatWire::PNG || fmt == ExportFormatWire::SVG;
-    if (!loia::path::is_valid_utf8(wire.path)) return destination_error(invalid_error("path is not valid UTF-8"));
-    result.destination.path = wire.path;
-    result.destination.requested_path = loia::move(wire.path);
-    if (result.destination.path.empty()) return destination_error(invalid_error("destination path is empty"));
+    if (!loia::path::is_valid_utf8(path)) return destination_error(invalid_error("path is not valid UTF-8"));
+    if (path.empty()) return destination_error(invalid_error("destination path is empty"));
+    const bool is_png = fmt == ExportFormatWire::PNG;
+    const bool is_svg = fmt == ExportFormatWire::SVG;
+    if (is_png || is_svg) {
+        const bool single_file = has_extension_ci(path, is_png ? ".png" : ".svg");
+        result.destination.single_page_file = single_file;
+        result.destination.directory = !single_file;
+    }
+    result.destination.path = path;
+    result.destination.requested_path = loia::move(path);
 
-    ExportOptionsWire *opts = wire.options ? &*wire.options : nullptr;
+    const ExportOptionsWire *opts = opts_opt ? &*opts_opt : nullptr;
     if (opts) {
-        if (auto ok = check_export_options_for_format(j["options"], *opts, fmt); !ok) return destination_error(loia::move(ok.error()));
+        if (auto ok = check_export_options_for_format(opts_json, *opts, fmt, opts_prefix); !ok) {
+            return destination_error(loia::move(ok.error()));
+        }
     }
 
     engrave::ScoreSel selection{};
-    if (wire.excerpt.has_value()) selection.excerpt = wire.excerpt.value();
+    if (excerpt.has_value()) selection.excerpt = *excerpt;
 
     if (const auto score_fmt = score_format(fmt)) {
         result.kind = ExportKind::SCORE;
@@ -249,7 +237,7 @@ Result<ExportRequest> decode_export(const Json &j) {
         o.score = selection;
         o.format = *score_fmt;
         if (opts) {
-            if (opts->midi_expand_repeats.has_value()) o.midi_expand_repeats = opts->midi_expand_repeats.value();
+            if (opts->expand_repeats.has_value()) o.midi_expand_repeats = opts->expand_repeats.value();
             if (opts->midi_rpns.has_value()) o.midi_rpns = opts->midi_rpns.value();
             if (opts->native_version.has_value()) o.native_version = opts->native_version.value();
             if (opts->fail_on_loss.has_value()) o.fail_on_loss = opts->fail_on_loss.value();
@@ -282,13 +270,10 @@ Result<ExportRequest> decode_export(const Json &j) {
         if (opts) {
             if (opts->bitrate_kbps.has_value()) o.bitrate_kbps = opts->bitrate_kbps.value();
             if (opts->bit_depth.has_value()) o.bit_depth = opts->bit_depth->value;
-            if (opts->use_repeats.has_value()) o.use_repeats = opts->use_repeats.value();
+            if (opts->expand_repeats.has_value()) o.use_repeats = opts->expand_repeats.value();
             if (opts->reverb.has_value()) o.reverb = opts->reverb.value();
             if (opts->reverb_send.has_value()) o.reverb_send = opts->reverb_send.value();
             if (opts->sample_rate.has_value()) o.sample_rate = opts->sample_rate.value();
-            if (opts->master_volume_db.has_value()) o.master_volume_db = opts->master_volume_db.value();
-            if (opts->master_balance.has_value()) o.master_balance = opts->master_balance.value();
-            if (opts->tracks) result.audio_tracks = loia::move(*opts->tracks);
         }
     } else {
         result.kind = ExportKind::POSITIONS;
@@ -296,6 +281,54 @@ Result<ExportRequest> decode_export(const Json &j) {
         result.position_kind = fmt == ExportFormatWire::MEASURE_POSITIONS ? engrave::PositionKind::MEASURE : engrave::PositionKind::SEGMENT;
     }
     return result;
+}
+} // namespace
+
+Result<ExportBatchRequest> decode_export_batch(const Json &j) {
+    auto destination_error = [&](HostError error) -> Result<ExportBatchRequest> {
+        if (const auto p = j["path"].try_str()) {
+            error.message = destination_message(*p, error.message);
+        }
+        return loia::Unexpected(loia::move(error));
+    };
+    auto parsed = loia::from_json_dom<ScoreExportWire>(j);
+    if (!parsed) return destination_error(detail::decode_error(parsed.error()));
+    auto &wire = *parsed;
+
+    ExportBatchRequest batch;
+    batch.document = loia::move(wire.document);
+    if (wire.expected_revision.has_value()) batch.expected_revision = wire.expected_revision.value().value;
+
+    if (wire.outputs.has_value()) {
+        batch.batch = true;
+        const auto raw_outputs = j["outputs"].elements();
+        batch.items.reserve(wire.outputs->size());
+        for (usize i = 0; i < wire.outputs->size(); ++i) {
+            auto &item = (*wire.outputs)[i];
+            const auto excerpt = item.excerpt.has_value() ? item.excerpt : wire.excerpt;
+            const loia::JsonRef opts_json = i < raw_outputs.size() ? raw_outputs[i]["options"] : loia::JsonRef{};
+            auto built = build_export_item(batch.document, batch.expected_revision, item.format, loia::move(item.path), excerpt,
+                                           item.options, opts_json, loia::format("outputs[{}].options", i));
+            if (!built) return loia::Unexpected(loia::move(built.error()));
+            batch.items.push_back(loia::move(*built));
+        }
+        return batch;
+    }
+
+    auto single = build_export_item(batch.document, batch.expected_revision, *wire.format, loia::move(*wire.path), wire.excerpt,
+                                    wire.options, j["options"], "options");
+    if (!single) return loia::Unexpected(loia::move(single.error()));
+    batch.items.push_back(loia::move(*single));
+    return batch;
+}
+
+Result<ExportRequest> decode_export(const Json &j) {
+    auto batch = decode_export_batch(j);
+    if (!batch) return loia::Unexpected(loia::move(batch.error()));
+    if (batch->batch || batch->items.empty()) {
+        return loia::Unexpected(invalid_error("outputs: batch export requires decode_export_batch"));
+    }
+    return loia::move(batch->items[0]);
 }
 
 Json encode(const Artifact &artifact) {
@@ -543,6 +576,28 @@ struct ExportContext {
         return test_deadline || cancelled() || ExportTiming::Clock::now() - submitted >= limits.deadline;
     }
 
+    // Purge stale page-*.svg / page-*.png files in target directory after publishing new pages.
+    void purge_stale_pages() const {
+        if (!request.destination.directory || request.kind != ExportKind::RENDER) return;
+        const bool png = request.render_options.format == engrave::RenderFormat::PNG;
+        const bool svg = request.render_options.format == engrave::RenderFormat::SVG;
+        if (!png && !svg) return;
+        const loia::StrView ext = png ? ".png" : ".svg";
+        HashSet<loia::String> written_names;
+        for (const auto &a : artifacts) {
+            written_names.insert(loia::String(loia::path::filename(a.path)));
+        }
+        auto entries = loia::fs::list_directory(destination);
+        if (!entries) return;
+        for (const auto &entry : *entries) {
+            if (entry.symlink_type != loia::fs::FileType::Regular) continue;
+            const auto name = loia::path::filename(entry.path);
+            if (!name.starts_with("page-") || !has_extension_ci(name, ext)) continue;
+            if (written_names.contains(loia::String(name))) continue;
+            loia::ignore = loia::fs::remove(entry.path);
+        }
+    }
+
     Result<Json> publish(u64 source_revision, FnRef<bool()> cancelled, ExportTiming &timing,
                          loia::Optional<BeginPublication> begin_publication, loia::Vec<loia::String> *visible_paths) {
         // Preflight both complete and worst-case partial reports before any rename.
@@ -629,9 +684,238 @@ struct ExportContext {
             if (!published) return fail(host_error(HostErrorCode::IO, published.error().io.message), cancelled);
             timing.add("publish", start);
         }
+        purge_stale_pages();
         return success;
     }
 };
+
+Result<void> stage_non_audio(ExportContext &context, engrave::Document &document, FnRef<bool()> cancelled, ExportTiming &timing) {
+    if (auto ok = context.stage(cancelled); !ok) return loia::Unexpected(loia::move(ok.error()));
+    auto fail = [&](HostError error) { return context.fail(loia::move(error), cancelled); };
+    auto write = [&](loia::StrView name, loia::StrView mime, loia::Span<const u8> bytes) {
+        return context.write(name, mime, bytes, cancelled, timing);
+    };
+    const auto poll = [&] { return context.poll(cancelled); };
+    engrave::CaptureOptions capture;
+    capture.max_bytes = context.limits.output_bytes;
+    capture.cancelled = engrave::FnRef<bool()>(poll);
+    if (context.request.kind == ExportKind::SCORE) {
+        auto start = ExportTiming::Clock::now();
+        auto options = context.request.score_options;
+        options.capture = capture;
+        auto output = document.export_score_with_warnings(options);
+        if (!output) {
+            auto error = api_error(output.error());
+            if (output.error().reason == engrave::Reason::EXPORT_LOSSY_REFUSED) {
+                error.message = "4.70 export refused because fail_on_loss is set";
+            }
+            return fail(loia::move(error));
+        }
+        timing.add("engine_call", start);
+        context.warnings = loia::move(output->warnings);
+        context.archive = loia::move(output->archive);
+        const char *mime = "audio/midi";
+        switch (options.format) {
+            case engrave::Format::MSCX: mime = "application/vnd.musescore.mscx+xml"; break;
+            case engrave::Format::MSCZ: mime = "application/vnd.musescore"; break;
+            case engrave::Format::MUSIC_XML: mime = "application/vnd.recordare.musicxml+xml"; break;
+            case engrave::Format::MXL: mime = "application/vnd.recordare.musicxml"; break;
+            default: break;
+        }
+        if (auto ok = write("output", mime, output->bytes); !ok) return fail(loia::move(ok.error()));
+    } else if (context.request.kind == ExportKind::POSITIONS) {
+        auto start = ExportTiming::Clock::now();
+        auto positions = document.positions(context.request.position_kind, context.request.position_score, capture);
+        if (!positions) return fail(api_error(positions.error()));
+        timing.add("engine_call", start);
+        start = ExportTiming::Clock::now();
+        auto bytes = position_json(*positions, capture);
+        if (!bytes) return fail(loia::move(bytes.error()));
+        timing.add("encode_write", start);
+        if (auto ok = write("output", "application/json", *bytes); !ok) return fail(loia::move(ok.error()));
+    } else {
+        auto start = ExportTiming::Clock::now();
+        auto count_res = document.page_count(context.request.render_options.score);
+        if (!count_res) return fail(api_error(count_res.error()));
+        const auto count = *count_res;
+        auto options = context.request.render_options;
+        options.cancelled = capture.cancelled;
+        const auto last = options.last_page < 0 ? count - 1 : options.last_page;
+        if (options.first_page >= count || last >= count) {
+            return fail(invalid_error(loia::format("render page range is outside the score ({} pages)", count)));
+        }
+        const i64 page_total = static_cast<i64>(last) - options.first_page + 1;
+        if (page_total > render_max_pages) {
+            return fail(host_error(HostErrorCode::RESOURCE_LIMIT, "too many output pages"));
+        }
+        timing.add("engine_call", start);
+        if (options.format == engrave::RenderFormat::PDF) {
+            if (auto ok = context.check(cancelled); !ok) return fail(loia::move(ok.error()));
+            start = ExportTiming::Clock::now();
+            options.max_bytes = context.limits.output_bytes - context.total;
+            auto output = document.render(options);
+            if (!output) return fail(api_error(output.error()));
+            timing.add("engine_call", start);
+            if (auto ok = write("output", "application/pdf", output->document); !ok) return fail(loia::move(ok.error()));
+        } else if (context.request.destination.single_page_file) {
+            const bool png = options.format == engrave::RenderFormat::PNG;
+            if (page_total != 1) {
+                return fail(invalid_error(loia::format(
+                    "single-file {} path requires a 1-page render (got {} pages; pass a directory path or first_page/last_page)",
+                    png ? ".png" : ".svg", page_total)));
+            }
+            if (auto ok = context.check(cancelled); !ok) return fail(loia::move(ok.error()));
+            start = ExportTiming::Clock::now();
+            options.last_page = options.first_page;
+            options.max_bytes = context.limits.output_bytes - context.total;
+            auto output = document.render(options);
+            if (!output) return fail(api_error(output.error()));
+            timing.add("engine_call", start);
+            if (output->pages.size() != 1) {
+                return fail(host_error(HostErrorCode::ENGINE_FAILURE, "renderer returned invalid page count"));
+            }
+            if (auto ok = write("output", png ? "image/png" : "image/svg+xml", output->pages[0]); !ok) {
+                return fail(loia::move(ok.error()));
+            }
+        } else {
+            const bool png = options.format == engrave::RenderFormat::PNG;
+            const i32 batch = png ? png_batch_pages : 1;
+            for (auto page = options.first_page; page <= last; page += batch) {
+                if (auto ok = context.check(cancelled); !ok) return fail(loia::move(ok.error()));
+                start = ExportTiming::Clock::now();
+                options.first_page = page;
+                options.last_page = loia::min(last, page + batch - 1);
+                options.max_bytes = context.limits.output_bytes - context.total;
+                auto output = document.render(options);
+                if (!output) return fail(api_error(output.error()));
+                timing.add("engine_call", start);
+                if (output->pages.size() != static_cast<usize>(options.last_page - page + 1)) {
+                    return fail(host_error(HostErrorCode::ENGINE_FAILURE, "renderer returned invalid page count"));
+                }
+                for (usize i = 0; i < output->pages.size(); ++i) {
+                    const auto page_number = page + static_cast<i32>(i) + 1;
+                    const auto name = loia::format("page-{:04d}{}", page_number, png ? ".png" : ".svg");
+                    if (auto ok = write(name, png ? "image/png" : "image/svg+xml", output->pages[i]); !ok) {
+                        return fail(loia::move(ok.error()));
+                    }
+                    loia::Vec<u8>().swap(output->pages[i]);
+                }
+            }
+        }
+    }
+    return {};
+}
+
+Result<Json> publish_batch_contexts(loia::Vec<loia::Box<ExportContext>> &contexts, u64 source_revision, PublicationFrame frame,
+                                    const ExportLimits &limits, loia::TimePoint submitted, FnRef<bool()> cancelled, ExportTiming &timing,
+                                    loia::Optional<BeginPublication> begin_publication, loia::Vec<loia::String> *visible_paths) {
+    const bool hooks = test_hooks_enabled();
+    Json all_artifacts = make_array();
+    Json all_warnings = make_array();
+    Json outputs_arr = make_array();
+    usize total_staged = 0;
+    for (auto &ctx_box : contexts) {
+        auto &ctx = *ctx_box;
+        Json item_artifacts = make_array();
+        for (const auto &file : ctx.staged) {
+            if (auto ok = ctx.validate_report_path(file.artifact.path); !ok) return ctx.fail(loia::move(ok.error()), cancelled);
+            Json encoded = encode(file.artifact);
+            json_push(item_artifacts, encoded);
+            json_push(all_artifacts, loia::move(encoded));
+            ++total_staged;
+        }
+        Json item_warnings = encode(ctx.warnings);
+        for (const auto &w : item_warnings.elements()) json_push(all_warnings, w);
+        Json item_obj = json_obj({{"format", ctx.request.format_name},
+                                  {"path", detail::path_text(ctx.destination)},
+                                  {"artifacts", loia::move(item_artifacts)},
+                                  {"export_warnings", loia::move(item_warnings)}});
+        if (!ctx.archive.empty()) json_set(item_obj, "archive", loia::to_json_dom(ctx.archive));
+        json_push(outputs_arr, loia::move(item_obj));
+    }
+    const auto revision = loia::format("{}", source_revision);
+    Json success = json_obj({{"ok", true},
+                             {"source_revision", revision},
+                             {"outputs", loia::move(outputs_arr)},
+                             {"artifacts", loia::move(all_artifacts)},
+                             {"export_warnings", loia::move(all_warnings)}});
+    const auto report_start = ExportTiming::Clock::now();
+    const auto bounds = export_report_bounds(success, frame);
+    const auto report_bytes = bounds.wire_limit();
+    timing.add("report_preflight", report_start);
+    usize report_limit = transport_response_limit;
+    if (hooks) {
+        if (const auto limit = loia::env::get("ENGRAVE_MCP_TEST_REPORT_LIMIT")) {
+            if (const auto parsed = loia::from_chars<usize>(*limit)) report_limit = *parsed;
+        }
+        loia::eprintln("PUBLICATION_REPORT_BOUND {}", report_bytes);
+    }
+    if (report_bytes > report_limit) {
+        return loia::Unexpected(host_error(HostErrorCode::RESOURCE_LIMIT, "export artifact report exceeds transport budget"));
+    }
+    if (cancelled()) return loia::Unexpected(host_error(HostErrorCode::CANCELLED, "live export cancelled"));
+    if (ExportTiming::Clock::now() - submitted >= limits.deadline) {
+        return loia::Unexpected(host_error(HostErrorCode::DEADLINE_EXCEEDED, "export deadline exceeded"));
+    }
+    loia::Vec<loia::String> prepared_paths;
+    if (visible_paths) {
+        if (!visible_paths->try_reserve(total_staged) || !prepared_paths.try_reserve(total_staged)) {
+            return loia::Unexpected(host_error(HostErrorCode::RESOURCE_LIMIT, "insufficient memory to reserve artifact path table"));
+        }
+        for (const auto &ctx_box : contexts) {
+            for (const auto &file : ctx_box->staged) {
+                loia::ignore = prepared_paths.try_push_back(detail::path_text(file.artifact.path));
+            }
+        }
+    }
+    for (auto &ctx_box : contexts) {
+        ctx_box->external_visible_paths = visible_paths != nullptr;
+        if (!ctx_box->artifacts.try_reserve(ctx_box->staged.size())) {
+            return loia::Unexpected(host_error(HostErrorCode::RESOURCE_LIMIT, "insufficient memory to reserve artifact table"));
+        }
+    }
+    if (begin_publication) {
+        const auto admitted =
+            (*begin_publication)([&] { return ExportTiming::Clock::now() - submitted >= limits.deadline; }, success, bounds);
+        if (admitted == PublicationAdmission::CANCELLED) {
+            return loia::Unexpected(host_error(HostErrorCode::CANCELLED, "export cancelled before publication"));
+        }
+        if (admitted == PublicationAdmission::DEADLINE_EXCEEDED) {
+            return loia::Unexpected(host_error(HostErrorCode::DEADLINE_EXCEEDED, "export deadline exceeded"));
+        }
+        if (admitted == PublicationAdmission::PREPARE_FAILED) {
+            return loia::Unexpected(host_error(HostErrorCode::RESOURCE_LIMIT, "insufficient memory to prepare export report"));
+        }
+    }
+    usize published_idx = 0;
+    loia::Vec<loia::String> local_visible;
+    for (auto &ctx_box : contexts) {
+        auto &ctx = *ctx_box;
+        for (auto &file : ctx.staged) {
+            auto start = ExportTiming::Clock::now();
+            auto published = publish_output(file.source, file.artifact.path, [&]() -> loia::IoResult<void> {
+                static_assert(loia::is_nothrow_move_constructible_v<Artifact>);
+                const auto idx = published_idx++;
+                if (visible_paths) {
+                    visible_paths->push_back(loia::move(prepared_paths[idx]));
+                } else {
+                    local_visible.push_back(detail::path_text(file.artifact.path));
+                }
+                ctx.artifacts.push_back(loia::move(file.artifact));
+                return {};
+            });
+            if (!published) {
+                auto err =
+                    with_destination(host_error(HostErrorCode::IO, published.error().io.message), ctx.request.destination.requested_path);
+                if (!visible_paths) err.published_artifacts = loia::move(local_visible);
+                return loia::Unexpected(loia::move(err));
+            }
+            timing.add("publish", start);
+        }
+        ctx.purge_stale_pages();
+    }
+    return success;
+}
 
 const char *audio_mime(engrave::AudioFormat format) {
     switch (format) {
@@ -671,9 +955,6 @@ Result<PreparedAudioExport> prepare_audio_export(engrave::Document &document, co
     if (auto ok = context.stage(cancelled); !ok) return loia::Unexpected(loia::move(ok.error()));
     const auto start = ExportTiming::Clock::now();
     auto options = loia::move(context.request.audio_options);
-    if (auto ok = resolve_audio_overrides(document, options, context.request.audio_tracks); !ok) {
-        return context.fail(loia::move(ok.error()), cancelled);
-    }
     if (options.sample_rate && options.sample_rate != runtime.audio_sample_rate) {
         return context.fail(host_error(HostErrorCode::UNSUPPORTED, "audio sample rate differs from the engine rate"), cancelled);
     }
@@ -691,7 +972,7 @@ Result<PreparedAudioExport> prepare_audio_export(engrave::Document &document, co
     auto prepared = document.prepare_audio(options);
     if (!prepared) {
         auto error = api_error(prepared.error());
-        if (prepared.error().reason == engrave::Reason::ASSET_UNKNOWN) error.message += "; call runtime_configure";
+        if (prepared.error().reason == engrave::Reason::ASSET_UNKNOWN) error.message += "; call runtime(scope:\"configure\")";
         return context.fail(loia::move(error), cancelled);
     }
     state->source_revision = prepared->source_revision();
@@ -739,99 +1020,137 @@ Result<Json> live_export(engrave::Document &document, const ExportRequest &reque
         return finish_audio_export(loia::move(*prepared), cancelled, timing, begin_publication, visible_paths);
     }
     ExportContext context(request, limits, submitted);
-    if (auto ok = context.stage(cancelled); !ok) return loia::Unexpected(loia::move(ok.error()));
-    auto fail = [&](HostError error) { return context.fail(loia::move(error), cancelled); };
-    auto write = [&](loia::StrView name, loia::StrView mime, loia::Span<const u8> bytes) {
-        return context.write(name, mime, bytes, cancelled, timing);
-    };
-    const auto poll = [&] { return context.poll(cancelled); };
-    engrave::CaptureOptions capture;
-    capture.max_bytes = limits.output_bytes;
-    capture.cancelled = engrave::FnRef<bool()>(poll);
-    if (request.kind == ExportKind::SCORE) {
-        auto start = ExportTiming::Clock::now();
-        auto options = request.score_options;
-        options.capture = capture;
-        auto output = document.export_score_with_warnings(options);
-        if (!output) {
-            auto error = api_error(output.error());
-            if (output.error().reason == engrave::Reason::EXPORT_LOSSY_REFUSED) {
-                error.message = "4.70 export refused because fail_on_loss is set";
-            }
-            return fail(loia::move(error));
-        }
-        timing.add("engine_call", start);
-        context.warnings = loia::move(output->warnings);
-        context.archive = loia::move(output->archive);
-        const char *mime = "audio/midi";
-        switch (options.format) {
-            case engrave::Format::MSCX: mime = "application/vnd.musescore.mscx+xml"; break;
-            case engrave::Format::MSCZ: mime = "application/vnd.musescore"; break;
-            case engrave::Format::MUSIC_XML: mime = "application/vnd.recordare.musicxml+xml"; break;
-            case engrave::Format::MXL: mime = "application/vnd.recordare.musicxml"; break;
-            default: break;
-        }
-        if (auto ok = write("output", mime, output->bytes); !ok) return fail(loia::move(ok.error()));
-    } else if (request.kind == ExportKind::POSITIONS) {
-        auto start = ExportTiming::Clock::now();
-        auto positions = document.positions(request.position_kind, request.position_score, capture);
-        if (!positions) return fail(api_error(positions.error()));
-        timing.add("engine_call", start);
-        start = ExportTiming::Clock::now();
-        auto bytes = position_json(*positions, capture);
-        if (!bytes) return fail(loia::move(bytes.error()));
-        timing.add("encode_write", start);
-        if (auto ok = write("output", "application/json", *bytes); !ok) return fail(loia::move(ok.error()));
-    } else {
-        auto start = ExportTiming::Clock::now();
-        auto count_res = document.page_count(request.render_options.score);
-        if (!count_res) return fail(api_error(count_res.error()));
-        const auto count = *count_res;
-        auto options = request.render_options;
-        options.cancelled = capture.cancelled;
-        const auto last = options.last_page < 0 ? count - 1 : options.last_page;
-        if (options.first_page >= count || last >= count) {
-            return fail(invalid_error(loia::format("render page range is outside the score ({} pages)", count)));
-        }
-        if (static_cast<i64>(last) - options.first_page + 1 > render_max_pages) {
-            return fail(host_error(HostErrorCode::RESOURCE_LIMIT, "too many output pages"));
-        }
-        timing.add("engine_call", start);
-        if (options.format == engrave::RenderFormat::PDF) {
-            if (auto ok = context.check(cancelled); !ok) return fail(loia::move(ok.error()));
-            start = ExportTiming::Clock::now();
-            options.max_bytes = limits.output_bytes - context.total;
-            auto output = document.render(options);
-            if (!output) return fail(api_error(output.error()));
-            timing.add("engine_call", start);
-            if (auto ok = write("output", "application/pdf", output->document); !ok) return fail(loia::move(ok.error()));
-        } else {
-            const bool png = options.format == engrave::RenderFormat::PNG;
-            const i32 batch = png ? png_batch_pages : 1;
-            for (auto page = options.first_page; page <= last; page += batch) {
-                if (auto ok = context.check(cancelled); !ok) return fail(loia::move(ok.error()));
-                start = ExportTiming::Clock::now();
-                options.first_page = page;
-                options.last_page = loia::min(last, page + batch - 1);
-                options.max_bytes = limits.output_bytes - context.total;
-                auto output = document.render(options);
-                if (!output) return fail(api_error(output.error()));
-                timing.add("engine_call", start);
-                if (output->pages.size() != static_cast<usize>(options.last_page - page + 1)) {
-                    return fail(host_error(HostErrorCode::ENGINE_FAILURE, "renderer returned invalid page count"));
-                }
-                for (usize i = 0; i < output->pages.size(); ++i) {
-                    const auto page_number = page + static_cast<i32>(i) + 1;
-                    const auto name = loia::format("page-{:04d}{}", page_number, png ? ".png" : ".svg");
-                    if (auto ok = write(name, png ? "image/png" : "image/svg+xml", output->pages[i]); !ok) {
-                        return fail(loia::move(ok.error()));
-                    }
-                    loia::Vec<u8>().swap(output->pages[i]);
-                }
-            }
-        }
-    }
+    if (auto ok = stage_non_audio(context, document, cancelled, timing); !ok) return loia::Unexpected(loia::move(ok.error()));
     return context.publish(document.revision(), cancelled, timing, begin_publication, visible_paths);
+}
+
+struct PreparedBatchExport::State {
+    PublicationFrame publication_frame;
+    ExportLimits limits;
+    loia::TimePoint submitted;
+    u64 source_revision = 0;
+    loia::Vec<loia::Box<ExportContext>> contexts;
+    usize pending_audio_index = 0;
+    u64 pending_audio_limit = 0;
+    const char *pending_audio_mime = "";
+    // Destroyed before staging cleanup runs.
+    loia::Optional<engrave::PreparedAudio> pending_audio;
+};
+
+PreparedBatchExport::PreparedBatchExport(loia::Box<State> state) noexcept : state(loia::move(state)) {}
+
+PreparedBatchExport::PreparedBatchExport(PreparedBatchExport &&) noexcept = default;
+PreparedBatchExport &PreparedBatchExport::operator=(PreparedBatchExport &&) noexcept = default;
+PreparedBatchExport::~PreparedBatchExport() = default;
+
+Result<PreparedBatchExport> prepare_batch_export(engrave::Document &document, const ExportBatchRequest &batch, const ExportLimits &limits,
+                                                 FnRef<bool()> cancelled, loia::TimePoint submitted, ExportTiming &timing,
+                                                 const RuntimeOptions &runtime) {
+    auto state = loia::make_box<PreparedBatchExport::State>();
+    state->publication_frame = batch.publication_frame;
+    state->limits = limits;
+    state->submitted = submitted;
+    state->source_revision = document.revision();
+    state->contexts.reserve(batch.items.size());
+
+    usize last_audio = batch.items.size();
+    for (usize i = 0; i < batch.items.size(); ++i) {
+        if (batch.items[i].kind == ExportKind::AUDIO) last_audio = i;
+    }
+
+    for (usize i = 0; i < batch.items.size(); ++i) {
+        auto ctx = loia::make_box<ExportContext>(batch.items[i], limits, submitted);
+        if (batch.items[i].kind != ExportKind::AUDIO) {
+            if (auto ok = stage_non_audio(*ctx, document, cancelled, timing); !ok) return loia::Unexpected(loia::move(ok.error()));
+        } else {
+            if (auto ok = ctx->stage(cancelled); !ok) return loia::Unexpected(loia::move(ok.error()));
+            const auto start = ExportTiming::Clock::now();
+            auto options = ctx->request.audio_options;
+            if (options.sample_rate && options.sample_rate != runtime.audio_sample_rate) {
+                return ctx->fail(host_error(HostErrorCode::UNSUPPORTED, "audio sample rate differs from the engine rate"), cancelled);
+            }
+            if (auto ok = ctx->check(cancelled); !ok) return ctx->fail(loia::move(ok.error()), cancelled);
+            const u64 limit = audio_file_budget(limits.output_bytes);
+            options.max_bytes = limit;
+            options.max_write_bytes = audio_write_budget(limit);
+            const auto poll = [&] { return ctx->poll(cancelled); };
+            options.cancelled = engrave::FnRef<bool()>(poll);
+            auto prepared = document.prepare_audio(options);
+            if (!prepared) {
+                auto error = api_error(prepared.error());
+                if (prepared.error().reason == engrave::Reason::ASSET_UNKNOWN) error.message += "; call runtime(scope:\"configure\")";
+                return ctx->fail(loia::move(error), cancelled);
+            }
+            timing.add("engine_call", start);
+            const char *mime = audio_mime(options.format);
+            if (i == last_audio) {
+                state->pending_audio_index = i;
+                state->pending_audio_limit = limit;
+                state->pending_audio_mime = mime;
+                state->pending_audio.emplace(loia::move(*prepared));
+            } else {
+                const auto run_start = ExportTiming::Clock::now();
+                const auto staged_path = loia::path::join(ctx->cleanup.stage, "output");
+                ctx->audio_running = true;
+                auto audio = [&] {
+                    auto pa = loia::move(*prepared);
+                    return pa.run(staged_path, engrave::FnRef<bool()>(poll));
+                }();
+                ctx->audio_running = false;
+                if (!audio) return ctx->fail(api_error(audio.error()), cancelled);
+                const auto size = loia::fs::file_size(staged_path);
+                if (!size || !audio->bytes || audio->bytes > limit || *size != audio->bytes) {
+                    return ctx->fail(host_error(HostErrorCode::ENGINE_FAILURE, "invalid audio byte count"), cancelled);
+                }
+                timing.add("engine_call", run_start);
+                if (auto ok = ctx->check_artifact_path(ctx->destination); !ok) return ctx->fail(loia::move(ok.error()), cancelled);
+                if (auto warning = audio->clipping_warning()) ctx->warnings.push_back(loia::move(*warning));
+                ctx->staged.push_back({staged_path, {mime, ctx->destination, audio->bytes}});
+            }
+        }
+        state->contexts.push_back(loia::move(ctx));
+    }
+    return PreparedBatchExport(loia::move(state));
+}
+
+Result<Json> finish_batch_export(PreparedBatchExport prepared, FnRef<bool()> cancelled, ExportTiming &timing,
+                                 loia::Optional<BeginPublication> begin_publication, loia::Vec<loia::String> *visible_paths) {
+    auto state_opt = loia::move(prepared.state);
+    if (!state_opt) return loia::Unexpected(host_error(HostErrorCode::ENGINE_FAILURE, "batch export is not prepared"));
+    auto &state = *state_opt;
+    if (state->pending_audio) {
+        auto &ctx = *state->contexts[state->pending_audio_index];
+        if (auto ok = ctx.check(cancelled); !ok) return ctx.fail(loia::move(ok.error()), cancelled);
+        const auto start = ExportTiming::Clock::now();
+        const auto staged_path = loia::path::join(ctx.cleanup.stage, "output");
+        ctx.audio_running = true;
+        const auto poll = [&] { return ctx.poll(cancelled); };
+        auto audio = state->pending_audio->run(staged_path, engrave::FnRef<bool()>(poll));
+        ctx.audio_running = false;
+        state->pending_audio.reset();
+        if (!audio) return ctx.fail(api_error(audio.error()), cancelled);
+        const auto size = loia::fs::file_size(staged_path);
+        if (!size || !audio->bytes || audio->bytes > state->pending_audio_limit || *size != audio->bytes) {
+            return ctx.fail(host_error(HostErrorCode::ENGINE_FAILURE, "invalid audio byte count"), cancelled);
+        }
+        timing.add("engine_call", start);
+        if (auto ok = ctx.check_artifact_path(ctx.destination); !ok) return ctx.fail(loia::move(ok.error()), cancelled);
+        if (auto warning = audio->clipping_warning()) ctx.warnings.push_back(loia::move(*warning));
+        ctx.staged.push_back({staged_path, {state->pending_audio_mime, ctx.destination, audio->bytes}});
+    }
+    return publish_batch_contexts(state->contexts, state->source_revision, state->publication_frame, state->limits, state->submitted,
+                                  cancelled, timing, begin_publication, visible_paths);
+}
+
+Result<Json> live_export_batch(engrave::Document &document, const ExportBatchRequest &batch, const ExportLimits &limits,
+                               FnRef<bool()> cancelled, loia::TimePoint submitted, ExportTiming &timing, const RuntimeOptions &runtime,
+                               loia::Optional<BeginPublication> begin_publication, loia::Vec<loia::String> *visible_paths) {
+    if (!batch.batch && batch.items.size() == 1) {
+        return live_export(document, batch.items[0], limits, cancelled, submitted, timing, runtime, begin_publication, visible_paths);
+    }
+    auto prepared = prepare_batch_export(document, batch, limits, cancelled, submitted, timing, runtime);
+    if (!prepared) return loia::Unexpected(loia::move(prepared.error()));
+    return finish_batch_export(loia::move(*prepared), cancelled, timing, begin_publication, visible_paths);
 }
 
 } // namespace music::api

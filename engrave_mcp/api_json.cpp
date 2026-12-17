@@ -31,8 +31,10 @@ struct PartWire {
 };
 
 struct MeasureWire {
-    engrave::ElementId id{};
+    loia::Optional<engrave::ElementId> id{};
     i32 measure = 0;
+    i32 printed_measure = 0;
+    bool pickup = false;
     engrave::Fraction tick{};
     engrave::Fraction duration{};
 };
@@ -45,6 +47,7 @@ struct SignatureWire {
     loia::Optional<i64> staff{};
     loia::Optional<loia::String> timesig{};
     i32 key = 0;
+    loia::Optional<i32> written_key{};
     double bpm = 0;
     loia::String text{};
     loia::Optional<engrave::ElementId> id{};
@@ -262,11 +265,14 @@ loia::Expected<engrave::Pitch, TokenError> pitch_from_wire(const PitchWire &wire
 }
 
 loia::Expected<engrave::Ref, TokenError> selector_from_wire(ElementAtWire &&w) {
+    const auto make_measure = [&]() -> engrave::MeasureIndex {
+        return w.bar ? engrave::MeasureIndex{*w.bar, true} : engrave::MeasureIndex{*w.measure - 1, false};
+    };
     if (w.part) return engrave::Ref{engrave::PartIndex{*w.part - 1}};
     if (w.has_type("staff")) return engrave::Ref{engrave::StaffIndex{*w.staff - 1}};
-    if (w.has_type("measure")) return engrave::Ref{engrave::MeasureIndex{*w.measure - 1}};
+    if (w.has_type("measure")) return engrave::Ref{make_measure()};
     engrave::ElementAt at{
-        .at = {{*w.measure - 1}, w.staff.value_or(1) - 1, w.voice.value_or(1) - 1, w.offset.value_or(engrave::Fraction{0, 1})},
+        .at = {make_measure(), w.staff.value_or(1) - 1, w.voice.value_or(1) - 1, w.offset.value_or(engrave::Fraction{0, 1})},
         .staff_explicit = w.staff.has_value(),
         .offset_explicit = w.offset.has_value(),
         .voice_explicit = w.voice.has_value(),
@@ -289,16 +295,12 @@ engrave::Query query_from_wire(QueryFilterWire &&w) {
     }
     if (w.measure.has_value()) q.first_measure = w.measure.value() - 1;
     if (w.count.has_value()) q.measure_count = w.count.value();
-    if (w.from_measure.has_value()) q.from_measure = w.from_measure.value();
-    if (w.to_measure.has_value()) q.to_measure = w.to_measure.value();
     if (w.staves) {
         for (const auto &s : *w.staves) q.staves.push_back(s.value - 1);
     }
     if (w.voices) {
         for (const auto &v : *w.voices) q.voices.push_back(v.value - 1);
     }
-    if (w.from_tick.has_value()) q.from_tick = w.from_tick.value();
-    if (w.to_tick.has_value()) q.to_tick = w.to_tick.value();
     q.from_offset = w.from_offset;
     q.to_offset = w.to_offset;
     if (w.props) {
@@ -399,9 +401,11 @@ Json encode(const engrave::Value &v) {
 
 Json encode(const engrave::PropertyRead &p) { return loia::to_json_dom(p); }
 
+Json encode(const engrave::StyleRead &s) { return loia::to_json_dom(s); }
+
 Json encode(const engrave::Diagnostic &d) { return loia::to_json_dom(d); }
 
-Json encode(const engrave::Outline &o) {
+Json encode(const engrave::Outline &o, bool include_ids) {
     json_wire::OutlineWire wire{
         .title = o.title,
         .subtitle = o.subtitle,
@@ -428,7 +432,8 @@ Json encode(const engrave::Outline &o) {
     }
     wire.measures.reserve(o.measures.size());
     for (const auto &m : o.measures) {
-        wire.measures.push_back({m.id, m.index + 1, m.tick, m.duration});
+        wire.measures.push_back({include_ids ? loia::Optional<engrave::ElementId>(m.id) : loia::nullopt, m.index + 1, m.printed_measure,
+                                 m.pickup, m.tick, m.duration});
     }
     // Signatures and measures are both in score order, so one pass finds the bar holding each signature. A
     // signature at the very end of the score belongs to the last bar.
@@ -451,6 +456,7 @@ Json encode(const engrave::Outline &o) {
             .staff = detail::one_based_opt(s.staff),
             .timesig = s.timesig ? loia::Optional(detail::format_fraction(*s.timesig, false)) : loia::nullopt,
             .key = s.key,
+            .written_key = s.written_key,
             .bpm = s.bpm,
             .text = s.text,
             .id = s.id,
@@ -597,19 +603,6 @@ Json encode(const engrave::DocumentMix &mix, const engrave::AudioTracks &tracks)
                      {"tracks", loia::move(list)},
                      {"reverb", mix.reverb},
                      {"reverb_send", mix.reverb_send}});
-}
-
-Result<engrave::TrackRef> resolve_track(const engrave::AudioTracks &tracks, const TrackWire &wire, loia::StrView path) {
-    const auto *number = loia::get_if<i32>(&wire.part);
-    const auto *eid = loia::get_if<engrave::ElementId>(&wire.part);
-    for (const auto &info : tracks.tracks) {
-        if (number ? info.part != *number - 1 : info.ref.part != *eid) continue;
-        if (info.chord_symbols != wire.chord_symbols.value_or(false)) continue;
-        // Without instrument_id the part's first instrument plays: the list is chronological.
-        if (wire.instrument_id && info.instrument_id != *wire.instrument_id) continue;
-        return info.ref;
-    }
-    return loia::Unexpected(detail::field_error(path, "no such track", "a part of the score and one of its instruments"));
 }
 
 Json encode(const engrave::TypeInfo &t) { return loia::to_json_dom(t); }

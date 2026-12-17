@@ -50,13 +50,12 @@ MuseScore 的乐谱也要能被 Agent 打开并继续编辑。读取器接受 Mu
 
 - 通过 stdio JSON-RPC 同时支持现代无状态 MCP（`2026-07-28`）与旧版会话 MCP（`2025-11-25` / `2025-06-18`）。
 - 打开 MSCZ/MSCX、MusicXML/MXL、MIDI、Guitar Pro（GP1–GP7/GPX/PTB）与 MNX。
-- 使用模板或乐器列表创建乐谱，并指定调号、拍号、速度和小节数。
-- 用 `score_read_music` 读取乐谱内容，`score_query` 查询源数据且不触发布局，`score_layout` 查询排版结果或与检查点比较。
-- `score_edit` 将音乐编辑、属性和样式修改合并为 34 种操作，按执行顺序解析引用。批次默认原子执行，`atomic: false` 可提交成功的前缀，`include_ids: true` 可在计数之外返回 ID。可用命名检查点回滚。
-- 小节、谱表、声部、声部组、音符与页码从 1 开始；只有请求中的位置（`ops[i]`、`from_op`、`item`）从 0 开始。
-- 从**内存中的实时文档**直接导出乐谱文件、PDF/PNG/SVG 矢量与栅格页面、合成音频
-  （WAV/FLAC/Opus/MP3）与排版位置数据，并保证持久化发布。
-- 运行时热加载字体、替换 SoundFont（`runtime_configure`）。
+- 使用模板或乐器列表创建乐谱，并指定调号（五度圈整数 `-7..7` 或调名字符串如 `"Eb"`、`"F#m"`）、拍号、速度、小节数及可选弱起小节（`pickup`）。
+- 用 `score_read` 读取记谱内容（`music`，支持 `pitch_mode`：`concert`/`written`/`both`）、`outline`、`elements`、`properties`、`audio_mix` 和 `styles`；用 `score_layout` 查询排版页/谱表系统（`pages`）、元素边框（`boxes`）、统一校验（`lint`，传 `layout: false` 仅做源数据检查）或与检查点比较（`drift`）。
+- `score_edit` 将音乐编辑、属性和样式修改合并为 28 种操作，按执行顺序解析引用。批次默认原子执行，`atomic: false` 可提交成功的前缀，`include_ids: true` 可在计数之外返回 ID。可用命名检查点（`score_checkpoint`）保存、恢复、删除或列出快照。
+- 物理小节、谱表、声部、声部组、音符与页码从 1 开始；印刷小节号 `bar` 为 0（弱起）或 1..N；只有请求中的位置（`ops[i]`、`from_op`、`item`）从 0 开始。
+- 从**内存中的实时文档**直接导出单份或批量（`outputs[]`）乐谱文件、PDF/PNG/SVG 矢量与栅格页面（目录或单页 `.png`/`.svg`，并自动清理旧 `page-*` 残留文件）、合成音频（WAV/FLAC/Opus/MP3）与排版位置数据，并保证持久化发布。
+- 通过 `runtime` 查询能力、目录与操作 schema，或在运行时热加载字体、替换 SoundFont。
 
 ## 快速开始（Windows）
 
@@ -95,31 +94,28 @@ build/release/engrave-mcp.exe --resources .runtime/assets `
 
 ## 工具
 
-| 工具                | 作用                                                                                                                                                                |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `score_open`        | 从 `path` 或 base64 `data` 打开（可带 `format`、`filename_hint`、`strict_ids`）。                                                                                   |
-| `score_create`      | 用 `template_id` 或 `template_path` 创建。可用 `parts` 替换模板乐器，并指定 `title`、`subtitle`、`composer`、`lyricist`、`key`、`meter`、`tempo` 和 `measures`。    |
-| `score_close`       | 关闭文档并释放内存。                                                                                                                                                |
-| `score_outline`     | 标题/元数据、声部、小节、拍号调号、页数、版本号与已保存检查点列表。                                                                                                 |
-| `score_query`       | `elements`、`properties`、`audio_mix`（含音轨列表）和仅检查源数据的 `lint`（类型查询请使用 `runtime_info` 的 `scope: "type"`）。                                    |
-| `score_layout`      | `pages` 返回页数和谱表系统，`boxes` 返回元素边框及从 1 开始的页码，`lint` 同时检查排版与源数据，`drift` 与指定的 `checkpoint` 比较。                                |
-| `score_read_music`  | 从 `measure` 开始读取 `text`、`events` 或 `both`。可选 `count`、`staves`、`voices`、`excerpt` 和 `include_ids`。                                                    |
-| `score_edit`        | 同批执行最多 1,024 条音乐与 DOM 操作。属性目标可用 `{owner, role, ordinal?, subordinal?}` 指定子元素。                                                              |
-| `score_export`      | 将指定 `format`（`mscz`、`pdf`、`png`、`svg`、`wav`、`flac`、`opus`、`mp3`、位置数据等）导出到 `path`；WAV/FLAC `bit_depth` 支持 `"float32"`/`"16"`/`"24"`/`"32"`。 |
-| `runtime_info`      | 查询能力、配额、当前打开的文档列表及目录（`scope`：`overview`、`templates`、`instruments`、`types`、`type`、`styles`、`ops`）。                                     |
-| `score_checkpoint`  | 通过 `action`（`save`、`restore`、`drop`、`list`）管理文档命名内存快照；`restore` 可清除中毒状态。                                                                  |
-| `runtime_configure` | 运行时热加载字体（`add_font`）和/或替换有序 `soundfonts` 列表。                                                                                                     |
+| 工具               | 作用                                                                                                                                                                                                                                 |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `score_open`       | 从 `path` 或 base64 `data` 打开（可带 `format`、`filename_hint`、`strict_ids`）。                                                                                                                                                    |
+| `score_create`     | 用 `template_id`（默认 `Treble_Clef`）或 `template_path` 创建。可用 `parts` 替换模板乐器，并指定 `title`、`subtitle`、`composer`、`lyricist`、`key`（五度圈整数或 `"C"`/`"Eb"`/`"F#m"`）、`meter`、`tempo`、`measures` 和 `pickup`。 |
+| `score_read`       | 读取 `music`（默认；`text`/`events`/`both`，支持 `measure` 或印刷 `bar`、`pitch_mode`：`concert`/`written`/`both`）、`outline`（可选 `include_ids`）、`elements`、`properties`、`audio_mix` 或 `styles`。                            |
+| `score_layout`     | `pages` 返回页数和谱表系统，`boxes` 返回元素边框及从 1 开始的页码，`lint` 执行统一校验（`layout: false` 仅检查源数据），`drift` 与指定的 `checkpoint` 比较。                                                                         |
+| `score_edit`       | 同批执行最多 1,024 条音乐与 DOM 操作（`write_phrase`、`add_lyrics`、`add_mark`、`set_tempo`、`set_key`、`set_mix`、`generate_excerpts`、`add_spanner`、属性与样式；目标支持 `{owner, role, ordinal?, subordinal?}`）。               |
+| `score_checkpoint` | 通过 `action`（`save`、`restore`、`drop`、`list`）管理文档命名内存快照；`restore` 可清除中毒状态并推进版本号。                                                                                                                       |
+| `score_export`     | 导出单个（`format` + `path` + `options`）或批量 `outputs[]`（`mscz`、`pdf`、`png`、`svg`、`wav`、`flac`、`opus`、`mp3`、位置数据等；`expand_repeats`；WAV/FLAC `bit_depth` 支持 `"float32"`/`"16"`/`"24"`/`"32"`）。                 |
+| `score_close`      | 关闭文档、释放其检查点并回收内存。                                                                                                                                                                                                   |
+| `runtime`          | 查询 `overview`、`templates`、`instruments`、`types`、`type`、`styles`、`ops`，或在运行时通过 `configure`（或直接传 `add_font`/`soundfonts`）热加载字体与替换有序 `soundfonts` 列表。                                                |
 
 成功结果带 `ok: true`；失败结果带 `ok: false` 与
 `error: {code, message, ...}`，并设置 MCP 的 `isError` 标志。生成的工具 schema 见 [engrave_mcp/tools.json](engrave_mcp/tools.json)。
 
 ### 读取和编辑乐谱
 
-`expected_revision` 与以全音符为单位的分数时值在 schema 中均声明为字符串（如 `"1"`、`"0"`、`"3/8"`），解码器仍宽松接受整数形式。可选参数传 `null` 等同于省略。
+在 `score_edit`、`score_checkpoint` 或 `score_export` 中将最新版本号以字符串形式传入 `expected_revision`（如 `"1"`）；只读工具（`score_read`、`score_layout`）不接受 `expected_revision`。以全音符为单位的分数时值在 schema 中声明为字符串（如 `"0"`、`"1/4"`、`"3/8"`）。可选参数传 `null` 等同于省略。
 
-省略 `count` 时，按 32 KiB 的记谱文本预算读取完整小节。将返回的 `next_measure` 作为下一次的 `measure` 继续读取。`format: "events"` 仅返回一行范围摘要，事件保存在 `structuredContent` 中。源元素与排版边框使用相同的 `query` 筛选条件。两个查询工具均为只读，漂移比较不会改写检查点。
+在 `score_read`（默认 `mode: "music"`）中省略 `count` 时，按 32 KiB 记谱文本预算在完整小节边界截断，将返回的 `next_measure` 传入下一次 `measure` 继续读取；也可用印刷小节号 `bar`（`0` 表示弱起，`1..N` 表示正文）与 `pitch_mode`（`"concert"`、`"written"` 或 `"both"`）。`format: "events"` 仅在文本中返回一行范围摘要，事件保存在 `structuredContent` 中。源元素（`score_read(mode: "elements")`）与排版边框（`score_layout(mode: "boxes")`）共享同一紧凑 `query` 筛选条件，并自动归一化常见元素类型别名。
 
-`write_phrase` 的 `measure` 和 `set_mix` 的 `part` 支持执行时的序号、EID 或 `{from_op, item}`。下面的操作在同一批次中插入小节、写入音符和歌词、设置力度记号样式并更新标题。调用 `score_edit` 时请加入文档句柄。
+`write_phrase` 的 `measure`（或 `bar`）和 `set_mix` 的 `part` 支持执行时的序号、EID 或 `{from_op, item}`。下面的操作在同一批次中插入小节、写入音符和歌词、用十六进制颜色设置力度记号样式并更新标题。调用 `score_edit` 时请加入文档句柄。
 
 ```json
 {
@@ -137,29 +133,32 @@ build/release/engrave-mcp.exe --resources .runtime/assets `
       "type": "dynamic",
       "at": { "measure": 1 },
       "value": "mf",
-      "set": { "placement": "below" }
+      "set": { "placement": "below", "color": "#1E40AF" }
     },
     { "op": "set_score_info", "title": "月亮与星星" }
   ]
 }
 ```
 
-`add_mark` 使用与事件读回相同的类型名，如 `ornament`、`slur`、`hairpin` 和 `text_line`。单个歌词记号用 `melisma` 表示延音时值。自定义力度用 `custom_text`，可搭配 `value: "other-dynamics"`。`add_mark` 和 `set_tempo` 均可通过 `set` 指定位置、偏移、颜色与可见性。用 `set_score_info` 写入纯 Unicode 文本。
+音符、和弦、休止、连音、延音线、倚音与 GM 鼓谱均通过 `write_phrase` 写入（`|` 跨小节）；自动流动歌词使用 `add_lyrics`；其余记号使用 `add_mark`（点记号用 `at`，跨度记号用 `start`+`end`；调用 `runtime` 并传入 `scope: "ops"`、`op: "add_mark"` 可查看完整类型字段与枚举）。`set_tempo` 与单实例 `add_mark` 默认覆盖同位置已有记号，传 `stack: true` 可叠加；两者均可通过 `set` 指定位置、偏移、颜色（`"#RRGGBB[AA]"`）与可见性。`set_key` 与 `score_create` 同时接受五度圈整数与调名字符串（如 `"Eb"`、`"F#m"`）。`generate_excerpts` 会在结果中返回 `excerpts_created`（`{id, name, part}`）。音频混音默认参数请通过 `score_edit` 的 `set_mix` 配置，再用 `score_export` 单份或批量导出 `outputs[]`。
 
 以下示例展示调用参数与返回的 `structuredContent`。
 
 ```json
 {"method":"tools/call","params":{"name":"score_create",
-  "arguments":{"template_id":"Treble_Clef","title":"Prelude"}}}
+  "arguments":{"parts":["voice","piano"],"key":"Eb","meter":"4/4","pickup":"1/4","title":"Prelude"}}}
 {"ok":true,"document":"doc-807a1e3391c253a993f2c46ac95aedb4-1","revision":"1","outline":{"...":"..."},"diagnostics":[]}
 ```
 
 ```json
 {"method":"tools/call","params":{"name":"score_export",
   "arguments":{"document":"doc-807a1e3391c253a993f2c46ac95aedb4-1",
-    "format":"pdf","path":"C:/Scores/prelude.pdf"}}}
-{"ok":true,"source_revision":"1",
- "artifacts":[{"path":"C:/Scores/prelude.pdf","mime":"application/pdf","size":48213}]}
+    "outputs":[
+      {"format":"pdf","path":"C:/Scores/prelude.pdf"},
+      {"format":"svg","path":"C:/Scores/prelude-p1.svg","options":{"first_page":1,"last_page":1}}
+    ]}}}
+{"ok":true,"source_revision":"1","outputs":["..."],
+ "artifacts":[{"path":"C:/Scores/prelude.pdf","mime":"application/pdf","size":48213},{"path":"C:/Scores/prelude-p1.svg","mime":"image/svg+xml","size":19402}]}
 ```
 
 ## 客户端配置
@@ -167,7 +166,7 @@ build/release/engrave-mcp.exe --resources .runtime/assets `
 打包后（例如输出到 `artifacts/windows-next`），在客户端配置中使用绝对路径注册服务。
 打包产物会自动发现同级 `assets/` 目录；如果打包时一并包含了 `soundfonts/FluidR3Mono_GM.sf3`，
 也会自动加载该文件（未打包该 SoundFont 或需使用其他 SoundFont 时，请传 `--soundfont`
-或调用 `runtime_configure`）：
+或调用 `runtime` 传入 `soundfonts`）：
 
 ```json
 {

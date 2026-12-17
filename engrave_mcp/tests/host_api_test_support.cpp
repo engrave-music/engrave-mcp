@@ -155,7 +155,7 @@ Json short_score(HostApi &api, int bars) {
     const auto total = json_as<int>(json_at(json_at(created, "outline"), "measure_count"));
     CHECK(total > bars, "template is shorter than the requested score");
     ok(api, "score_edit", edit_ops(doc, {json_obj({{"op", "remove_measures"}, {"first", bars + 1}, {"last", total}})}));
-    CHECK(json_at(json_at(ok(api, "score_outline", json_obj({{"document", doc}})), "outline"), "measures").size() ==
+    CHECK(json_at(json_at(ok(api, "score_read", json_obj({{"document", doc}, {"mode", "outline"}})), "outline"), "measures").size() ==
               static_cast<loia::usize>(bars),
           "ordinal remove_measures left the wrong bar count");
     return doc;

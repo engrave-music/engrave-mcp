@@ -220,31 +220,75 @@ struct WireBitDepth {
     i32 value = 0; // 0 = 32-bit float ("float32"), 16/24/32 = PCM integer
 };
 
+// Musical key signature: fifths (-7..7) or key name ("C", "Eb", "F#m", "Dm", "Bb", "G", ...).
+[[nodiscard]] inline loia::Optional<i32> parse_key_fifths(loia::StrView raw) noexcept {
+    while (!raw.empty() && raw.front() == ' ') raw.remove_prefix(1);
+    while (!raw.empty() && raw.back() == ' ') raw.remove_suffix(1);
+    if (raw.empty()) return loia::nullopt;
+    const char letter = loia::to_ascii_upper(raw.front());
+    i32 base = 0;
+    switch (letter) {
+        case 'C': base = 0; break;
+        case 'G': base = 1; break;
+        case 'D': base = 2; break;
+        case 'A': base = 3; break;
+        case 'E': base = 4; break;
+        case 'B': base = 5; break;
+        case 'F': base = -1; break;
+        default: return loia::nullopt;
+    }
+    loia::StrView rest = raw.substr(1);
+    i32 acc = 0;
+    if (rest.starts_with('#')) {
+        acc = 1;
+        rest.remove_prefix(1);
+    } else if (rest.starts_with('b')) {
+        acc = -1;
+        rest.remove_prefix(1);
+    } else if (rest.starts_with("\xe2\x99\xaf")) { // ♯
+        acc = 1;
+        rest.remove_prefix(3);
+    } else if (rest.starts_with("\xe2\x99\xad")) { // ♭
+        acc = -1;
+        rest.remove_prefix(3);
+    }
+    while (!rest.empty() && rest.front() == ' ') rest.remove_prefix(1);
+    bool minor = false;
+    if (rest.empty() || rest == "M") {
+        minor = false;
+    } else if (rest == "m") {
+        minor = true;
+    } else {
+        loia::String lower(rest);
+        for (char &c : lower) c = loia::to_ascii_lower(c);
+        if (lower == "maj" || lower == "major") {
+            minor = false;
+        } else if (lower == "min" || lower == "minor") {
+            minor = true;
+        } else {
+            return loia::nullopt;
+        }
+    }
+    const i32 fifths = base + acc * 7 - (minor ? 3 : 0);
+    if (fifths < -7 || fifths > 7) return loia::nullopt;
+    return fifths;
+}
+
+struct WireKeySig {
+    i32 fifths = 0;
+};
+
 } // namespace detail
 
-// A part as a 1-based number or an EID.
-using PartSelectorWire = loia::Variant<i32, engrave::ElementId>;
 // An asset ID, or an asset name, path or "default".
 using AssetSelectorWire = loia::Variant<u64, loia::String>;
 
-// Gain and pan in the names score_export has always used.
+// Gain and pan in the names set_mix uses.
 struct MixWire {
     loia::Optional<f64> volume_db{};
     loia::Optional<f64> balance{};
     loia::Optional<bool> mute{};
     loia::Optional<bool> solo{};
-};
-
-// A playback track: a part's primary instrument unless instrument_id or chord_symbols picks another.
-struct TrackWire {
-    PartSelectorWire part{};
-    loia::Optional<loia::String> instrument_id{};
-    loia::Optional<bool> chord_symbols{};
-    loia::Optional<f64> volume_db{};
-    loia::Optional<f64> balance{};
-    loia::Optional<bool> mute{};
-    loia::Optional<bool> solo{};
-    loia::Optional<AssetSelectorWire> soundfont{}; // score_export only
 };
 
 // Batch operands stay unresolved until the engine executes the operation.
@@ -259,7 +303,8 @@ struct MixTrackWire {
 };
 
 struct PhraseLaneWire {
-    Json measure{};
+    loia::Optional<Json> measure{};
+    loia::Optional<i32> bar{};
     loia::Optional<engrave::Fraction> offset{};
     loia::Optional<i32> staff{};
     loia::Optional<i32> voice{};
@@ -269,21 +314,16 @@ struct PhraseLaneWire {
 
 namespace detail {
 
-inline constexpr auto part_check = loia::json_check([](const PartSelectorWire &part) -> loia::StrView {
-    const auto *number = loia::get_if<i32>(&part);
-    return number && *number < 1 ? loia::StrView("out of range; expected a part number from 1") : loia::StrView{};
-});
-
-inline constexpr auto asset_check = loia::json_check([](const AssetSelectorWire &asset) -> loia::StrView {
+inline loia::StrView check_asset_selector(const AssetSelectorWire &asset) {
     const auto *name = loia::get_if<loia::String>(&asset);
     if (!name) return {};
     if (utf8_exceeds_length(name->view(), text_max_chars)) return "text too long; expected at most 4096 Unicode characters";
     if (name->empty() || name->contains('\0')) return "invalid asset; expected a nonempty name or path without NUL";
     return {};
-});
+}
 
 struct ExportOptionsWire {
-    loia::Optional<bool> midi_expand_repeats{};
+    loia::Optional<bool> expand_repeats{};
     loia::Optional<bool> midi_rpns{};
     loia::Optional<loia::String> native_version{};
     loia::Optional<bool> fail_on_loss{};
@@ -294,10 +334,6 @@ struct ExportOptionsWire {
     loia::Optional<bool> transparent{};
     loia::Optional<i32> bitrate_kbps{};
     loia::Optional<WireBitDepth> bit_depth{};
-    loia::Optional<bool> use_repeats{};
-    loia::Optional<f64> master_volume_db{};
-    loia::Optional<f64> master_balance{};
-    loia::Optional<loia::Vec<TrackWire>> tracks{};
     loia::Optional<bool> reverb{};
     loia::Optional<f64> reverb_send{};
     loia::Optional<i32> sample_rate{};
@@ -344,11 +380,10 @@ inline constexpr F audio[] = {F::WAV, F::FLAC, F::OPUS, F::MP3};
 inline constexpr F plain[] = {F::MUSIC_XML, F::MXL, F::MEASURE_POSITIONS, F::SEGMENT_POSITIONS};
 
 inline constexpr loia::StrView native_options[] = {"native_version", "fail_on_loss"};
-inline constexpr loia::StrView midi_options[] = {"midi_expand_repeats", "midi_rpns"};
+inline constexpr loia::StrView midi_options[] = {"expand_repeats", "midi_rpns"};
 inline constexpr loia::StrView render_options[] = {"first_page", "last_page", "background"};
 inline constexpr loia::StrView png_options[] = {"first_page", "last_page", "background", "dpi", "transparent"};
-inline constexpr loia::StrView audio_options[] = {"bitrate_kbps", "bit_depth", "use_repeats", "master_volume_db", "master_balance",
-                                                  "tracks",       "reverb",    "reverb_send", "sample_rate"};
+inline constexpr loia::StrView audio_options[] = {"bitrate_kbps", "bit_depth", "expand_repeats", "reverb", "reverb_send", "sample_rate"};
 
 inline constexpr ExportCapabilities groups[] = {{native, native_options}, {midi, midi_options},   {render, render_options},
                                                 {png, png_options},       {audio, audio_options}, {plain, {}}};
@@ -363,25 +398,30 @@ constexpr const ExportCapabilities &export_capabilities(ExportFormatWire format)
     loia::panic("missing export format capabilities");
 }
 
-struct ScoreExportWire {
-    loia::String document{};
-    loia::Optional<WireRevision> expected_revision{};
+struct ExportOutputItemWire {
     ExportFormatWire format = ExportFormatWire::MSCZ;
     loia::String path{};
     loia::Optional<engrave::ElementId> excerpt{};
     loia::Optional<ExportOptionsWire> options{};
 };
 
+struct ScoreExportWire {
+    loia::String document{};
+    loia::Optional<WireRevision> expected_revision{};
+    loia::Optional<ExportFormatWire> format{};
+    loia::Optional<loia::String> path{};
+    loia::Optional<engrave::ElementId> excerpt{};
+    loia::Optional<ExportOptionsWire> options{};
+    loia::Optional<loia::Vec<ExportOutputItemWire>> outputs{};
+};
+
 struct QueryFilterWire {
     loia::Optional<loia::Vec<WireText<text_max_chars>>> types{};
     loia::Optional<i32> measure{};
+    loia::Optional<i32> bar{};
     loia::Optional<i32> count{};
-    loia::Optional<engrave::ElementId> from_measure{};
-    loia::Optional<engrave::ElementId> to_measure{};
     loia::Optional<loia::Vec<WireInt<1, max_i32>>> staves{};
     loia::Optional<loia::Vec<WireInt<1, max_voices>>> voices{};
-    loia::Optional<engrave::Fraction> from_tick{};
-    loia::Optional<engrave::Fraction> to_tick{};
     loia::Optional<engrave::Fraction> from_offset{};
     loia::Optional<engrave::Fraction> to_offset{};
     loia::Optional<loia::Vec<WireText<text_max_chars>>> props{};
@@ -429,6 +469,7 @@ struct ElementAtWire {
     }
 
     loia::Optional<i32> measure{};
+    loia::Optional<i32> bar{};
     loia::Optional<i32> part{};
     loia::Optional<engrave::Fraction> offset{};
     loia::Optional<i32> staff{};
@@ -439,7 +480,7 @@ struct ElementAtWire {
     loia::Optional<i32> index{};
 };
 
-// A score_query properties target: an EID, an address or a compact selector, already converted for the engine.
+// A score_read properties target: an EID, an address or a compact selector, already converted for the engine.
 // Its codec sits beside the ElementId codec in engrave_mcp.decode_internal.
 struct QueryTargetWire {
     engrave::Ref ref{};
@@ -458,11 +499,6 @@ struct OpRefWire {
     i32 item = 0;
 };
 
-struct MidiNoteWire {
-    i32 pitch = 0;
-    loia::Optional<i32> tpc{};
-};
-
 struct NamedPropWire {
     loia::String name{};
     Json value{};
@@ -470,10 +506,10 @@ struct NamedPropWire {
 
 namespace args_wire {
 
-enum struct QueryMode : u8 { ELEMENTS, PROPERTIES, AUDIO_MIX, LINT };
+enum struct ReadMode : u8 { MUSIC, OUTLINE, ELEMENTS, PROPERTIES, AUDIO_MIX, STYLES };
 enum struct LayoutMode : u8 { PAGES, BOXES, LINT, DRIFT };
 enum struct ReadFormat : u8 { TEXT, EVENTS, BOTH };
-enum struct RuntimeScope : u8 { OVERVIEW, TEMPLATES, INSTRUMENTS, TYPES, TYPE, STYLES, OPS };
+enum struct RuntimeScope : u8 { OVERVIEW, TEMPLATES, INSTRUMENTS, TYPES, TYPE, STYLES, OPS, CONFIGURE };
 enum struct CheckpointAction : u8 { SAVE, RESTORE, DROP, LIST };
 
 struct ScoreOpenArgs {
@@ -494,51 +530,42 @@ struct ScoreCreateArgs {
     loia::Optional<loia::String> composer{};
     loia::Optional<loia::String> lyricist{};
     loia::Optional<loia::Vec<WireText<text_max_chars>>> parts{};
-    loia::Optional<i32> key{};
+    loia::Optional<WireKeySig> key{};
     loia::Optional<engrave::Fraction> meter{};
     loia::Optional<double> tempo{};
     loia::Optional<i32> measures{};
+    loia::Optional<engrave::Fraction> pickup{};
 };
 
 struct ScoreCloseArgs {
     loia::String document{};
 };
 
-struct ScoreOutlineArgs {
+struct ScoreReadArgs {
     loia::String document{};
-    loia::Optional<WireRevision> expected_revision{};
+    loia::Optional<ReadMode> mode{};
     loia::Optional<engrave::ElementId> excerpt{};
-};
-
-struct ScoreQueryArgs {
-    loia::String document{};
-    loia::Optional<WireRevision> expected_revision{};
-    QueryMode mode{};
+    loia::Optional<i32> measure{};
+    loia::Optional<i32> bar{};
+    loia::Optional<i32> count{};
+    loia::Optional<loia::Vec<WireInt<1, max_i32>>> staves{};
+    loia::Optional<loia::Vec<WireInt<1, max_voices>>> voices{};
+    loia::Optional<ReadFormat> format{};
+    loia::Optional<engrave::ReadPitchMode> pitch_mode{};
+    loia::Optional<bool> include_ids{};
     loia::Optional<QueryFilterWire> query{};
     loia::Optional<QueryTargetWire> target{};
     loia::Optional<loia::Vec<WireText<text_max_chars>>> props{};
-    loia::Optional<engrave::ElementId> excerpt{};
+    loia::Optional<loia::Vec<WireText<text_max_chars>>> names{};
 };
 
 struct ScoreLayoutArgs {
     loia::String document{};
-    loia::Optional<WireRevision> expected_revision{};
     LayoutMode mode{};
     loia::Optional<QueryFilterWire> query{};
     loia::Optional<engrave::ElementId> excerpt{};
     loia::Optional<loia::String> checkpoint{};
-};
-
-struct ScoreReadMusicArgs {
-    loia::String document{};
-    loia::Optional<WireRevision> expected_revision{};
-    loia::Optional<engrave::ElementId> excerpt{};
-    loia::Optional<i32> measure{};
-    loia::Optional<i32> count{};
-    loia::Optional<loia::Vec<WireInt<1, max_i32>>> staves{};
-    loia::Optional<loia::Vec<WireInt<1, max_voices>>> voices{};
-    loia::Optional<bool> include_ids{};
-    loia::Optional<ReadFormat> format{};
+    loia::Optional<bool> layout{};
 };
 
 // Decoded synchronously while the tool arguments own the DOM.
@@ -555,11 +582,14 @@ struct ScoreEditArgs {
     ArrayView ops{};
 };
 
-struct RuntimeInfoArgs {
+struct RuntimeArgs {
     loia::Optional<RuntimeScope> scope{};
     loia::Optional<loia::String> query{};
     loia::Optional<loia::String> type{};
     loia::Optional<loia::String> op{};
+    loia::Optional<bool> include_drums{};
+    loia::Optional<WireFilename> add_font{};
+    loia::Optional<loia::Vec<AssetSelectorWire>> soundfonts{};
 };
 
 struct CheckpointArgs {
@@ -567,11 +597,6 @@ struct CheckpointArgs {
     CheckpointAction action = CheckpointAction::SAVE;
     loia::Optional<loia::String> name{};
     loia::Optional<WireRevision> expected_revision{};
-};
-
-struct RuntimeConfigureArgs {
-    loia::Optional<WireFilename> add_font{};
-    loia::Optional<loia::Vec<AssetSelectorWire>> soundfonts{};
 };
 
 } // namespace args_wire
@@ -739,6 +764,28 @@ struct JsonCodec<music::api::detail::WireBitDepth> {
 };
 
 template <>
+struct JsonCodec<music::api::detail::WireKeySig> {
+    static constexpr auto json_kind_mask = JsonKindMask::Number | JsonKindMask::String;
+
+    static inline bool read_dom(JsonRef ref, music::api::detail::WireKeySig &out, JsonDecodeError &err) {
+        if (const auto n = ref.try_int<i32>()) {
+            if (*n >= -7 && *n <= 7) {
+                out.fifths = *n;
+                return true;
+            }
+        } else if (const auto s = ref.try_str()) {
+            if (const auto parsed = music::api::detail::parse_key_fifths(*s)) {
+                out.fifths = *parsed;
+                return true;
+            }
+        }
+        err.code = JsonErrorCode::ConstraintViolated;
+        err.detail.assign("invalid key signature; expected fifths -7..7 or a key name such as C, Eb, F#m or Dm");
+        return false;
+    }
+};
+
+template <>
 struct JsonEnum<engrave::Format> {
     static constexpr Array<Pair<StrView, engrave::Format>, 7> table{{
         {"mscz", engrave::Format::MSCZ},
@@ -830,7 +877,91 @@ struct JsonMeta<engrave::Size> {
 };
 
 template <>
-struct JsonMeta<engrave::Color> {
+struct JsonCodec<engrave::Color> {
+    static constexpr auto json_kind_mask = JsonKindMask::String | JsonKindMask::Object;
+
+    static inline bool parse_hex_byte(StrView s, u8 &out) noexcept {
+        auto nibble = [](char c) noexcept -> i32 {
+            if (c >= '0' && c <= '9') return c - '0';
+            if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+            if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+            return -1;
+        };
+        const i32 hi = nibble(s[0]);
+        const i32 lo = nibble(s[1]);
+        if (hi < 0 || lo < 0) return false;
+        out = static_cast<u8>((hi << 4) | lo);
+        return true;
+    }
+
+    static inline bool read_dom(JsonRef ref, engrave::Color &out, JsonDecodeError &err) {
+        if (const auto s = ref.try_str()) {
+            if (s->starts_with('#') && (s->size() == 7 || s->size() == 9)) {
+                u8 r = 0, g = 0, b = 0, a = 255;
+                if (parse_hex_byte(s->substr(1, 2), r) && parse_hex_byte(s->substr(3, 2), g) && parse_hex_byte(s->substr(5, 2), b) &&
+                    (s->size() == 7 || parse_hex_byte(s->substr(7, 2), a))) {
+                    out = engrave::Color{r, g, b, a};
+                    return true;
+                }
+            }
+            err.code = JsonErrorCode::ConstraintViolated;
+            err.detail.assign("invalid color; expected #RRGGBB, #RRGGBBAA, {r,g,b} or {r,g,b,a}");
+            return false;
+        }
+        if (!ref.is_object()) {
+            err.code = JsonErrorCode::ConstraintViolated;
+            err.detail.assign("invalid color; expected #RRGGBB, #RRGGBBAA, {r,g,b} or {r,g,b,a}");
+            return false;
+        }
+        bool has_r = false, has_g = false, has_b = false;
+        u8 r = 0, g = 0, b = 0, a = 255;
+        for (const auto &[k, v] : ref.members()) {
+            const auto key = k.view();
+            const auto n = v.try_int<i32>();
+            if (!n || *n < 0 || *n > 255) {
+                err.code = JsonErrorCode::ConstraintViolated;
+                err.path.assign(key);
+                err.detail.assign("invalid channel; expected integer 0..255");
+                return false;
+            }
+            if (key == "r") {
+                has_r = true;
+                r = static_cast<u8>(*n);
+            } else if (key == "g") {
+                has_g = true;
+                g = static_cast<u8>(*n);
+            } else if (key == "b") {
+                has_b = true;
+                b = static_cast<u8>(*n);
+            } else if (key == "a") {
+                a = static_cast<u8>(*n);
+            } else {
+                err.code = JsonErrorCode::UnknownKey;
+                err.path.assign(key);
+                return false;
+            }
+        }
+        if (!has_r || !has_g || !has_b) {
+            err.code = JsonErrorCode::MissingKey;
+            err.path.assign(!has_r ? "r" : !has_g ? "g" : "b");
+            return false;
+        }
+        out = engrave::Color{r, g, b, a};
+        return true;
+    }
+
+    static inline Json write_dom(const engrave::Color &c) {
+        JsonObject o = JsonObject::sorted();
+        o.set("a", c.a);
+        o.set("b", c.b);
+        o.set("g", c.g);
+        o.set("r", c.r);
+        return Json(loia::move(o));
+    }
+};
+
+template <>
+struct JsonMeta<engrave::StyleRead> {
     static constexpr auto order = JsonFieldOrder::Sorted;
 };
 
@@ -1066,11 +1197,6 @@ template <>
 struct JsonCodec<music::api::detail::ExportFormatWire> : music::api::detail::WireEnumCodec<music::api::detail::ExportFormatWire> {};
 
 template <>
-struct JsonMeta<music::api::PartSelectorWire> {
-    static constexpr bool by_kind = true;
-};
-
-template <>
 struct JsonMeta<music::api::AssetSelectorWire> {
     static constexpr bool by_kind = true;
 };
@@ -1080,15 +1206,6 @@ struct JsonMeta<music::api::MixWire> {
     using T = music::api::MixWire;
     static constexpr auto fields =
         json_fields(json_field(&T::volume_db, json_range(-120.0, 24.0)), json_field(&T::balance, json_range(-1.0, 1.0)));
-};
-
-template <>
-struct JsonMeta<music::api::TrackWire> {
-    using T = music::api::TrackWire;
-    static constexpr auto fields = json_fields(
-        json_field(&T::part, music::api::detail::part_check), json_field(&T::instrument_id, json_max_chars(music::api::text_max_chars)),
-        json_field(&T::volume_db, json_range(-120.0, 24.0)), json_field(&T::balance, json_range(-1.0, 1.0)),
-        json_field(&T::soundfont, music::api::detail::asset_check));
 };
 
 template <>
@@ -1103,8 +1220,24 @@ template <>
 struct JsonMeta<music::api::PhraseLaneWire> {
     using T = music::api::PhraseLaneWire;
     static constexpr auto fields =
-        json_fields(json_field(&T::staff, json_range(1, music::max_i32)), json_field(&T::voice, json_range(1, music::api::max_voices)),
+        json_fields(json_field(&T::bar, json_range(0, music::max_i32)), json_field(&T::staff, json_range(1, music::max_i32)),
+                    json_field(&T::voice, json_range(1, music::api::max_voices)),
                     json_field(&T::content, json_max_chars(music::api::long_text_max_chars)));
+
+    static inline bool validate(const T &v, JsonDecodeError &err) {
+        if (v.measure.has_value() && v.bar.has_value()) {
+            err.code = JsonErrorCode::ConstraintViolated;
+            err.path.assign("bar");
+            err.detail.assign("conflicting measure selectors; expected either measure or bar");
+            return false;
+        }
+        if (!v.measure.has_value() && !v.bar.has_value()) {
+            err.code = JsonErrorCode::MissingKey;
+            err.path.assign("measure");
+            return false;
+        }
+        return true;
+    }
 };
 
 template <>
@@ -1114,8 +1247,13 @@ struct JsonMeta<music::api::detail::ExportOptionsWire> {
         json_fields(json_field(&T::native_version, json_max_chars(music::api::text_max_chars)),
                     json_field(&T::first_page, json_range(1, music::max_i32)), json_field(&T::last_page, json_range(1, music::max_i32)),
                     json_field(&T::dpi, json_range(36, 1200)), json_field(&T::bitrate_kbps, json_range(0, 512)),
-                    json_field(&T::master_volume_db, json_range(-120.0, 24.0)), json_field(&T::master_balance, json_range(-1.0, 1.0)),
                     json_field(&T::reverb_send, json_range(0.0, 1.0)), json_field(&T::sample_rate, json_range(1, 384000)));
+};
+
+template <>
+struct JsonMeta<music::api::detail::ExportOutputItemWire> {
+    using T = music::api::detail::ExportOutputItemWire;
+    static constexpr auto fields = json_fields(json_field(&T::path, music::api::detail::filename_check));
 };
 
 template <>
@@ -1123,27 +1261,51 @@ struct JsonMeta<music::api::detail::ScoreExportWire> {
     using T = music::api::detail::ScoreExportWire;
     static constexpr auto fields = json_fields(json_field(&T::document, json_max_chars(music::api::document_max_chars)),
                                                json_field(&T::path, music::api::detail::filename_check));
+
+    static inline bool validate(const T &v, JsonDecodeError &err) {
+        if (v.outputs.has_value()) {
+            if (v.format.has_value() || v.path.has_value() || v.options.has_value()) {
+                err.code = JsonErrorCode::ConstraintViolated;
+                err.path.assign("outputs");
+                err.detail.assign("conflicting export modes; use either outputs or format+path");
+                return false;
+            }
+            if (v.outputs->empty() || v.outputs->size() > 16) {
+                err.code = JsonErrorCode::ConstraintViolated;
+                err.path.assign("outputs");
+                err.detail.assign("invalid output list; expected 1..16 outputs");
+                return false;
+            }
+            return true;
+        }
+        if (!v.format.has_value()) {
+            err.code = JsonErrorCode::MissingKey;
+            err.path.assign("format");
+            return false;
+        }
+        if (!v.path.has_value()) {
+            err.code = JsonErrorCode::MissingKey;
+            err.path.assign("path");
+            return false;
+        }
+        return true;
+    }
 };
 
 template <>
 struct JsonMeta<music::api::detail::QueryFilterWire> {
     using T = music::api::detail::QueryFilterWire;
-    static constexpr auto fields = json_fields(json_field(&T::measure, json_range(1, music::max_i32)),
-                                               json_field(&T::count, json_range(1, music::api::window_max_measures)),
-                                               json_field(&T::limit, json_range(usize{1}, music::api::query_max_results)),
-                                               json_field(&T::cursor, json_range(usize{0}, music::api::query_max_results)));
+    static constexpr auto fields =
+        json_fields(json_field(&T::measure, json_range(1, music::max_i32)), json_field(&T::bar, json_range(0, music::max_i32)),
+                    json_field(&T::count, json_range(1, music::api::window_max_measures)),
+                    json_field(&T::limit, json_range(usize{1}, music::api::query_max_results)),
+                    json_field(&T::cursor, json_range(usize{0}, music::api::query_max_results)));
 
     static inline bool validate(const T &v, JsonDecodeError &err) {
-        if ((v.measure.has_value() || v.count.has_value()) && (v.from_measure.has_value() || v.to_measure.has_value())) {
+        if (v.measure.has_value() && v.bar.has_value()) {
             err.code = JsonErrorCode::ConstraintViolated;
-            err.path.assign("measure");
-            err.detail.assign("mixed selectors; expected either measure numbers or EIDs");
-            return false;
-        }
-        if ((v.from_offset.has_value() || v.to_offset.has_value()) && (v.from_tick.has_value() || v.to_tick.has_value())) {
-            err.code = JsonErrorCode::ConstraintViolated;
-            err.path.assign(v.from_offset.has_value() ? "from_offset" : "to_offset");
-            err.detail.assign("mixed windows; expected either bar offsets or score ticks");
+            err.path.assign("bar");
+            err.detail.assign("conflicting measure selectors; expected either measure or bar");
             return false;
         }
         return true;
@@ -1190,28 +1352,35 @@ template <>
 struct JsonMeta<music::api::detail::ElementAtWire> {
     using T = music::api::detail::ElementAtWire;
     static constexpr auto fields = json_fields(
-        json_field(&T::measure, json_range(1, music::max_i32)), json_field(&T::staff, json_range(1, music::max_i32)),
-        json_field(&T::part, json_range(1, music::max_i32)), json_field(&T::voice, json_range(1, music::api::max_voices)),
-        json_field(&T::note, json_range(1, music::max_i32)), json_field(&T::type, json_max_chars(music::api::segment_kind_max_chars)),
-        json_field(&T::index, json_range(1, music::max_i32)));
+        json_field(&T::measure, json_range(1, music::max_i32)), json_field(&T::bar, json_range(0, music::max_i32)),
+        json_field(&T::staff, json_range(1, music::max_i32)), json_field(&T::part, json_range(1, music::max_i32)),
+        json_field(&T::voice, json_range(1, music::api::max_voices)), json_field(&T::note, json_range(1, music::max_i32)),
+        json_field(&T::type, json_max_chars(music::api::segment_kind_max_chars)), json_field(&T::index, json_range(1, music::max_i32)));
 
     static inline bool validate(const T &v, JsonDecodeError &err) {
+        if (v.measure.has_value() && v.bar.has_value()) {
+            err.code = JsonErrorCode::ConstraintViolated;
+            err.path.assign("bar");
+            err.detail.assign("conflicting measure selectors; expected either measure or bar");
+            return false;
+        }
+        const bool has_bar_or_measure = v.measure.has_value() || v.bar.has_value();
         const bool part = v.part || v.has_type("part");
         const bool staff = v.has_type("staff");
         const bool measure = v.has_type("measure");
         if (part || staff || measure) {
-            const bool valid = part  ? v.part && (!v.type || v.has_type("part")) && !v.measure && !v.staff :
-                               staff ? v.staff && !v.measure :
-                                       v.measure && !v.staff;
+            const bool valid = part  ? v.part && (!v.type || v.has_type("part")) && !has_bar_or_measure && !v.staff :
+                               staff ? v.staff && !has_bar_or_measure :
+                                       has_bar_or_measure && !v.staff;
             if (!valid || v.index || v.note || v.pitch || v.offset || v.voice) {
                 err.code = JsonErrorCode::ConstraintViolated;
-                err.detail.assign("expected {part}, {staff,type:'Staff'} or {measure,type:'Measure'} without onset fields");
+                err.detail.assign("expected {part}, {staff,type:'Staff'} or {measure|bar,type:'Measure'} without onset fields");
                 return false;
             }
-        } else if (!v.measure) {
+        } else if (!has_bar_or_measure) {
             err.code = JsonErrorCode::ConstraintViolated;
             err.path.assign("measure");
-            err.detail.assign("missing field; expected a 1-based measure number");
+            err.detail.assign("missing field; expected a 1-based measure or printed bar number");
             return false;
         }
         if (v.note.has_value() && v.pitch.has_value()) {
@@ -1245,25 +1414,21 @@ struct JsonMeta<music::api::detail::OpRefWire> {
 };
 
 template <>
-struct JsonMeta<music::api::detail::MidiNoteWire> {
-    using T = music::api::detail::MidiNoteWire;
-    static constexpr auto fields = json_fields(json_field(&T::pitch, json_range(0, 127)), json_field(&T::tpc, json_range(-8, 40)));
-};
-
-template <>
 struct JsonMeta<music::api::detail::NamedPropWire> {
     using T = music::api::detail::NamedPropWire;
     static constexpr auto fields = json_fields(json_field(&T::name, json_max_chars(music::api::text_max_chars)));
 };
 
 template <>
-struct JsonEnum<music::api::detail::args_wire::QueryMode> {
-    using M = music::api::detail::args_wire::QueryMode;
-    static constexpr Array<Pair<StrView, M>, 4> table{{
+struct JsonEnum<music::api::detail::args_wire::ReadMode> {
+    using M = music::api::detail::args_wire::ReadMode;
+    static constexpr Array<Pair<StrView, M>, 6> table{{
+        {"music", M::MUSIC},
+        {"outline", M::OUTLINE},
         {"elements", M::ELEMENTS},
         {"properties", M::PROPERTIES},
         {"audio_mix", M::AUDIO_MIX},
-        {"lint", M::LINT},
+        {"styles", M::STYLES},
     }};
 };
 
@@ -1285,6 +1450,15 @@ struct JsonEnum<music::api::detail::args_wire::ReadFormat> {
 };
 
 template <>
+struct JsonEnum<engrave::ReadPitchMode> {
+    using P = engrave::ReadPitchMode;
+    static constexpr Array<Pair<StrView, P>, 3> table{{{"concert", P::CONCERT}, {"written", P::WRITTEN}, {"both", P::BOTH}}};
+};
+
+template <>
+struct JsonCodec<engrave::ReadPitchMode> : music::api::detail::WireEnumCodec<engrave::ReadPitchMode> {};
+
+template <>
 struct JsonCodec<music::api::detail::args_wire::ReadFormat> : music::api::detail::WireEnumCodec<music::api::detail::args_wire::ReadFormat> {
 };
 
@@ -1293,12 +1467,12 @@ struct JsonCodec<music::api::detail::args_wire::LayoutMode> : music::api::detail
 };
 
 template <>
-struct JsonCodec<music::api::detail::args_wire::QueryMode> : music::api::detail::WireEnumCodec<music::api::detail::args_wire::QueryMode> {};
+struct JsonCodec<music::api::detail::args_wire::ReadMode> : music::api::detail::WireEnumCodec<music::api::detail::args_wire::ReadMode> {};
 
 template <>
 struct JsonEnum<music::api::detail::args_wire::RuntimeScope> {
     using S = music::api::detail::args_wire::RuntimeScope;
-    static constexpr Array<Pair<StrView, S>, 7> table{{
+    static constexpr Array<Pair<StrView, S>, 8> table{{
         {"overview", S::OVERVIEW},
         {"templates", S::TEMPLATES},
         {"instruments", S::INSTRUMENTS},
@@ -1306,6 +1480,7 @@ struct JsonEnum<music::api::detail::args_wire::RuntimeScope> {
         {"type", S::TYPE},
         {"styles", S::STYLES},
         {"ops", S::OPS},
+        {"configure", S::CONFIGURE},
     }};
 };
 
@@ -1367,7 +1542,7 @@ struct JsonMeta<music::api::detail::args_wire::ScoreCreateArgs> {
                     json_field(&T::subtitle, json_max_chars(music::api::text_max_chars), music::api::detail::xml_text_check),
                     json_field(&T::composer, json_max_chars(music::api::text_max_chars), music::api::detail::xml_text_check),
                     json_field(&T::lyricist, json_max_chars(music::api::text_max_chars), music::api::detail::xml_text_check),
-                    json_field(&T::key, json_range(-7, 7)), json_field(&T::measures, json_range(1, 1024)));
+                    json_field(&T::measures, json_range(1, 1024)));
 
     static inline bool validate(const T &v, JsonDecodeError &err) {
         if (v.template_id.has_value() && v.template_path.has_value()) {
@@ -1387,34 +1562,48 @@ struct JsonMeta<music::api::detail::args_wire::ScoreCloseArgs> {
 };
 
 template <>
-struct JsonMeta<music::api::detail::args_wire::ScoreOutlineArgs> {
-    using T = music::api::detail::args_wire::ScoreOutlineArgs;
-    static constexpr auto fields = json_fields(json_field(&T::document, json_max_chars(music::api::document_max_chars)));
-};
-
-template <>
-struct JsonMeta<music::api::detail::args_wire::ScoreQueryArgs> {
-    using T = music::api::detail::args_wire::ScoreQueryArgs;
-    using M = music::api::detail::args_wire::QueryMode;
-    static constexpr auto fields = json_fields(json_field(&T::document, json_max_chars(music::api::document_max_chars)));
+struct JsonMeta<music::api::detail::args_wire::ScoreReadArgs> {
+    using T = music::api::detail::args_wire::ScoreReadArgs;
+    using M = music::api::detail::args_wire::ReadMode;
+    static constexpr auto fields = json_fields(
+        json_field(&T::document, json_max_chars(music::api::document_max_chars)), json_field(&T::measure, json_range(1, music::max_i32)),
+        json_field(&T::bar, json_range(0, music::max_i32)), json_field(&T::count, json_range(1, music::api::window_max_measures)));
 
     static inline bool validate(const T &v, JsonDecodeError &err) {
-        if (v.mode == M::PROPERTIES && !v.target.has_value()) {
-            err.code = JsonErrorCode::ConstraintViolated;
-            err.path.assign("target");
-            err.detail.assign("missing field; expected an EID, selector or address");
-            return false;
-        }
+        const M mode = v.mode.value_or(M::MUSIC);
         auto reject_for_mode = [&](StrView key) {
             err.code = JsonErrorCode::ConstraintViolated;
             err.path.assign(key);
             err.detail.assign("invalid for mode");
             return false;
         };
-        if (v.props.has_value() && v.mode != M::PROPERTIES) return reject_for_mode("props");
-        if (v.target.has_value() && v.mode != M::PROPERTIES) return reject_for_mode("target");
-        if (v.query.has_value() && v.mode != M::ELEMENTS) return reject_for_mode("query");
-        if (v.excerpt && v.mode == M::PROPERTIES) return reject_for_mode("excerpt");
+        if (v.measure.has_value() && v.bar.has_value()) {
+            err.code = JsonErrorCode::ConstraintViolated;
+            err.path.assign("bar");
+            err.detail.assign("conflicting measure selectors; expected either measure or bar");
+            return false;
+        }
+        if (mode != M::MUSIC) {
+            if (v.measure.has_value()) return reject_for_mode("measure");
+            if (v.bar.has_value()) return reject_for_mode("bar");
+            if (v.count.has_value()) return reject_for_mode("count");
+            if (v.staves.has_value()) return reject_for_mode("staves");
+            if (v.voices.has_value()) return reject_for_mode("voices");
+            if (v.format.has_value()) return reject_for_mode("format");
+            if (v.pitch_mode.has_value()) return reject_for_mode("pitch_mode");
+        }
+        if (v.include_ids.has_value() && mode != M::MUSIC && mode != M::OUTLINE) return reject_for_mode("include_ids");
+        if (v.query.has_value() && mode != M::ELEMENTS) return reject_for_mode("query");
+        if (mode == M::PROPERTIES && !v.target.has_value()) {
+            err.code = JsonErrorCode::ConstraintViolated;
+            err.path.assign("target");
+            err.detail.assign("missing field; expected an EID, selector or address");
+            return false;
+        }
+        if (v.target.has_value() && mode != M::PROPERTIES) return reject_for_mode("target");
+        if (v.props.has_value() && mode != M::PROPERTIES) return reject_for_mode("props");
+        if (v.excerpt.has_value() && mode == M::PROPERTIES) return reject_for_mode("excerpt");
+        if (v.names.has_value() && mode != M::STYLES) return reject_for_mode("names");
         return true;
     }
 };
@@ -1433,6 +1622,9 @@ struct JsonMeta<music::api::detail::args_wire::ScoreLayoutArgs> {
         } else if (v.query && v.mode != M::BOXES) {
             err.path.assign("query");
             err.detail.assign("expected query only for boxes");
+        } else if (v.layout.has_value() && v.mode != M::LINT) {
+            err.path.assign("layout");
+            err.detail.assign("expected layout only for lint");
         } else {
             return true;
         }
@@ -1442,42 +1634,72 @@ struct JsonMeta<music::api::detail::args_wire::ScoreLayoutArgs> {
 };
 
 template <>
-struct JsonMeta<music::api::detail::args_wire::ScoreReadMusicArgs> {
-    using T = music::api::detail::args_wire::ScoreReadMusicArgs;
-    static constexpr auto fields = json_fields(json_field(&T::document, json_max_chars(music::api::document_max_chars)),
-                                               json_field(&T::measure, json_range(1, music::max_i32)),
-                                               json_field(&T::count, json_range(1, music::api::window_max_measures)));
-};
-
-template <>
 struct JsonMeta<music::api::detail::args_wire::ScoreEditArgs> {
     using T = music::api::detail::args_wire::ScoreEditArgs;
     static constexpr auto fields = json_fields(json_field(&T::document, json_max_chars(music::api::document_max_chars)));
 };
 
 template <>
-struct JsonMeta<music::api::detail::args_wire::RuntimeInfoArgs> {
-    using T = music::api::detail::args_wire::RuntimeInfoArgs;
+struct JsonMeta<music::api::detail::args_wire::RuntimeArgs> {
+    using T = music::api::detail::args_wire::RuntimeArgs;
     using S = music::api::detail::args_wire::RuntimeScope;
     static constexpr auto fields = json_fields(json_field(&T::query, json_max_chars(music::api::text_max_chars)),
                                                json_field(&T::type, json_max_chars(music::api::text_max_chars)),
                                                json_field(&T::op, json_max_chars(music::api::text_max_chars)));
 
     static inline bool validate(const T &v, JsonDecodeError &err) {
-        const bool is_type = v.scope == S::TYPE;
+        const bool has_config = v.add_font.has_value() || v.soundfonts.has_value();
+        const S effective = v.scope.value_or(has_config ? S::CONFIGURE : S::OVERVIEW);
+        if (effective == S::CONFIGURE) {
+            if (!has_config) {
+                err.code = JsonErrorCode::ConstraintViolated;
+                err.detail.assign("empty configuration; expected add_font or soundfonts");
+                return false;
+            }
+            if (v.query.has_value() || v.type.has_value() || v.op.has_value() || v.include_drums.has_value()) {
+                err.code = JsonErrorCode::ConstraintViolated;
+                err.detail.assign("invalid parameter for configure scope");
+                return false;
+            }
+            if (v.soundfonts.has_value()) {
+                for (usize i = 0; i < v.soundfonts->size(); ++i) {
+                    const auto detail = music::api::detail::check_asset_selector((*v.soundfonts)[i]);
+                    if (!detail.empty()) {
+                        err.code = JsonErrorCode::ConstraintViolated;
+                        err.path = loia::format("soundfonts[{}]", i);
+                        err.detail.assign(detail);
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }
+        if (has_config) {
+            err.code = JsonErrorCode::ConstraintViolated;
+            err.path.assign(v.add_font.has_value() ? "add_font" : "soundfonts");
+            err.detail.assign("invalid for scope; expected scope configure or omitted scope");
+            return false;
+        }
+        const bool is_type = effective == S::TYPE;
         if (v.type.has_value() != is_type) {
             err.code = JsonErrorCode::ConstraintViolated;
             err.path.assign("type");
             err.detail.assign("invalid selector; expected type only with scope type");
             return false;
         }
-        if (v.op.has_value() && v.scope != S::OPS) {
+        if (v.op.has_value() && effective != S::OPS) {
             err.code = JsonErrorCode::ConstraintViolated;
             err.path.assign("op");
             err.detail.assign("invalid selector; expected scope ops");
             return false;
         }
-        if (v.query.has_value() && (v.scope.value_or(S::OVERVIEW) == S::OVERVIEW || v.scope == S::TYPE)) {
+        if (v.include_drums.has_value() && effective != S::INSTRUMENTS) {
+            err.code = JsonErrorCode::ConstraintViolated;
+            err.path.assign("include_drums");
+            err.detail.assign("invalid selector; expected scope instruments");
+            return false;
+        }
+        if (v.query.has_value() && (effective == S::OVERVIEW || effective == S::TYPE)) {
             err.code = JsonErrorCode::ConstraintViolated;
             err.path.assign("query");
             err.detail.assign("invalid selector; expected scope instruments, styles, types, templates or ops");
@@ -1508,20 +1730,6 @@ struct JsonMeta<music::api::detail::args_wire::CheckpointArgs> {
             err.code = JsonErrorCode::ConstraintViolated;
             err.path.assign("name");
             err.detail.assign("missing field; expected a checkpoint name");
-            return false;
-        }
-        return true;
-    }
-};
-
-template <>
-struct JsonMeta<music::api::detail::args_wire::RuntimeConfigureArgs> {
-    using T = music::api::detail::args_wire::RuntimeConfigureArgs;
-
-    static inline bool validate(const T &v, JsonDecodeError &err) {
-        if (!v.add_font.has_value() && !v.soundfonts.has_value()) {
-            err.code = JsonErrorCode::ConstraintViolated;
-            err.detail.assign("empty configuration; expected add_font or soundfonts");
             return false;
         }
         return true;

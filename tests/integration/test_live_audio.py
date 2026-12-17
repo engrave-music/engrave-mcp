@@ -62,22 +62,24 @@ def main():
                 raise AssertionError("missing " + marker)
             time.sleep(0.001)
 
-    def parity(fmt, label, mix):
+    def parity(fmt, label, mix_op):
         hashes = {}
         for mode in ("fresh", "live"):
             c = client(mode, f"parity-{fmt}-{label}-{mode}")
             try:
                 doc = opened(c)
+                if mix_op is not None:
+                    c.tool("score_edit", {"document": doc, "ops": [mix_op]})
                 path = a.output / f"{fmt}-{label}-{mode}"
-                c.tool("score_export", args(doc, "audio", fmt, path, mix))
+                c.tool("score_export", args(doc, "audio", fmt, path))
                 hashes[mode] = hashlib.sha256(path.read_bytes()).hexdigest()
                 if mode == "live":
-                    # Changing per-export mix must not contaminate a later render.
+                    # Changing per-export audio options must not contaminate a later render.
                     c.tool(
                         "score_export",
-                        args(doc, "audio", fmt, path, {"master_volume_db": -20}),
+                        args(doc, "audio", fmt, path, {"reverb": True, "reverb_send": 0.8}),
                     )
-                    c.tool("score_export", args(doc, "audio", fmt, path, mix))
+                    c.tool("score_export", args(doc, "audio", fmt, path))
                     assert hashlib.sha256(path.read_bytes()).hexdigest() == hashes[mode]
             finally:
                 c.close()
@@ -90,13 +92,13 @@ def main():
 
     if a.phase in ("all", "parity"):
         mixes = [
-            ("default", {}),
+            ("default", None),
             (
                 "mix",
                 {
-                    "master_volume_db": -6,
-                    "master_balance": 0.3,
-                    "tracks": [{"part": 1, "volume_db": -3, "soundfont": "default"}],
+                    "op": "set_mix",
+                    "master": {"volume_db": -6, "balance": 0.3},
+                    "tracks": [{"part": 1, "volume_db": -3}],
                 },
             ),
         ]
@@ -116,10 +118,10 @@ def main():
             selection_args = args(doc, "audio", "wav", selected_path)
             c.tool("score_export", selection_args)
             selected_hash = hashlib.sha256(selected_path.read_bytes()).hexdigest()
-            c.tool("runtime_configure", {"soundfonts": []})
+            c.tool("runtime", {"soundfonts": []})
             assert c.tool("score_export", selection_args, False)["error"]["code"] == "Unsupported"
             c.tool(
-                "runtime_configure",
+                "runtime",
                 {"soundfonts": [str(a.soundfont.resolve())]},
             )
             c.tool("score_export", selection_args)

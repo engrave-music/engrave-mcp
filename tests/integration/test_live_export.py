@@ -163,7 +163,7 @@ def main():
             {"document": doc, "format": ("measure" + "_positions"), "path": str(positions)},
         )
         hashes["positions"] = hashlib.sha256(positions.read_bytes()).hexdigest()
-        outline = c.tool("score_outline", {"document": doc})["outline"]
+        outline = c.tool("score_read", {"document": doc, "mode": "outline", "include_ids": True})["outline"]
         measure = outline["measures"][0]["id"]
         c.tool(
             "score_edit",
@@ -222,7 +222,9 @@ def main():
         # PNG renders up to 16 pages per engine call; crossing a batch boundary
         # must give the same bytes as one call per page.
         c.tool("score_edit", {"document": doc, "ops": [{"op": "insert_measures", "count": 20}]})
-        measures = c.tool("score_outline", {"document": doc})["outline"]["measures"]
+        measures = c.tool("score_read", {"document": doc, "mode": "outline", "include_ids": True})["outline"][
+            "measures"
+        ]
         breaks = [{"op": "set_break", "measure": m["id"], "kind": "page", "on": True} for m in measures[:20]]
         c.tool("score_edit", {"document": doc, "ops": breaks})
         page_count = c.tool("score_layout", {"document": doc, "mode": "pages"})["page_count"]

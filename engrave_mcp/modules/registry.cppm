@@ -6,22 +6,17 @@ import loia.text;
 
 export namespace music::api {
 
-// The phrase grammar a write_phrase lane's content follows: phrase_grammar ends on the grace sentence that
-// phrase_grace_defaults continues.
-inline constexpr auto phrase_grace_defaults =
-    "Numbered kinds default to and require the reciprocal of their number (1/4, 1/8, 1/16 or 1/32). "
-    "The two unnumbered kinds default to 1/8 and accept any standard note value up to 1/4.";
+// The phrase grammar a write_phrase lane's content follows.
+inline constexpr auto phrase_grace_defaults = "Numbered graces use fixed value; acciac/appog default 1/8.";
 inline constexpr auto phrase_grammar =
-    "Space-separated content string. Pitches Eb4 F#5 C###4, drums d36 (0-127), rest r, chord [C4 E4 G4]. "
-    "Tie out C4~ or [C4~ E4], tie in ~C4 or [~C4 E4]. Note attributes (ghost) (dead) (head=name). "
-    "Durations :w :h :q (default) :e :s :32 :64 with up to two dots (:h..), or :3/8 (binary denominator <=1024). "
-    "| checks a bar boundary. @1/4 seeks forward in the bar. Tuplets 3:2(A4:e G4:e F4:e) may nest. "
-    "Append (elapsed=1/4) to check duration. Graces before a chord acciac(D5) appog(E5) grace4(F5) grace16(G5) grace32(A5), "
-    "after it after8(D5) after16(E5) after32(F5). Use one pitch or chord and an optional duration suffix.";
+    "Space-separated tokens; span bars with |. Order: [grace] pitch/chord [attrs] [:dur] [~] [after-grace]. "
+    "Pitches Eb4 F#5, chord [C4 E4 G4], rest r, drums d0..127 (GM: d36=kick d38=snare d42/46/44=hh d49=crash d51=ride). "
+    "Ties ~C4 / C4~. Attrs (ghost)(dead)(head=name). Durs :w :h :q(default) :e :s :32 :64, dots :h.., or :3/8. "
+    "@1/4 seeks in bar. Tuplets 3:2(A4:e G4:e F4:e). Graces: acciac/appog/grace4/16/32(...), after8/16/32(...).";
 
 Json declared_tools();
 
-enum struct HandlerId { OPEN, CREATE, CLOSE, OUTLINE, QUERY, LAYOUT, READ_MUSIC, EDIT, EXPORT, RUNTIME_INFO, CHECKPOINT, CONFIGURE, COUNT };
+enum struct HandlerId { OPEN, CREATE, READ, LAYOUT, EDIT, CHECKPOINT, EXPORT, CLOSE, RUNTIME, COUNT };
 
 // Known-tool decode failures return the error envelope with MCP isError=true;
 // unknown tools remain JSON-RPC invalid parameters. structuredContent is the

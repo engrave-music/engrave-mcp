@@ -186,7 +186,7 @@ async def run_basic_startup_check(binary: Path, workdir: Path) -> None:
             async with ClientSession(read, write) as session:
                 initialized = await session.initialize()
                 assert initialized.server_info.name == "engrave-mcp"
-                info = await session.call_tool("runtime_info", {})
+                info = await session.call_tool("runtime", {})
                 assert not info.is_error and info.structured_content["ok"]
 
 

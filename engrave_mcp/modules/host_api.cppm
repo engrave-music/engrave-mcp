@@ -307,7 +307,7 @@ Result<engrave::Batch> decode_batch(loia::Span<const Json> ops, const BatchConte
 Result<engrave::Ref> decode_ref(const Json &);
 Result<u64> decode_revision(const Json &);
 
-Json encode(const engrave::Outline &);
+Json encode(const engrave::Outline &, bool include_ids = false);
 Json encode(const engrave::QueryResult &);
 // Counts of what the batch created, removed and replaced; their IDs and each operation's items with ids.
 Json encode(const engrave::EditResult &, bool ids);
@@ -319,6 +319,7 @@ Json encode(const engrave::LayoutDrift &);
 
 Json encode(const engrave::Value &);
 Json encode(const engrave::PropertyRead &);
+Json encode(const engrave::StyleRead &);
 Json encode(const engrave::TypeInfo &);
 Json encode(const engrave::StyleInfo &);
 Json encode(const engrave::Capabilities &);
@@ -329,12 +330,10 @@ Json error_envelope(const HostError &);
 Json encode(const loia::Vec<engrave::ExportWarning> &);
 HostError api_error(const engrave::Error &);
 
-// The score_read_music events: staves, bars with their voices and marks, tuplets, lines and voltas.
+// The score_read(music) events: staves, bars with their voices and marks, tuplets, lines and voltas.
 Json music_events(const engrave::MusicWindow &, bool ids);
 
 Result<engrave::Phrase> decode_phrase(loia::Span<const PhraseLaneWire> lanes, loia::StrView path, engrave::ScoreSel score, usize op_index);
-// The playback track a wire selector names among the score's tracks.
-Result<engrave::TrackRef> resolve_track(const engrave::AudioTracks &tracks, const TrackWire &wire, loia::StrView path);
 
 namespace detail {
 
@@ -357,14 +356,11 @@ loia::Expected<engrave::Ref, TokenError> selector_from_wire(ElementAtWire &&wire
 Result<args_wire::ScoreOpenArgs> decode_score_open(const Json &j);
 Result<args_wire::ScoreCreateArgs> decode_score_create(const Json &j);
 Result<args_wire::ScoreCloseArgs> decode_score_close(const Json &j);
-Result<args_wire::ScoreOutlineArgs> decode_score_outline(const Json &j);
-Result<args_wire::ScoreQueryArgs> decode_score_query(const Json &j);
+Result<args_wire::ScoreReadArgs> decode_score_read(const Json &j);
 Result<args_wire::ScoreLayoutArgs> decode_score_layout(const Json &j);
-Result<args_wire::ScoreReadMusicArgs> decode_score_read_music(const Json &j);
 Result<args_wire::ScoreEditArgs> decode_score_edit(const Json &j);
-Result<args_wire::RuntimeInfoArgs> decode_runtime_info(const Json &j);
+Result<args_wire::RuntimeArgs> decode_runtime(const Json &j);
 Result<args_wire::CheckpointArgs> decode_checkpoint(const Json &j);
-Result<args_wire::RuntimeConfigureArgs> decode_runtime_configure(const Json &j);
 
 } // namespace detail
 
@@ -403,6 +399,7 @@ enum struct ExportKind { SCORE, RENDER, AUDIO, POSITIONS };
 struct Destination {
     loia::String path;
     bool directory = false;
+    bool single_page_file = false;
     loia::String requested_path;
 };
 
@@ -410,16 +407,31 @@ struct ExportRequest {
     PublicationFrame publication_frame;
     loia::String document;
     loia::Optional<u64> expected_revision;
+    loia::String format_name;
     ExportKind kind = ExportKind::SCORE;
     Destination destination;
     engrave::ExportOptions score_options;
     engrave::RenderOptions render_options;
     engrave::AudioOptions audio_options;
-    loia::Vec<TrackWire> audio_tracks; // Resolve part selectors against the live score.
     // Score, render and audio selections live in their public options above.
     // Positions use Document::positions(position_kind, position_score).
     engrave::ScoreSel position_score;
     engrave::PositionKind position_kind = engrave::PositionKind::MEASURE;
+};
+
+struct ExportBatchRequest {
+    PublicationFrame publication_frame;
+    loia::String document;
+    loia::Optional<u64> expected_revision;
+    bool batch = false;
+    loia::Vec<ExportRequest> items;
+
+    bool has_audio() const noexcept {
+        for (const auto &item : items) {
+            if (item.kind == ExportKind::AUDIO) return true;
+        }
+        return false;
+    }
 };
 
 struct Artifact {
@@ -436,6 +448,7 @@ struct RuntimeOptions {
 
 // Strict full decode, including option/format and destination compatibility.
 Result<ExportRequest> decode_export(const Json &);
+Result<ExportBatchRequest> decode_export_batch(const Json &);
 Json encode(const Artifact &);
 
 enum struct PublicationAdmission { COMMITTED, CANCELLED, DEADLINE_EXCEEDED, PREPARE_FAILED };
@@ -447,6 +460,11 @@ Result<Json> live_export(engrave::Document &, const ExportRequest &, const Expor
                          loia::TimePoint submitted, ExportTiming &, const RuntimeOptions &runtime = {},
                          loia::Optional<BeginPublication> begin_publication = loia::nullopt,
                          loia::Vec<loia::String> *visible_paths = nullptr);
+
+Result<Json> live_export_batch(engrave::Document &, const ExportBatchRequest &, const ExportLimits &, FnRef<bool()> cancelled,
+                               loia::TimePoint submitted, ExportTiming &, const RuntimeOptions &runtime = {},
+                               loia::Optional<BeginPublication> begin_publication = loia::nullopt,
+                               loia::Vec<loia::String> *visible_paths = nullptr);
 
 // An audio export between its owner-thread setup and its render: the staging
 // directory, the report inputs and an engrave::PreparedAudio, which holds the
@@ -462,6 +480,16 @@ struct PreparedAudioExport {
     loia::Optional<loia::Box<State>> state;
 };
 
+struct PreparedBatchExport {
+    struct State;
+    explicit PreparedBatchExport(loia::Box<State>) noexcept;
+    PreparedBatchExport(PreparedBatchExport &&) noexcept;
+    PreparedBatchExport &operator=(PreparedBatchExport &&) noexcept;
+    ~PreparedBatchExport();
+
+    loia::Optional<loia::Box<State>> state;
+};
+
 // Owner thread. Validates the destination and mix, creates the staging
 // directory and calls Document::prepare_audio, whose revision becomes the
 // report's source_revision.
@@ -473,6 +501,14 @@ Result<PreparedAudioExport> prepare_audio_export(engrave::Document &, const Expo
 // before begin_publication, then publishes and reports like live_export.
 // `cancelled` is polled only on the calling thread.
 Result<Json> finish_audio_export(PreparedAudioExport, FnRef<bool()> cancelled, ExportTiming &,
+                                 loia::Optional<BeginPublication> begin_publication = loia::nullopt,
+                                 loia::Vec<loia::String> *visible_paths = nullptr);
+
+Result<PreparedBatchExport> prepare_batch_export(engrave::Document &, const ExportBatchRequest &, const ExportLimits &,
+                                                 FnRef<bool()> cancelled, loia::TimePoint submitted, ExportTiming &,
+                                                 const RuntimeOptions &runtime = {});
+
+Result<Json> finish_batch_export(PreparedBatchExport, FnRef<bool()> cancelled, ExportTiming &,
                                  loia::Optional<BeginPublication> begin_publication = loia::nullopt,
                                  loia::Vec<loia::String> *visible_paths = nullptr);
 
@@ -500,16 +536,12 @@ public:
 
     Json open(const Json &); // Engine::open rejects native scores with mscVersion < 460
     Json create_document(const Json &);
-    Json close(const Json &);
-
-    Json outline(const Json &);
-    Json query(const Json &);
+    Json read(const Json &);
     Json layout(const Json &);
-    Json read_music(const Json &);
-    Json configure(const Json &);
     Json edit(const Json &, const loia::Atomic<bool> *cancelled = nullptr);
     Json checkpoint(const Json &, const loia::Atomic<bool> *cancelled = nullptr);
-    Json runtime_info(const Json &);
+    Json close(const Json &);
+    Json runtime(const Json &);
 
     Result<void> with_document(loia::StrView token, loia::Optional<u64> expected_revision, FnRef<Result<void>(engrave::Document &)> fn);
 

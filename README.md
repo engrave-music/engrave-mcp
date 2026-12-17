@@ -54,20 +54,21 @@ is available for MuseScore 4.x interop where the score stays inside its document
 - Speak MCP over stdio JSON-RPC in both modern stateless mode (`2026-07-28`) and
   legacy session mode (`2025-11-25` / `2025-06-18`).
 - Open MSCZ/MSCX, MusicXML/MXL, MIDI, Guitar Pro (GP1–GP7/GPX/PTB) and MNX.
-- Create a score from a template or instrument list, with an initial key, meter, tempo and bar count.
-- Read notation with `score_read_music`. Use `score_query` for source data without
-  layout and `score_layout` for geometry and checkpoint comparisons.
+- Create a score from a template or instrument list, with an initial key (fifths `-7..7` or musical key strings like `"Eb"`, `"F#m"`), meter, tempo, bar count and optional `pickup`.
+- Read notation (`music`, with `pitch_mode`: `concert`/`written`/`both`), `outline`, `elements`, `properties`, `audio_mix` and `styles` with `score_read`. Use `score_layout` for `pages`, geometry `boxes`, unified `lint` (`layout: false` for fast source-only lint) and checkpoint `drift`.
 - Mix musical edits, property overrides and style changes in one `score_edit`
-  batch. Its 31 operations resolve references as each operation runs. Batches
+  batch. Its 28 operations resolve references as each operation runs. Batches
   are atomic by default. Set `atomic: false` for prefix commits or `include_ids: true`
   to receive IDs alongside counts. Named checkpoints (`score_checkpoint`) support
   save, restore, drop and list.
-- Bars, staves, voices, parts, notes and pages count from 1; only positions in
-  a request (`ops[i]`, `from_op`, `item`) count from 0.
-- Export score files, PDF/PNG/SVG vector and raster pages, synthesized audio
-  (WAV/FLAC/Opus/MP3) and layout position data directly from the **live**
-  in-memory document, with durable publication.
-- Hot-load fonts and replace SoundFonts at runtime (`runtime_configure`).
+- Physical measures, staves, voices, parts, notes and pages count from 1; printed
+  `bar` is 0 (pickup) or 1..N; only positions in a request (`ops[i]`, `from_op`,
+  `item`) count from 0.
+- Export single or batch (`outputs[]`) score files, PDF/PNG/SVG vector and raster
+  pages (directory or single-page `.png`/`.svg`, purging stale `page-*` files),
+  synthesized audio (WAV/FLAC/Opus/MP3) and layout position data directly from
+  the **live** in-memory document, with durable publication.
+- Inspect runtime catalogs and hot-load fonts or replace SoundFonts at runtime (`runtime`).
 
 ## Quick start (Windows)
 
@@ -106,20 +107,17 @@ A packaged build finds its sibling `assets/` directory automatically:
 
 ## Tools
 
-| Tool                | What it does                                                                                                                                                                                                            |
-| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `score_open`        | Open from `path` or base64 `data` (+ `format`, `filename_hint`, `strict_ids`).                                                                                                                                          |
-| `score_create`      | Choose `template_id` or `template_path`. Optional `parts` replaces the template instruments. Set `title`, `subtitle`, `composer`, `lyricist`, `key`, `meter`, `tempo`, `measures`.                                      |
-| `score_close`       | Close a document, release its checkpoints, and free its memory.                                                                                                                                                         |
-| `score_outline`     | Title/metadata, parts, measures, signatures, page count, saved `checkpoints`, revision.                                                                                                                                 |
-| `score_query`       | Read `elements`, `properties`, `audio_mix` (includes tracks) or source-only `lint` without layout.                                                                                                                      |
-| `score_layout`      | Read `pages` with page count and systems, `boxes` with 1-based pages, geometry and source `lint`, or `drift` against a named `checkpoint`.                                                                              |
-| `score_read_music`  | Read `text`, `events` or `both` from `measure`, optionally filtering by `count`, `staves`, `voices`, `excerpt` and `include_ids`.                                                                                       |
-| `score_edit`        | Apply up to 1,024 musical and DOM operations together (`add_spanner` accepts an onset ref or 1-based bar-end integer for `end`; property targets include authored sub-elements `{owner, role, ordinal?, subordinal?}`). |
-| `score_export`      | Export `format` (`mscz`, `pdf`, `png`, `svg`, `wav`, `flac`, `opus`, `mp3`, positions, etc.) to `path` (audio `bit_depth`: `"float32"`, `"16"`, `"24"`, `"32"`).                                                        |
-| `runtime_info`      | Inspect capabilities, limits, open `documents` (with their saved `checkpoints`), assets, and catalogs (`scope`: `overview`, `templates`, `instruments`, `types`, `type`, `styles`, `ops`).                              |
-| `score_checkpoint`  | Save, restore, drop or list named in-memory snapshots (`action`: `save`, `restore`, `drop`, `list`). Restoring clears a poisoned document and advances revision.                                                        |
-| `runtime_configure` | Hot-load a font (`add_font`) and/or replace the ordered `soundfonts` list at runtime.                                                                                                                                   |
+| Tool               | What it does                                                                                                                                                                                                                                           |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `score_open`       | Open from `path` or base64 `data` (+ `format`, `filename_hint`, `strict_ids`).                                                                                                                                                                         |
+| `score_create`     | Choose `template_id` (default `Treble_Clef`) or `template_path`. Optional `parts` replaces template instruments. Set `title`, `subtitle`, `composer`, `lyricist`, `key` (fifths or `"C"`, `"Eb"`, `"F#m"`), `meter`, `tempo`, `measures`, `pickup`.    |
+| `score_read`       | Read `music` (default; `text`/`events`/`both`, `measure` or printed `bar`, `pitch_mode`: `concert`/`written`/`both`), `outline` (`include_ids` optional), `elements`, `properties`, `audio_mix` or `styles`.                                           |
+| `score_layout`     | Read `pages` (page count and systems), `boxes` (geometry query), unified `lint` (`layout: false` for fast source-only lint), or `drift` against a named `checkpoint`.                                                                                  |
+| `score_edit`       | Apply up to 1,024 musical and DOM operations together (`write_phrase`, `add_lyrics`, `add_mark`, `set_tempo`, `set_key`, `set_mix`, `generate_excerpts`, `add_spanner`, property/style edits; targets include `{owner, role, ordinal?, subordinal?}`). |
+| `score_checkpoint` | Save, restore, drop or list named in-memory snapshots (`action`: `save`, `restore`, `drop`, `list`). Restoring clears a poisoned document and advances revision.                                                                                       |
+| `score_export`     | Write one (`format` + `path` + `options`) or batch `outputs[]` (`mscz`, `pdf`, `png`, `svg`, `wav`, `flac`, `opus`, `mp3`, positions, etc.; `expand_repeats`; WAV/FLAC `bit_depth`: `"float32"`, `"16"`, `"24"`, `"32"`).                              |
+| `score_close`      | Close a document, release its checkpoints, and free its memory.                                                                                                                                                                                        |
+| `runtime`          | Inspect `overview`, `templates`, `instruments`, `types`, `type`, `styles`, `ops`, or `configure` fonts (`add_font`) and ordered `soundfonts` at runtime (passing `add_font`/`soundfonts` implies `configure`).                                         |
 
 Every successful result carries `ok: true`. Failures carry
 `ok: false` and `error: {code, message, ...}` and set the MCP `isError` flag.
@@ -128,18 +126,24 @@ The generated tool schema lives in [engrave_mcp/tools.json](engrave_mcp/tools.js
 ### Reading and editing a score
 
 Pass the last revision as `expected_revision` (decimal string, matching the revision
-returned by responses). Optional arguments accept `null` as omitted. Whole-note
-fractions are strings such as `"0"`, `"1/4"` and `"3/8"`.
+returned by responses) on `score_edit`, `score_checkpoint`, or `score_export`.
+Read-only tools (`score_read`, `score_layout`) do not take `expected_revision`.
+Optional arguments accept `null` as omitted. Whole-note fractions are strings
+such as `"0"`, `"1/4"` and `"3/8"`.
 
-Omit `count` to fill the 32 KiB notation budget on bar boundaries. Resume with
-`measure` set to the returned `next_measure`. With `format: "events"`, the text
-is a one-line range summary and the events appear in `structuredContent`.
-Use the same `query` filter for source elements and layout boxes. Both query
-tools are read-only. Drift always compares against the specified checkpoint.
+In `score_read` (`mode: "music"`, the default), omit `count` to fill the 32 KiB
+notation budget on bar boundaries and resume with `measure` set to the returned
+`next_measure`. Pass `bar` (`0` for pickup, `1..N` for printed bar numbers) and
+`pitch_mode` (`"concert"`, `"written"`, or `"both"`). With `format: "events"`,
+the text is a one-line range summary and the events appear in `structuredContent`.
+Source elements (`score_read(mode: "elements")`) and layout boxes
+(`score_layout(mode: "boxes")`) share the same compact `query` filter and
+normalize common element type aliases case-insensitively.
 
-A `write_phrase` lane's `measure` and a `set_mix` track's `part` accept a live
-number, an EID or `{from_op, item}`. For example, these operations write into
-a new bar, add two lyric syllables and style a dynamic in one transaction.
+A `write_phrase` lane's `measure` (or `bar`) and a `set_mix` track's `part` accept
+a live number, an EID or `{from_op, item}`. For example, these operations write into
+a new bar, add two lyric syllables, style a dynamic with a hex color and update
+metadata in one transaction.
 
 ```json
 {
@@ -157,36 +161,42 @@ a new bar, add two lyric syllables and style a dynamic in one transaction.
       "type": "dynamic",
       "at": { "measure": 1 },
       "value": "mf",
-      "set": { "placement": "below" }
+      "set": { "placement": "below", "color": "#1E40AF" }
     },
     { "op": "set_score_info", "title": "Moon & Stars" }
   ]
 }
 ```
 
-Add the document handle to the example before calling `score_edit`. Use `add_lyrics`
-for lyrics and `add_mark` for other markings (`dynamic`, `articulation`, `ornament`,
-`slur`, `hairpin`, `text_line`, etc.; call `runtime_info` with `scope: "ops"` and
-`op: "add_mark"` for full per-kind fields and token enums). Use `custom_text` (omitting
-`value`) for a custom dynamic. Both `add_mark` and `set_tempo` accept inline `set`
-fields for placement, offset, color and visibility, and `add_spanner` accepts an onset
-ref or a 1-based bar number (meaning bar end) for `end`. Use `set_score_info` for plain
-Unicode metadata.
+Add the document handle to the example before calling `score_edit`. Use `write_phrase`
+for notes, chords, rests, tuplets, ties, graces and GM drums (`|` spans bars),
+`add_lyrics` for auto-flowing lyrics, and `add_mark` for markings (`at` for point
+marks, `start`+`end` for spans; call `runtime` with `scope: "ops"` and
+`op: "add_mark"` for full per-kind fields and token enums). Both `set_tempo` and
+singleton `add_mark` kinds upsert by default unless `stack: true` is passed, and
+both accept inline `set` fields (`placement`, `offset`, `color` as `"#RRGGBB[AA]"`,
+`visible`). `set_key` and `score_create` accept fifths `-7..7` or musical key
+strings (`"Eb"`, `"F#m"`, `"Dm"`). `generate_excerpts` returns `excerpts_created`
+with `{id, name, part}` entries. Configure audio mix defaults via `score_edit`
+(`set_mix`), then export single or batch `outputs[]` with `score_export`.
 
 The following calls illustrate the arguments and returned `structuredContent`.
 
 ```json
 {"method":"tools/call","params":{"name":"score_create",
-  "arguments":{"template_id":"Treble_Clef","title":"Prelude"}}}
+  "arguments":{"parts":["voice","piano"],"key":"Eb","meter":"4/4","pickup":"1/4","title":"Prelude"}}}
 {"ok":true,"document":"doc-807a1e3391c253a993f2c46ac95aedb4-1","revision":"1","outline":{"...":"..."},"diagnostics":[]}
 ```
 
 ```json
 {"method":"tools/call","params":{"name":"score_export",
   "arguments":{"document":"doc-807a1e3391c253a993f2c46ac95aedb4-1",
-    "format":"pdf","path":"C:/Scores/prelude.pdf"}}}
-{"ok":true,"source_revision":"1",
- "artifacts":[{"path":"C:/Scores/prelude.pdf","mime":"application/pdf","size":48213}]}
+    "outputs":[
+      {"format":"pdf","path":"C:/Scores/prelude.pdf"},
+      {"format":"svg","path":"C:/Scores/prelude-p1.svg","options":{"first_page":1,"last_page":1}}
+    ]}}}
+{"ok":true,"source_revision":"1","outputs":["..."],
+ "artifacts":[{"path":"C:/Scores/prelude.pdf","mime":"application/pdf","size":48213},{"path":"C:/Scores/prelude-p1.svg","mime":"image/svg+xml","size":19402}]}
 ```
 
 ## Client configuration
@@ -195,7 +205,7 @@ After packaging (for example to `artifacts/windows-next`), register the server
 in your MCP client configuration using an absolute path. A packaged bundle
 automatically discovers its sibling `assets/` directory, and auto-loads
 `soundfonts/FluidR3Mono_GM.sf3` when that SoundFont was packaged alongside it
-(pass `--soundfont` or call `runtime_configure` for packages without it or to
+(pass `--soundfont` or call `runtime` with `soundfonts` for packages without it or to
 select another SoundFont):
 
 ```json

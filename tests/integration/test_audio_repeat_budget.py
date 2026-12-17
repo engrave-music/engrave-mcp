@@ -66,7 +66,7 @@ async def capture(args, repeats):
     snapshot = (args.output / f"repeat-{repeats}.mscz").resolve()
     async with Client(args, args.output) as client:
         doc = (await client.tool("score_open", {"path": str(source)}))["document"]
-        duration = (await client.tool("score_outline", {"document": doc}))["outline"]["duration"]
+        duration = (await client.tool("score_read", {"document": doc, "mode": "outline"}))["outline"]["duration"]
         await client.tool(
             "score_export",
             {"document": doc, "format": "mscz", "path": str(snapshot)},
@@ -75,13 +75,13 @@ async def capture(args, repeats):
             no_repeat = (args.output / "no-repeat-live.wav").resolve()
             await client.tool(
                 "score_export",
-                {"document": doc, "format": "wav", "path": str(no_repeat), "options": {"use_repeats": False}},
+                {"document": doc, "format": "wav", "path": str(no_repeat), "options": {"expand_repeats": False}},
             )
             assert 0 < no_repeat.stat().st_size < 1024**3
             repeated = (args.output / "repeated-live.wav").resolve()
             failed = await client.tool(
                 "score_export",
-                {"document": doc, "format": "wav", "path": str(repeated), "options": {"use_repeats": True}},
+                {"document": doc, "format": "wav", "path": str(repeated), "options": {"expand_repeats": True}},
                 error=True,
             )
             assert failed["error"]["code"] == "ResourceLimit" and not repeated.exists(), failed
@@ -111,7 +111,7 @@ async def capture_mid_measure_end(args):
         )
         await client.tool(
             "score_export",
-            {"document": doc, "format": "wav", "path": str(output), "options": {"use_repeats": False}},
+            {"document": doc, "format": "wav", "path": str(output), "options": {"expand_repeats": False}},
         )
         await client.tool("score_close", {"document": doc})
     return snapshot, output.stat().st_size
@@ -144,7 +144,7 @@ def main():
         "live_expanded_seconds": large_duration,
     }
     for repeats, seconds in ((False, 4), (True, expanded_duration)):
-        options = {"format": "wav", "use_repeats": repeats}
+        options = {"format": "wav", "expand_repeats": repeats}
         expected = projection(seconds)
         produced = live_budget(args, short, options, expected, "success")
         rejected = live_budget(args, short, options, produced["output_bytes"] - 1, "ResourceLimit")
@@ -168,14 +168,14 @@ def main():
     results["large_no_repeat_bounded"] = live_budget(
         args,
         large,
-        {"format": "wav", "use_repeats": False},
+        {"format": "wav", "expand_repeats": False},
         projection(4),
         "success",
     )
     results["mid_measure_no_repeat_at_encoded_size"] = live_budget(
         args,
         mid_measure,
-        {"format": "wav", "use_repeats": False},
+        {"format": "wav", "expand_repeats": False},
         mid_measure_size,
         "success",
     )
@@ -184,7 +184,7 @@ def main():
     results["mid_measure_engine_overrun"] = live_budget(
         args,
         mid_measure,
-        {"format": "wav", "use_repeats": False},
+        {"format": "wav", "expand_repeats": False},
         mid_measure_size - 1,
         "ResourceLimit",
     )

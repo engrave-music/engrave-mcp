@@ -137,10 +137,10 @@ DispatchResult complete_publication(const PublicationScope &publication, Request
 } // namespace
 
 struct AsyncSession::Impl {
-    // One audio export from admission to completion. The session thread owns
+    // One audio (or batch-with-audio) export from admission to completion. The session thread owns
     // its queue position; the owner thread, then the audio lane, run it.
     struct AudioRun {
-        ExportRequest request;
+        ExportBatchRequest batch;
         loia::Arc<loia::Atomic<bool>> cancel;
         loia::TimePoint submitted;
         loia::Arc<ExportTiming> timing;
@@ -151,6 +151,7 @@ struct AsyncSession::Impl {
         // Session thread only: prevents double release when complete() falls back after a release_lane() post failure.
         bool lane_released = false;
         loia::Optional<PreparedAudioExport> prepared;
+        loia::Optional<PreparedBatchExport> prepared_batch;
     };
 
     loia::Weak<Impl> self_;
@@ -385,9 +386,16 @@ struct AsyncSession::Impl {
             } else {
                 auto cancelled = [&] { return audio_cancelled(*run); };
                 auto result = (*host)->with_document(
-                    run->request.document, run->request.expected_revision, [&](engrave::Document &document) -> Result<void> {
+                    run->batch.document, run->batch.expected_revision, [&](engrave::Document &document) -> Result<void> {
+                        if (run->batch.batch) {
+                            auto prepared =
+                                prepare_batch_export(document, run->batch, limits, cancelled, run->submitted, *run->timing, *runtime);
+                            if (!prepared) return loia::Unexpected(loia::move(prepared.error()));
+                            run->prepared_batch.emplace(loia::move(*prepared));
+                            return {};
+                        }
                         auto prepared =
-                            prepare_audio_export(document, run->request, limits, cancelled, run->submitted, *run->timing, *runtime);
+                            prepare_audio_export(document, run->batch.items[0], limits, cancelled, run->submitted, *run->timing, *runtime);
                         if (!prepared) return loia::Unexpected(loia::move(prepared.error()));
                         run->prepared.emplace(loia::move(*prepared));
                         return {};
@@ -401,13 +409,14 @@ struct AsyncSession::Impl {
                 }
             }
         }
-        if (run->prepared) {
+        if (run->prepared || run->prepared_batch) {
             // The active task carries over: active_tasks and EXECUTING stay
             // set until the lane finishes, for exit 74 and the watchdog.
             if (audio_lane.try_post([this, run] { finish_audio(run); })) {
                 return;
             }
             run->prepared.reset();
+            run->prepared_batch.reset();
             outcome = ToolCallOutcome::error("out of memory posting audio render");
         }
         finish_audio_task(*run, loia::move(outcome));
@@ -419,8 +428,6 @@ struct AsyncSession::Impl {
         PublicationScope publication;
         auto *execution = run->execution ? run->execution->get() : nullptr;
         const auto deadline = run->submitted + limits.deadline;
-        auto prepared = loia::move(*run->prepared);
-        run->prepared.reset();
         auto cancelled = [&] { return audio_cancelled(*run); };
         // PreparedAudio is destroyed before publication, which can block on disk.
         // Queue retirement as soon as we reach that point, or on an earlier error.
@@ -431,13 +438,20 @@ struct AsyncSession::Impl {
                 drain = owner_queue.try_post([this] { (*host)->drain_soundfonts(); });
             }
         };
-        auto output = finish_audio_export(
-            loia::move(prepared), cancelled, *run->timing,
-            [&](FnRef<bool()> deadline_expired, const Json &success_payload, PublicationReportBounds bounds) {
-                queue_drain();
-                return begin_publication(execution, publication, deadline, cancelled, deadline_expired, success_payload, bounds);
-            },
-            &visible_paths);
+        auto admit_pub = [&](FnRef<bool()> deadline_expired, const Json &success_payload, PublicationReportBounds bounds) {
+            queue_drain();
+            return begin_publication(execution, publication, deadline, cancelled, deadline_expired, success_payload, bounds);
+        };
+        Result<Json> output = Json{};
+        if (run->prepared_batch) {
+            auto prepared = loia::move(*run->prepared_batch);
+            run->prepared_batch.reset();
+            output = finish_batch_export(loia::move(prepared), cancelled, *run->timing, BeginPublication(admit_pub), &visible_paths);
+        } else {
+            auto prepared = loia::move(*run->prepared);
+            run->prepared.reset();
+            output = finish_audio_export(loia::move(prepared), cancelled, *run->timing, BeginPublication(admit_pub), &visible_paths);
+        }
         queue_drain();
         auto result = complete_publication(publication, execution, loia::move(output), loia::move(visible_paths));
         publication.release();
@@ -461,7 +475,7 @@ struct AsyncSession::Impl {
 
     // While the lane is busy the export waits in audio_queue, so cancelling it
     // never touches the owner or the lane.
-    void audio_export(EventLoop &loop, ExportRequest request, loia::Arc<loia::Atomic<bool>> request_cancel, loia::TimePoint submitted,
+    void audio_export(EventLoop &loop, ExportBatchRequest batch, loia::Arc<loia::Atomic<bool>> request_cancel, loia::TimePoint submitted,
                       loia::Arc<ExportTiming> timing, loia::Optional<loia::Arc<RequestExecution>> execution,
                       loia::Optional<loia::Arc<CancelSignal>> cancel, ToolCallCallback callback) {
         if (cancel && (*cancel)->cancelled) {
@@ -474,7 +488,7 @@ struct AsyncSession::Impl {
         }
         auto state = execution ? *execution : loia::make_arc<RequestExecution>();
         auto run = loia::make_arc<AudioRun>(AudioRun{
-            .request = loia::move(request),
+            .batch = loia::move(batch),
             .cancel = loia::move(request_cancel),
             .submitted = submitted,
             .timing = loia::move(timing),
@@ -575,7 +589,7 @@ struct AsyncSession::Impl {
         self->start_audio();
     }
 
-    DispatchResult run_live_export(const ExportRequest &request, const loia::Arc<loia::Atomic<bool>> &request_cancel,
+    DispatchResult run_live_export(const ExportBatchRequest &batch, const loia::Arc<loia::Atomic<bool>> &request_cancel,
                                    const loia::Arc<ExportTiming> &timing, loia::TimePoint submitted,
                                    const loia::Optional<loia::Arc<RequestExecution>> &execution) {
         timing->add("owner_dispatch", submitted);
@@ -586,13 +600,13 @@ struct AsyncSession::Impl {
         const auto deadline = submitted + limits.deadline;
         auto runtime = (*host)->runtime_options();
         if (!runtime) return ToolCallOutcome::ok(error_envelope(runtime.error()));
-        auto result = (*host)->with_document(request.document, request.expected_revision, [&](engrave::Document &document) -> Result<void> {
+        auto result = (*host)->with_document(batch.document, batch.expected_revision, [&](engrave::Document &document) -> Result<void> {
             auto cancelled = [&] {
                 return request_cancel->load(loia::MemoryOrder::Acquire) || stopping.load(loia::MemoryOrder::Acquire) ||
                        publication_gate.closing.load(loia::MemoryOrder::Acquire);
             };
-            payload = live_export(
-                document, request, limits, cancelled, submitted, *timing, *runtime,
+            payload = live_export_batch(
+                document, batch, limits, cancelled, submitted, *timing, *runtime,
                 [&](FnRef<bool()> deadline_expired, const Json &success_payload, PublicationReportBounds bounds) {
                     return begin_publication(exec_ptr, publication, deadline, cancelled, deadline_expired, success_payload, bounds);
                 },
@@ -837,13 +851,17 @@ void AsyncSession::call(EventLoop &loop, loia::String name, Json arguments, loia
         request_cancel = loia::make_arc<loia::Atomic<bool>>(false);
     }
     if (spec->handler == HandlerId::EXPORT) {
-        auto request = decode_export(arguments);
-        if (!request) {
-            callback(ToolCallOutcome::ok(error_envelope(request.error())));
+        auto batch = decode_export_batch(arguments);
+        if (!batch) {
+            callback(ToolCallOutcome::ok(error_envelope(batch.error())));
             return;
         }
-        if (execution) request->publication_frame = (*execution)->publication_frame;
-        auto timing = loia::make_arc<ExportTiming>("live", request->destination.path);
+        if (execution) {
+            batch->publication_frame = (*execution)->publication_frame;
+            for (auto &item : batch->items) item.publication_frame = (*execution)->publication_frame;
+        }
+        const auto dest_label = batch->items.empty() ? loia::String{} : batch->items[0].destination.path;
+        auto timing = loia::make_arc<ExportTiming>(batch->batch ? "batch" : "live", dest_label);
         auto req_cancel = *request_cancel;
         auto finish_cb = loia::make_arc<ToolCallCallback>(loia::move(callback));
         ToolCallCallback wrapped = [execution, timing, finish_cb](ToolCallOutcome outcome) mutable {
@@ -858,14 +876,14 @@ void AsyncSession::call(EventLoop &loop, loia::String name, Json arguments, loia
                 cb(loia::move(outcome));
             }
         };
-        if (request->kind == ExportKind::AUDIO) {
-            self->audio_export(loop, loia::move(*request), loia::move(req_cancel), submitted, timing, execution, loia::move(cancel),
+        if (batch->has_audio()) {
+            self->audio_export(loop, loia::move(*batch), loia::move(req_cancel), submitted, timing, execution, loia::move(cancel),
                                loia::move(wrapped));
         } else {
             self->dispatch(
                 loop,
-                [self, request = loia::move(*request), req_cancel = loia::move(req_cancel), timing, submitted, execution] {
-                    return self->run_live_export(request, req_cancel, timing, submitted, execution);
+                [self, batch = loia::move(*batch), req_cancel = loia::move(req_cancel), timing, submitted, execution] {
+                    return self->run_live_export(batch, req_cancel, timing, submitted, execution);
                 },
                 request_cancel, execution, loia::move(cancel), loia::move(wrapped));
         }

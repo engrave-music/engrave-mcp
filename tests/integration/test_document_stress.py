@@ -127,7 +127,7 @@ def main():
                 samples = []
                 for iteration in range(120):
                     doc = call("score_create", {"template_id": "Treble_Clef"})["document"]
-                    outline = call("score_outline", {"document": doc})["outline"]
+                    outline = call("score_read", {"document": doc, "mode": "outline", "include_ids": True})["outline"]
                     if len(outline["measures"]) > 1:
                         call(
                             "score_edit",
@@ -142,7 +142,7 @@ def main():
                                 ],
                             },
                         )
-                        outline = call("score_outline", {"document": doc})["outline"]
+                        outline = call("score_read", {"document": doc, "mode": "outline"})["outline"]
                     assert len(outline["measures"]) == 1
                     call(
                         "score_edit",

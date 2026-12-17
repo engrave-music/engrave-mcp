@@ -62,9 +62,13 @@ Result<loia::Vec<PhraseItem>> content(StrView text, const loia::String &path) {
 
 Result<PhraseLane> lane(const PhraseLaneWire &wire, const loia::String &path, usize op_index) {
     PhraseLane result;
-    auto measure = detail::edit_ref_operand(loia::JsonRef(wire.measure), OpFieldKind::MEASURE_REF, path + ".measure", op_index);
-    if (!measure) return loia::Unexpected(loia::move(measure.error()));
-    result.start_measure = loia::move(*measure);
+    if (wire.bar.has_value()) {
+        result.start_measure = engrave::MeasureIndex{*wire.bar, true};
+    } else {
+        auto measure = detail::edit_ref_operand(loia::JsonRef(*wire.measure), OpFieldKind::MEASURE_REF, path + ".measure", op_index);
+        if (!measure) return loia::Unexpected(loia::move(measure.error()));
+        result.start_measure = loia::move(*measure);
+    }
     if (wire.offset) {
         if (!phrase_terms(*wire.offset)) {
             return reject(path + ".offset", "a nonnegative fraction such as 3/8 with canonical decimal terms");

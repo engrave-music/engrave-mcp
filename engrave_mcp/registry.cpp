@@ -10,18 +10,11 @@ import loia.text;
 namespace music::api {
 
 namespace {
-constexpr loia::Array specs = {ToolSpec{"score_open", HandlerId::OPEN},
-                               ToolSpec{"score_create", HandlerId::CREATE},
-                               ToolSpec{"score_close", HandlerId::CLOSE},
-                               ToolSpec{"score_outline", HandlerId::OUTLINE},
-                               ToolSpec{"score_query", HandlerId::QUERY},
-                               ToolSpec{"score_layout", HandlerId::LAYOUT},
-                               ToolSpec{"score_read_music", HandlerId::READ_MUSIC},
-                               ToolSpec{"score_edit", HandlerId::EDIT},
-                               ToolSpec{"score_export", HandlerId::EXPORT},
-                               ToolSpec{"runtime_info", HandlerId::RUNTIME_INFO},
-                               ToolSpec{"score_checkpoint", HandlerId::CHECKPOINT},
-                               ToolSpec{"runtime_configure", HandlerId::CONFIGURE}};
+constexpr loia::Array specs = {ToolSpec{"score_open", HandlerId::OPEN},     ToolSpec{"score_create", HandlerId::CREATE},
+                               ToolSpec{"score_read", HandlerId::READ},     ToolSpec{"score_layout", HandlerId::LAYOUT},
+                               ToolSpec{"score_edit", HandlerId::EDIT},     ToolSpec{"score_checkpoint", HandlerId::CHECKPOINT},
+                               ToolSpec{"score_export", HandlerId::EXPORT}, ToolSpec{"score_close", HandlerId::CLOSE},
+                               ToolSpec{"runtime", HandlerId::RUNTIME}};
 
 consteval bool complete() {
     loia::Array<int, static_cast<loia::usize>(HandlerId::COUNT)> counts{};

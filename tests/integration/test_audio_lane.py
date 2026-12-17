@@ -55,7 +55,7 @@ class Lane:
         return (await self.client.tool("score_open", {"path": str(SOURCE)}))["document"]
 
     async def revision(self, doc):
-        return (await self.client.tool("score_outline", {"document": doc}))["revision"]
+        return (await self.client.tool("score_read", {"document": doc, "mode": "outline"}))["revision"]
 
     async def held(self, doc, name):
         """Start an audio export and return once its render holds on the lane."""
@@ -87,7 +87,7 @@ class Lane:
 async def scenarios(args, out):
     evidence = {}
     # Both host and engine stage under the child process's temporary directory.
-    # Count the files on disk independently of what runtime_info reports.
+    # Count the files on disk independently of what runtime reports.
     temp = Path(tempfile.mkdtemp(prefix="runtime-", dir=out))
 
     def staged_soundfonts():
@@ -99,7 +99,7 @@ async def scenarios(args, out):
         client = await Client(args, out).__aenter__()
     try:
         lane = Lane(client, out)
-        startup = await client.tool("runtime_info", {})
+        startup = await client.tool("runtime", {})
         (original,) = map(Path, startup["capabilities"]["soundfonts"])
         assert staged_soundfonts() == {original}
         assert original.read_bytes() == args.soundfont.read_bytes()
@@ -113,7 +113,7 @@ async def scenarios(args, out):
         # 1. Query and edit the exporting document while its render runs: the
         # export keeps its setup revision and pre-edit audio.
         identity, future, path = await lane.held(doc, "same-doc")
-        note = (await client.tool("score_query", {"document": doc, "mode": "elements", "query": {"types": ["Note"]}}))[
+        note = (await client.tool("score_read", {"document": doc, "mode": "elements", "query": {"types": ["Note"]}}))[
             "elements"
         ][0]["id"]
         edited = await client.tool(
@@ -138,7 +138,7 @@ async def scenarios(args, out):
         other_edit = await client.tool(
             "score_edit", {"document": other, "ops": [{"op": "insert_measures", "count": 2}]}
         )
-        await client.tool("score_query", {"document": other, "mode": "elements", "query": {"limit": 2}})
+        await client.tool("score_read", {"document": other, "mode": "elements", "query": {"limit": 2}})
         assert other_edit["ok"] and not future.done()
         lane.release(path)
         assert lane.result(await asyncio.wait_for(future, 60))["ok"]
@@ -150,7 +150,7 @@ async def scenarios(args, out):
         closing_revision = await lane.revision(closing)
         identity, future, path = await lane.held(closing, "closed-doc")
         await client.tool("score_close", {"document": closing})
-        missing = await client.tool("score_outline", {"document": closing}, error=True)
+        missing = await client.tool("score_read", {"document": closing, "mode": "outline"}, error=True)
         assert missing["error"]["code"] == "NotFound" and not future.done(), missing
         lane.release(path)
         held = lane.result(await asyncio.wait_for(future, 60))
@@ -166,7 +166,7 @@ async def scenarios(args, out):
         else:
             replacement_sf.write_bytes(SINE.read_bytes())
         identity, future, path = await lane.held(fresh, "soundfont")
-        configured = await client.tool("runtime_configure", {"soundfonts": [str(replacement_sf)]})
+        configured = await client.tool("runtime", {"soundfonts": [str(replacement_sf)]})
         (replacement,) = map(Path, configured["capabilities"]["soundfonts"])
         assert replacement.name == replacement_sf.name and replacement.read_bytes() == replacement_sf.read_bytes()
         replacement_sf.unlink()
@@ -176,13 +176,13 @@ async def scenarios(args, out):
         assert lane.result(await asyncio.wait_for(future, 60))["ok"]
         assert path.read_bytes() == reference_bytes
         # The original stays pinned for "default" even after its render finishes.
-        current = await client.tool("runtime_info", {})
+        current = await client.tool("runtime", {})
         assert current["capabilities"]["soundfonts"] == configured["capabilities"]["soundfonts"]
         assert staged_soundfonts() == {original, replacement}
         sine_path = out / "sine.wav"
         await client.tool("score_export", wav(fresh, sine_path))
         assert sine_path.read_bytes() != reference_bytes
-        restored = await client.tool("runtime_configure", {"soundfonts": ["default"]})
+        restored = await client.tool("runtime", {"soundfonts": ["default"]})
         assert restored["capabilities"]["soundfonts"] == startup["capabilities"]["soundfonts"]
         assert staged_soundfonts() == {original}
         evidence["single_managed_copy_and_retirement"] = True
@@ -571,17 +571,17 @@ async def owner_progress_during_audio_publish(args, out):
         # available to "default" for the lifetime of this server.
         transient = out / ("transient-" + args.soundfont.name)
         transient.write_bytes(args.soundfont.read_bytes())
-        info = await client.tool("runtime_configure", {"soundfonts": [str(transient.resolve())]})
+        info = await client.tool("runtime", {"soundfonts": [str(transient.resolve())]})
         (retained,) = map(Path, info["capabilities"]["soundfonts"])
         transient.unlink()
         _, audio_future, audio_path = await lane.held(doc, "held-publish")
-        await client.tool("runtime_configure", {"soundfonts": []})
+        await client.tool("runtime", {"soundfonts": []})
         assert retained.is_file()
         arm.touch()
         lane.release(audio_path)
         await lane.marker("AUDIO_PUBLISH_BLOCKED")
 
-        outline = await asyncio.wait_for(client.tool("score_outline", {"document": doc}), 10)
+        outline = await asyncio.wait_for(client.tool("score_read", {"document": doc, "mode": "outline"}), 10)
         assert outline["ok"] and outline["revision"] == base, outline
         assert not retained.exists(), "retirement waited for publication"
         edited = await asyncio.wait_for(

@@ -204,6 +204,10 @@ Result<engrave::Op> decode_mark(loia::JsonRef j, const EditDecodeContext &ctx) {
             const auto rich = field.try_bool();
             if (!rich.has_value()) return loia::Unexpected(field_error(path, "wrong type", "true or false"));
             op.rich = *rich;
+        } else if (name == "stack") {
+            const auto stack = field.try_bool();
+            if (!stack.has_value()) return loia::Unexpected(field_error(path, "wrong type", "true or false"));
+            op.stack = *stack;
         }
     }
     // Both at and start map to op.start. Check their spelling once the tremolo subtype is known.

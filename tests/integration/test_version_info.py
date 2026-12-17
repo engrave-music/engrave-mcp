@@ -146,7 +146,7 @@ async def run(args):
             )
 
         async def outline_version(document):
-            return (await call("score_outline", {"document": document}))["outline"]["mscore_version"]
+            return (await call("score_read", {"document": document, "mode": "outline"}))["outline"]["mscore_version"]
 
         created = await call("score_create", {"template_id": "Treble_Clef", "title": "Version Test"})
         document = created["document"]
@@ -265,7 +265,7 @@ async def run(args):
         assert await outline_version(fixture_document) == "4.5.0"
 
         region = await call(
-            "score_query",
+            "score_read",
             {
                 "document": fixture_document,
                 "mode": "elements",
@@ -307,8 +307,8 @@ async def run(args):
         }
 
         # Excerpt generation must also preserve the owner source version.
-        outline = (await call("score_outline", {"document": fixture_document}))["outline"]
-        await call(
+        outline = (await call("score_read", {"document": fixture_document, "mode": "outline"}))["outline"]
+        excerpts_res = await call(
             "score_edit",
             {
                 "document": fixture_document,
@@ -320,6 +320,7 @@ async def run(args):
                 ],
             },
         )
+        assert excerpts_res.get("excerpts_created"), excerpts_res
         metadata_excerpts = await outline_version(fixture_document)
         assert metadata_excerpts == "4.5.0", metadata_excerpts
         report["fixture_metadata"]["after_excerpts"] = metadata_excerpts

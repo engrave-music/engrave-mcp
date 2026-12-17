@@ -90,7 +90,10 @@ def main():
                 ]
                 for f in ("repeat70.mscx", "lyrics.mscx")
             ]
-            measures = [c.tool("score_outline", dict(document=d))["outline"]["measures"][0]["id"] for d in docs]
+            measures = [
+                c.tool("score_read", dict(document=d, mode="outline", include_ids=True))["outline"]["measures"][0]["id"]
+                for d in docs
+            ]
             svg = a.output / "svg"
             svg.mkdir(exist_ok=True)
             samples = []

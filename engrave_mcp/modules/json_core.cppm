@@ -164,6 +164,65 @@ inline void add_modern_result_fields(Json &result) {
     meta->try_object()->set("io.modelcontextprotocol/serverInfo", server_info());
 }
 
+// Build a compact 1-line human-readable summary so content[0].text does not duplicate structuredContent JSON.
+[[nodiscard]] inline loia::Expected<loia::String, loia::String> summarize_tool_payload(const Json &payload, usize text_limit) {
+    const auto ok = payload["ok"].try_bool();
+    if (ok.has_value() && !*ok) {
+        if (const loia::JsonRef e = payload["error"]; e.is_object()) {
+            const auto code = e["code"].try_str();
+            const auto message = e["message"].try_str();
+            if (!code || !message) return loia::err(loia::String("tool error requires string code and message"));
+            loia::String out = loia::format("{}: {}", *code, *message);
+            if (const auto op_idx = e["op_index"].try_int<u64>()) {
+                loia::format_to(out, " (op {})", *op_idx);
+            }
+            if (const loia::JsonRef pub = e["published_artifacts"]; pub.is_array() && !pub.empty()) {
+                loia::format_to(out, " [published: {}]", pub.size());
+            }
+            if (out.size() > text_limit) out.resize(utf8_prefix(out.view(), text_limit));
+            return out;
+        }
+        return loia::String("error");
+    }
+    loia::String out("ok");
+    auto append_part = [&](loia::StrView part) {
+        if (out.size() + 1 + part.size() <= text_limit) {
+            out.push_back(' ');
+            out.append(part);
+        }
+    };
+    static constexpr loia::StrView scalar_keys[] = {
+        "mode",           "scope",      "document",     "revision", "source_revision", "applied",     "created_count", "removed_count",
+        "replaced_count", "page_count", "system_count", "total",    "next_measure",    "next_cursor", "busy",          "slept_ms"};
+    for (const loia::StrView key : scalar_keys) {
+        if (const Json *val = payload.find(key); val && !val->is_null()) {
+            if (const auto s = val->try_str()) {
+                append_part(loia::format("{}={}", key, *s));
+            } else if (const auto b = val->try_bool(); b.has_value()) {
+                append_part(loia::format("{}={}", key, *b ? "true" : "false"));
+            } else if (const auto u = val->try_int<u64>()) {
+                append_part(loia::format("{}={}", key, *u));
+            } else if (const auto i = val->try_int<i64>()) {
+                append_part(loia::format("{}={}", key, *i));
+            }
+        }
+    }
+    if (const Json *outline = payload.find("outline"); outline && outline->is_object()) {
+        if (const auto bars = (*outline)["measure_count"].try_int<i64>()) {
+            append_part(loia::format("bars={}", *bars));
+        }
+        if (const loia::JsonRef parts = (*outline)["parts"]; parts.is_array()) {
+            append_part(loia::format("parts={}", parts.size()));
+        }
+    }
+    for (const auto &[key, field] : payload.members()) {
+        if (!field.is_array()) continue;
+        if (field.empty() && (key.view() == "diagnostics" || key.view() == "export_warnings")) continue;
+        append_part(loia::format("{}={}", key.view(), field.size()));
+    }
+    return out;
+}
+
 // The text cap leaves room for the typed payload within the wire budget.
 [[nodiscard]] inline loia::Expected<Json, loia::String> make_tool_result(Json payload, bool publication = false) {
     if (test_hooks_enabled() && publication && loia::env::has("ENGRAVE_MCP_TEST_THROW_WRAPPER")) {
@@ -171,41 +230,16 @@ inline void add_modern_result_fields(Json &result) {
     }
     constexpr usize text_limit = 256u * 1024u;
     loia::Optional<loia::String> text;
-    bool supplied = false;
     if (Json *summary = payload.find("summary")) {
         auto *s = summary->try_string();
         if (!s) return loia::err(loia::String("tool summary must be a string"));
-        supplied = !s->empty();
-        if (supplied && s->size() <= text_limit) text = loia::move(*s);
+        if (!s->empty() && s->size() <= text_limit) text = loia::move(*s);
         json_erase(payload, "summary");
     }
-    if (!supplied) text = music::dump_json_bounded(payload, text_limit);
     if (!text) {
-        text = "Result exceeds the text budget. Read structuredContent or request a smaller range.";
-        if (const loia::JsonRef e = payload["error"]) {
-            const auto code = e["code"].try_str();
-            const auto message = e["message"].try_str();
-            if (!code || !message) return loia::err(loia::String("tool error requires string code and message"));
-            if (code->size() <= text_limit - 2 && message->size() <= text_limit - 2 - code->size()) {
-                text = loia::format("{}: {}", *code, *message);
-            }
-        } else {
-            for (const auto &[key, field] : payload.members()) {
-                if (field.is_array()) {
-                    if (key.size() + 32 > text_limit - text->size()) break;
-                    loia::format_to(*text, " {}={} items.", key.view(), field.size());
-                }
-            }
-            static constexpr loia::StrView summary_keys[] = {"next_cursor", "next_measure", "document", "revision", "source_revision"};
-            for (const loia::StrView key : summary_keys) {
-                if (key.size() + 2 > text_limit - text->size()) break;
-                if (const Json *val = payload.find(key)) {
-                    if (auto encoded = music::dump_json_bounded(*val, text_limit - text->size() - key.size() - 2)) {
-                        loia::format_to(*text, " {}={}", key, *encoded);
-                    }
-                }
-            }
-        }
+        auto built = summarize_tool_payload(payload, text_limit);
+        if (!built) return loia::err(loia::move(built.error()));
+        text = loia::move(*built);
     }
     loia::JsonObject content_item = loia::JsonObject::sorted();
     content_item.set("type", "text");

@@ -27,6 +27,18 @@ Result<engrave::Ref> number(JsonRef j, StrView path) {
 template <class Index>
 Result<engrave::Ref> ordinal(JsonRef j, StrView path, usize op_index) {
     if (j.is_number()) return number<Index>(j, path);
+    if constexpr (loia::SameAs<Index, engrave::MeasureIndex>) {
+        if (j.is_object() && j.contains("bar") && !j.contains("kind") && !j.contains("from_op")) {
+            for (const auto &[key, _] : j.members()) {
+                if (key.view() != "bar") {
+                    return loia::Unexpected(field_error(edit_child(path, key.view()), "unknown field", "bar"));
+                }
+            }
+            auto bar = edit_integer(j["bar"], edit_child(path, "bar"), {0, max_i32});
+            if (!bar) return loia::Unexpected(loia::move(bar.error()));
+            return engrave::Ref{engrave::MeasureIndex{*bar, true}};
+        }
+    }
     if (j.is_object() && j.contains("kind")) {
         return loia::Unexpected(field_error(path, "address not accepted", "a 1-based number, EID or {from_op,item}"));
     }
@@ -85,22 +97,6 @@ Result<engrave::Pitch> edit_pitch(JsonRef j, StrView path) {
     auto spelled = engrave::parse_spelled_pitch(*token);
     if (!spelled) return token_error(path, spelled.error());
     return engrave::Pitch{.spelled = *spelled};
-}
-
-Result<engrave::Pitch> edit_entry_pitch(JsonRef j, StrView path) {
-    if (const auto token = j.try_str()) {
-        if (token->starts_with('d')) {
-            return loia::Unexpected(
-                field_error(path, "drum key not accepted", "a spelled pitch such as Eb4; enter drum keys with write_phrase"));
-        }
-        auto spelled = engrave::parse_spelled_pitch(*token);
-        if (!spelled) return token_error(path, spelled.error());
-        return engrave::Pitch{.spelled = *spelled};
-    }
-    if (!j.is_object()) return loia::Unexpected(field_error(path, "wrong type", "a spelled pitch such as Eb4 or {pitch, tpc?}"));
-    auto wire = decode_as<MidiNoteWire>(j, path);
-    if (!wire) return loia::Unexpected(loia::move(wire.error()));
-    return engrave::Pitch{wire->pitch, wire->tpc};
 }
 
 Result<engrave::PitchDomain> edit_pitch_mode(JsonRef j, StrView path) {

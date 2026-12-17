@@ -100,10 +100,16 @@ TEST("Registry/PublicationFallbackFitsOneArtifactAndItsActualRpcId") {
                 if (modern) music::add_modern_result_fields(result);
                 return music::dump_json(music::json_obj({{"jsonrpc", "2.0"}, {"id", id}, {"result", loia::move(result)}})).size() + 1;
             };
-            CHECK(bounds.success_wire == wire_size(success));
+            CHECK(wire_size(success) <= bounds.success_wire);
             CHECK(bounds.failure_text == music::dump_json(failure).size());
-            CHECK(bounds.failure_wire == wire_size(failure));
+            CHECK(wire_size(failure) <= bounds.failure_wire);
             CHECK(bounds.success_wire + bounds.failure_wire + bounds.failure_text < 384u * 1024u);
+            auto success_res = unwrap_tool_result(success);
+            CHECK(music::json_sv(success_res["content"][0]["text"]).starts_with("ok "));
+            CHECK(!music::json_sv(success_res["content"][0]["text"]).starts_with("{"));
+            auto failure_res = unwrap_tool_result(failure);
+            CHECK(music::json_sv(failure_res["content"][0]["text"]).starts_with("UnsupportedFormat: "));
+            CHECK(!music::json_sv(failure_res["content"][0]["text"]).starts_with("{"));
         }
     }
 }
@@ -144,21 +150,32 @@ TEST("Registry/DslSchemaDescribesItsEntryGrammar") {
             if (music::json_at(music::json_at(props, "op"), "const") != "write_phrase") continue;
             CHECK(music::json_at(branch, "required") == music::json_array({"op", "lanes"}));
             const auto &lane = music::json_at(music::json_at(props, "lanes"), "items");
-            CHECK(music::json_at(lane, "required") == music::json_array({"measure", "content"}));
+            CHECK(music::json_at(lane, "required") == music::json_array({"content"}));
+            CHECK(music::json_at(lane, "properties").contains("measure"));
+            CHECK(music::json_at(lane, "properties").contains("bar"));
             const auto &content = music::json_at(music::json_at(lane, "properties"), "content");
             CHECK(!content.contains("maxLength"));
             const auto description = music::json_sv(music::json_at(content, "description"));
-            static constexpr const char *tokens[] = {"Eb4",         "F#5",         "C###4",       "d36",        "[C4~ E4]",
-                                                     "~C4",         "@1/4",        ":h..",        ":3/8",       "3:2(A4:e G4:e F4:e)",
-                                                     "nest",        "(elapsed=",   "|",           "acciac(D5)", "appog(E5)",
-                                                     "grace4(F5)",  "grace16(G5)", "grace32(A5)", "after8(D5)", "after16(E5)",
-                                                     "after32(F5)", "(ghost)"};
+            static constexpr const char *tokens[] = {"Eb4",
+                                                     "F#5",
+                                                     "[C4 E4 G4]",
+                                                     "d36=kick",
+                                                     "d38=snare",
+                                                     "~C4",
+                                                     "C4~",
+                                                     "@1/4",
+                                                     ":h..",
+                                                     ":3/8",
+                                                     "3:2(A4:e G4:e F4:e)",
+                                                     "|",
+                                                     "acciac/appog/grace4/16/32",
+                                                     "after8/16/32",
+                                                     "(ghost)",
+                                                     "(dead)"};
             for (const auto *token : tokens) {
                 CHECK(description.contains(token), "{}", token);
             }
-            // The grace defaults continue the grace sentence and close the description.
-            CHECK(description.contains("an optional duration suffix. Numbered kinds default to and require"), "{}", description);
-            CHECK(description.ends_with("any standard note value up to 1/4."), "{}", description);
+            CHECK(description.ends_with(phrase_grace_defaults), "{}", description);
             return;
         }
     }
@@ -285,60 +302,79 @@ TEST("Json/MoveMergeTransfersSubtreesAndBoundedIntSizing") {
 
 TEST("Registry/ToolLookup") {
     CHECK(validate_registry());
-    const auto *exporter = find_tool("score_export");
-    REQUIRE(exporter != nullptr);
-    CHECK(exporter->handler == HandlerId::EXPORT);
-    const auto *layout = find_tool("score_layout");
-    REQUIRE(layout != nullptr);
-    CHECK(layout->handler == HandlerId::LAYOUT);
-    const auto *checkpoint = find_tool("score_checkpoint");
-    REQUIRE(checkpoint != nullptr);
-    CHECK(checkpoint->handler == HandlerId::CHECKPOINT);
-    CHECK(find_tool("checkpoint") == nullptr);
-    CHECK(find_tool("restore_checkpoint") == nullptr);
-    CHECK(find_tool("drop_checkpoint") == nullptr);
-    CHECK(find_tool("score_tweak_dom") == nullptr);
-    CHECK(find_tool("score_write_phrase") == nullptr);
-    CHECK(find_tool("runtime_job") == nullptr);
-    CHECK(find_tool("unknown") == nullptr);
-
-    // Compact score_edit schema retires enter_notes/enter_drums/add_spanner_to_bar_end and collapses add_mark to 2 branches.
+    CHECK(registry().size() == 9u);
     const auto tools = declared_tools();
+    CHECK(tools.size() == 9u);
+    static constexpr loia::Pair<const char *, HandlerId> expected_tools[] = {
+        {"score_open", HandlerId::OPEN},     {"score_create", HandlerId::CREATE}, {"score_read", HandlerId::READ},
+        {"score_layout", HandlerId::LAYOUT}, {"score_edit", HandlerId::EDIT},     {"score_checkpoint", HandlerId::CHECKPOINT},
+        {"score_export", HandlerId::EXPORT}, {"score_close", HandlerId::CLOSE},   {"runtime", HandlerId::RUNTIME},
+    };
+    for (const auto &[name, handler] : expected_tools) {
+        const auto *spec = find_tool(name);
+        REQUIRE(spec != nullptr, "{}", name);
+        CHECK(spec->handler == handler, "{}", name);
+    }
+    static constexpr const char *retired_tools[] = {"score_outline",     "score_query",        "score_read_music",   "runtime_info",
+                                                    "runtime_configure", "checkpoint",         "restore_checkpoint", "drop_checkpoint",
+                                                    "score_tweak_dom",   "score_write_phrase", "runtime_job",        "unknown"};
+    for (const auto *retired : retired_tools) {
+        CHECK(find_tool(retired) == nullptr, "{}", retired);
+    }
+
+    // v5 surface: read-only tools omit expected_revision; score_edit retires add_grace/add_tie/add_tuplet and uses 1 add_mark branch.
     bool checked_edit = false;
+    bool checked_read = false;
+    bool checked_layout = false;
     for (const auto &tool : tools.elements()) {
-        if (music::json_at(tool, "name") != "score_edit") continue;
+        const auto name = music::json_sv(music::json_at(tool, "name"));
+        const auto &schema = music::json_at(tool, "inputSchema");
+        if (name == "score_read") {
+            checked_read = true;
+            CHECK(!music::json_at(schema, "properties").contains("expected_revision"));
+            continue;
+        }
+        if (name == "score_layout") {
+            checked_layout = true;
+            CHECK(!music::json_at(schema, "properties").contains("expected_revision"));
+            continue;
+        }
+        if (name != "score_edit") continue;
         checked_edit = true;
-        const auto &branches =
-            music::json_at(music::json_at(music::json_at(music::json_at(tool, "inputSchema"), "properties"), "ops"), "items")["anyOf"];
+        const auto &defs = music::json_at(schema, "$defs");
+        CHECK(!defs.contains("pitches"));
+        CHECK(music::json_at(music::json_at(music::json_at(music::json_at(defs, "set"), "properties"), "color"), "type") == "string");
+        const auto &branches = music::json_at(music::json_at(music::json_at(schema, "properties"), "ops"), "items")["anyOf"];
         loia::usize add_mark_branches = 0;
-        bool saw_point = false;
-        bool saw_span = false;
+        bool saw_set_tempo_stack = false;
         for (const auto &branch : branches.elements()) {
             const auto &props = music::json_at(branch, "properties");
             const auto op = music::json_sv(music::json_at(music::json_at(props, "op"), "const"));
             CHECK(op != "enter_notes");
             CHECK(op != "enter_drums");
             CHECK(op != "add_spanner_to_bar_end");
+            CHECK(op != "add_grace");
+            CHECK(op != "add_tie");
+            CHECK(op != "add_tuplet");
+            if (op == "set_tempo") {
+                saw_set_tempo_stack = props.contains("stack");
+            }
             if (op == "add_mark") {
                 ++add_mark_branches;
                 for (const auto &t : music::json_at(music::json_at(props, "type"), "enum").elements()) {
                     CHECK(t != Json("lyric"));
                 }
-                if (props.contains("at")) {
-                    saw_point = true;
-                    CHECK(!props.contains("start"));
-                    CHECK(!props.contains("end"));
-                } else {
-                    saw_span = true;
-                    CHECK(props.contains("start"));
-                    CHECK(props.contains("end"));
-                }
+                CHECK(props.contains("at"));
+                CHECK(props.contains("start"));
+                CHECK(props.contains("end"));
+                CHECK(props.contains("stack"));
             }
         }
-        CHECK(add_mark_branches == 2u);
-        CHECK(saw_point);
-        CHECK(saw_span);
+        CHECK(add_mark_branches == 1u);
+        CHECK(saw_set_tempo_stack);
     }
+    CHECK(checked_read);
+    CHECK(checked_layout);
     CHECK(checked_edit);
 }
 
@@ -407,15 +443,25 @@ TEST("Codecs/CanonicalNumbersAndFractions") {
 TEST("Codecs/EnumTablesNameAndFindTokens") {
     using music::api::HostErrorCode;
     using music::api::detail::args_wire::CheckpointAction;
-    using music::api::detail::args_wire::QueryMode;
+    using music::api::detail::args_wire::LayoutMode;
+    using music::api::detail::args_wire::ReadMode;
+    using music::api::detail::args_wire::RuntimeScope;
     CHECK(music::json_enum_name(HostErrorCode::IO) == "Io");
     CHECK(music::json_enum_name(HostErrorCode::DEADLINE_EXCEEDED) == "DeadlineExceeded");
     CHECK(music::json_enum_find<HostErrorCode>("EngineFailure") == loia::Optional<HostErrorCode>(HostErrorCode::ENGINE_FAILURE));
     CHECK(!(music::json_enum_find<HostErrorCode>("engine_failure").has_value()));
-    CHECK(!music::json_enum_find<QueryMode>("page_count"));
-    CHECK(!music::json_enum_find<QueryMode>("describe"));
-    CHECK(music::enum_choices<QueryMode>() ==
-          music::json_obj({{"type", "string"}, {"enum", music::json_array({"elements", "properties", "audio_mix", "lint"})}}));
+    CHECK(!music::json_enum_find<ReadMode>("page_count"));
+    CHECK(!music::json_enum_find<ReadMode>("describe"));
+    CHECK(!music::json_enum_find<ReadMode>("lint"));
+    CHECK(music::enum_choices<ReadMode>() ==
+          music::json_obj(
+              {{"type", "string"}, {"enum", music::json_array({"music", "outline", "elements", "properties", "audio_mix", "styles"})}}));
+    CHECK(music::enum_choices<LayoutMode>() ==
+          music::json_obj({{"type", "string"}, {"enum", music::json_array({"pages", "boxes", "lint", "drift"})}}));
+    CHECK(music::enum_choices<RuntimeScope>() ==
+          music::json_obj(
+              {{"type", "string"},
+               {"enum", music::json_array({"overview", "templates", "instruments", "types", "type", "styles", "ops", "configure"})}}));
     CHECK(music::enum_choices<CheckpointAction>() ==
           music::json_obj({{"type", "string"}, {"enum", music::json_array({"save", "restore", "drop", "list"})}}));
 }
@@ -449,42 +495,92 @@ TEST("Vocabulary/HostWireStructsAndEnumCodec") {
     CHECK(open_bad_fmt.error().code == loia::JsonErrorCode::ConstraintViolated);
     CHECK(decode_error(open_bad_fmt.error()).message == "format: invalid choice; expected a listed token");
 
-    // RuntimeInfoArgs: single-sourced scope default + selector invariants.
-    const auto info_default = loia::from_json_dom<RuntimeInfoArgs>(music::make_object());
+    // RuntimeArgs: single-sourced scope default, configure auto-inference, and selector invariants.
+    const auto info_default = loia::from_json_dom<RuntimeArgs>(music::make_object());
     REQUIRE(info_default, "{}", info_default.error().detail.c_str());
     CHECK(!info_default->scope);
     CHECK(!info_default->query.has_value());
 
-    const auto info_null_scope = loia::from_json_dom<RuntimeInfoArgs>(music::json_obj({{"scope", nullptr}}));
+    const auto info_null_scope = loia::from_json_dom<RuntimeArgs>(music::json_obj({{"scope", nullptr}}));
     REQUIRE(info_null_scope);
     CHECK(!info_null_scope->scope);
 
-    const auto info_bad_selector = loia::from_json_dom<RuntimeInfoArgs>(music::json_obj({{"scope", "overview"}, {"query", "piano"}}));
+    const auto info_bad_selector = loia::from_json_dom<RuntimeArgs>(music::json_obj({{"scope", "overview"}, {"query", "piano"}}));
     REQUIRE(!info_bad_selector);
     CHECK(decode_error(info_bad_selector.error()).message ==
           "query: invalid selector; expected scope instruments, styles, types, templates or ops");
 
-    // ExportOptionsWire + TrackWire: a part and an asset selector, WireBitDepth check, range checks.
+    const auto info_configure_auto = loia::from_json_dom<RuntimeArgs>(music::json_obj({{"add_font", "custom.ttf"}}));
+    REQUIRE(info_configure_auto, "{}", info_configure_auto.error().detail.c_str());
+    CHECK(!info_configure_auto->scope);
+    REQUIRE(info_configure_auto->add_font.has_value());
+    CHECK(info_configure_auto->add_font->value == "custom.ttf");
+
+    const auto info_configure_empty = loia::from_json_dom<RuntimeArgs>(music::json_obj({{"scope", "configure"}}));
+    REQUIRE(!info_configure_empty);
+    CHECK(decode_error(info_configure_empty.error()).message.contains("empty configuration"));
+
+    const auto info_drums_bad = loia::from_json_dom<RuntimeArgs>(music::json_obj({{"scope", "types"}, {"include_drums", true}}));
+    REQUIRE(!info_drums_bad);
+    CHECK(decode_error(info_drums_bad.error()).message == "include_drums: invalid selector; expected scope instruments");
+
+    // WireKeySig: fifths -7..7 and musical key names (major/minor, ASCII and Unicode accidentals).
+    const loia::Pair<Json, music::i32> good_keys[] = {
+        {Json(0), 0},
+        {Json(-7), -7},
+        {Json(7), 7},
+        {Json("C"), 0},
+        {Json("Eb"), -3},
+        {Json("F#m"), 3},
+        {Json("Dm"), -1},
+        {Json("Bb"), -2},
+        {Json("G"), 1},
+        {Json("Am"), 0},
+        {Json("C#"), 7},
+        {Json("Cb"), -7},
+        {Json("E\xe2\x99\xad"), -3},
+        {Json("F\xe2\x99\xafm"), 3},
+        {Json("D minor"), -1},
+        {Json("Eb major"), -3},
+    };
+    for (const auto &[input, expected] : good_keys) {
+        const auto decoded = loia::from_json_dom<WireKeySig>(input);
+        REQUIRE(decoded, "{}: {}", music::dump_json(input), decoded.error().detail.c_str());
+        CHECK(decoded->fifths == expected, "{}", music::dump_json(input));
+    }
+    const Json bad_keys[] = {Json(-8), Json(8), Json(""), Json("H"), Json("G#"), Json("Fb"), Json("Cmaj7")};
+    for (const auto &bad : bad_keys) {
+        CHECK(!loia::from_json_dom<WireKeySig>(bad), "{}", music::dump_json(bad));
+    }
+
+    // ExportOptionsWire: unified expand_repeats, WireBitDepth check, retired mixer fields rejected.
     const auto opts_ok = loia::from_json_dom<ExportOptionsWire>(
-        music::json_obj({{"bit_depth", "24"},
-                         {"master_volume_db", -3.5},
-                         {"tracks", music::json_array({music::json_obj({{"part", 1}, {"soundfont", "piano.sf3"}, {"mute", true}}),
-                                                       music::json_obj({{"part", 2}, {"instrument_id", "violin"}, {"soundfont", 7}})})}}));
+        music::json_obj({{"bit_depth", "24"}, {"expand_repeats", true}, {"reverb", false}, {"reverb_send", 0.25}, {"sample_rate", 48000}}));
     REQUIRE(opts_ok, "{}", opts_ok.error().detail.c_str());
     REQUIRE(opts_ok->bit_depth.has_value());
     CHECK(opts_ok->bit_depth->value == 24);
-    REQUIRE(opts_ok->tracks.has_value());
-    REQUIRE(opts_ok->tracks.value().size() == 2u);
-    REQUIRE(opts_ok->tracks.value()[0].soundfont.has_value());
-    CHECK(loia::get<loia::String>(opts_ok->tracks.value()[0].soundfont.value()) == "piano.sf3");
-    REQUIRE(opts_ok->tracks.value()[1].soundfont.has_value());
-    CHECK(loia::get<music::u64>(opts_ok->tracks.value()[1].soundfont.value()) == 7u);
-    CHECK(loia::get<music::i32>(opts_ok->tracks.value()[1].part) == 2);
-    static constexpr const char *bad_tracks[] = {R"([{"track":0}])", R"([{"part":0}])", R"([{"part":1,"soundfont":-1}])",
-                                                 R"([{"part":1,"soundfont":""}])"};
-    for (const auto *tracks : bad_tracks) {
-        CHECK(!loia::from_json_dom<ExportOptionsWire>(music::json_obj({{"tracks", *music::parse_json(tracks)}})), "{}", tracks);
+    CHECK(opts_ok->expand_repeats == loia::Optional<bool>(true));
+    CHECK(opts_ok->reverb == loia::Optional<bool>(false));
+    for (const auto *retired_opt : loia::Array{"tracks", "master_volume_db", "master_balance", "midi_expand_repeats", "use_repeats"}) {
+        CHECK(!loia::from_json_dom<ExportOptionsWire>(music::json_obj({{retired_opt, 1}})), "{}", retired_opt);
     }
+
+    // ScoreExportWire: single format+path vs batch outputs[], mutually exclusive.
+    const auto batch_ok = loia::from_json_dom<ScoreExportWire>(music::json_obj(
+        {{"document", "d1"},
+         {"outputs",
+          music::json_array(
+              {music::json_obj({{"format", "pdf"}, {"path", "out.pdf"}}),
+               music::json_obj({{"format", "midi"}, {"path", "out.mid"}, {"options", music::json_obj({{"expand_repeats", true}})}})})}}));
+    REQUIRE(batch_ok, "{}", batch_ok.error().detail.c_str());
+    REQUIRE(batch_ok->outputs.has_value());
+    CHECK(batch_ok->outputs->size() == 2u);
+    CHECK(!loia::from_json_dom<ScoreExportWire>(
+        music::json_obj({{"document", "d1"},
+                         {"format", "pdf"},
+                         {"path", "a.pdf"},
+                         {"outputs", music::json_array({music::json_obj({{"format", "midi"}, {"path", "b.mid"}})})}})));
+    CHECK(!loia::from_json_dom<ScoreExportWire>(music::json_obj({{"document", "d1"}, {"outputs", music::make_array()}})));
 
     // WireBitDepth accepts "float32" (0) and string/integer 16, 24, 32, and rejects 0, 12, and other tokens.
     const loia::Pair<Json, music::i32> good_depths[] = {
@@ -508,10 +604,18 @@ TEST("Vocabulary/HostWireStructsAndEnumCodec") {
     REQUIRE(opts_null_depth);
     CHECK(!opts_null_depth->bit_depth);
 
-    const auto opts_null_mute = loia::from_json_dom<ExportOptionsWire>(
-        music::json_obj({{"tracks", music::json_array({music::json_obj({{"part", 1}, {"mute", nullptr}})})}}));
-    REQUIRE(opts_null_mute);
-    CHECK(!opts_null_mute->tracks.value()[0].mute.has_value());
+    // Color codec: #RRGGBB, #RRGGBBAA, {r,g,b} (default a=255), {r,g,b,a}.
+    const auto hex6 = loia::from_json_dom<engrave::Color>(Json("#1234AB"));
+    REQUIRE(hex6);
+    CHECK((hex6->r == 0x12 && hex6->g == 0x34 && hex6->b == 0xAB && hex6->a == 0xFF));
+    const auto hex8 = loia::from_json_dom<engrave::Color>(Json("#1234ab80"));
+    REQUIRE(hex8);
+    CHECK((hex8->r == 0x12 && hex8->g == 0x34 && hex8->b == 0xAB && hex8->a == 0x80));
+    const auto rgb3 = loia::from_json_dom<engrave::Color>(music::json_obj({{"r", 10}, {"g", 20}, {"b", 30}}));
+    REQUIRE(rgb3);
+    CHECK((rgb3->r == 10 && rgb3->g == 20 && rgb3->b == 30 && rgb3->a == 255));
+    CHECK(!loia::from_json_dom<engrave::Color>(Json("#12345")));
+    CHECK(!loia::from_json_dom<engrave::Color>(Json("#GGGGGG")));
 
     // CheckpointArgs: save/restore/drop require name; list rejects name; expected_revision accepts string or int.
     const auto cp_save = loia::from_json_dom<CheckpointArgs>(
@@ -542,12 +646,17 @@ TEST("Vocabulary/HostWireStructsAndEnumCodec") {
         CHECK(decode_error(cp_unnamed.error()).message == "name: missing field; expected a checkpoint name");
     }
 
-    // QueryFilterWire: measure and count replace first_measure and measure_count; excerpt is removed.
+    // QueryFilterWire: measure/bar and count; retired range fields are rejected.
     const auto qf_ok = loia::from_json_dom<QueryFilterWire>(music::json_obj({{"measure", 2}, {"count", 3}}));
     REQUIRE(qf_ok, "{}", qf_ok.error().detail.c_str());
     CHECK(qf_ok->measure == loia::Optional<music::i32>(2));
     CHECK(qf_ok->count == loia::Optional<music::i32>(3));
-    for (const auto *retired : loia::Array{"first_measure", "measure_count", "excerpt"}) {
+    const auto qf_bar = loia::from_json_dom<QueryFilterWire>(music::json_obj({{"bar", 0}, {"count", 1}}));
+    REQUIRE(qf_bar, "{}", qf_bar.error().detail.c_str());
+    CHECK(qf_bar->bar == loia::Optional<music::i32>(0));
+    CHECK(!loia::from_json_dom<QueryFilterWire>(music::json_obj({{"measure", 1}, {"bar", 1}})));
+    for (const auto *retired :
+         loia::Array{"first_measure", "measure_count", "excerpt", "from_measure", "to_measure", "from_tick", "to_tick"}) {
         CHECK(!loia::from_json_dom<QueryFilterWire>(music::json_obj({{retired, 1}})), "{}", retired);
     }
 
@@ -596,7 +705,11 @@ TEST("Vocabulary/DecodeErrorMappingAndJsonGuards") {
 
     const auto bad_tracks = loia::from_json_dom<ExportOptionsWire>(music::json_obj({{"tracks", 7}}));
     REQUIRE(!bad_tracks);
-    CHECK(decode_error(bad_tracks.error(), "options").message == "options.tracks: wrong type; expected an array");
+    CHECK(decode_error(bad_tracks.error(), "options").message == "options.tracks: unknown field; expected a supported parameter");
+
+    const auto bad_staves = loia::from_json_dom<music::api::detail::QueryFilterWire>(music::json_obj({{"staves", 7}}));
+    REQUIRE(!bad_staves);
+    CHECK(decode_error(bad_staves.error()).message == "staves: wrong type; expected an array");
 
     const auto dup_key = loia::from_json<ScoreCloseArgs>(R"({"document":"d1","document":"d2"})");
     REQUIRE(!dup_key);

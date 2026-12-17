@@ -87,7 +87,7 @@ class Host:
     def pages(self):
         self.send(
             "tools/call",
-            dict(name="score_outline", arguments=dict(document=self.doc)),
+            dict(name="score_read", arguments=dict(document=self.doc, mode="outline", include_ids=True)),
             3,
         )
         measure = self.read()["result"]["structuredContent"]["outline"]["measures"][0]["id"]
@@ -510,8 +510,8 @@ def modern_cancel_before_admission(a):
                     "io.modelcontextprotocol/protocolVersion": "2026-07-28",
                     "io.modelcontextprotocol/clientCapabilities": {},
                 },
-                name="score_outline",
-                arguments=dict(document=h.doc),
+                name="score_read",
+                arguments=dict(document=h.doc, mode="outline"),
             ),
             31,
         )
@@ -534,7 +534,11 @@ def writer_backpressure_owner_progress(a):
     release = out / "release"
     h = Host(a, out, dict(ENGRAVE_MCP_TEST_WRITE_BARRIER=str(release)))
     try:
-        h.send("tools/call", dict(name="score_outline", arguments=dict(document=h.doc)), 3)
+        h.send(
+            "tools/call",
+            dict(name="score_read", arguments=dict(document=h.doc, mode="outline", include_ids=True)),
+            3,
+        )
         outline = h.read()["result"]["structuredContent"]
         base_rev = int(outline["revision"])
         measure = outline["outline"]["measures"][0]["id"]
@@ -599,7 +603,7 @@ def dispatch_oom(a):
     h = Host(a, out, dict(ENGRAVE_MCP_TEST_DISPATCH_OOM=str(trigger)))
     try:
         trigger.touch()
-        h.send("tools/call", dict(name="score_outline", arguments=dict(document=h.doc)), 8)
+        h.send("tools/call", dict(name="score_read", arguments=dict(document=h.doc, mode="outline")), 8)
         response = h.read()
         assert response["id"] == 8
         error = response["result"]["structuredContent"]["error"]
@@ -647,7 +651,7 @@ def discarded_documents(a):
             h.wait(lambda: h.log.count(b"CANCEL_HANDLED") > i, "document cancellation")
             release.touch()
             # FIFO owner work fences the cancelled outcome. Its token must never appear on stdout.
-            h.send("tools/call", dict(name="score_outline", arguments=dict(document=h.doc)), 31)
+            h.send("tools/call", dict(name="score_read", arguments=dict(document=h.doc, mode="outline")), 31)
             assert h.read()["id"] == 31
             with oversized.open("wb") as padding:
                 padding.truncate(16 * 1024 * 1024)
@@ -709,7 +713,7 @@ def cancel_with_full_output(a):
         error = second["result"]["structuredContent"]["error"]
         assert error["code"] == "ResourceLimit" and "output budget" in error["message"], error
         assert h.read()["id"] == 8
-        h.send("tools/call", dict(name="score_outline", arguments=dict(document=h.doc)), 9)
+        h.send("tools/call", dict(name="score_read", arguments=dict(document=h.doc, mode="outline")), 9)
         assert h.read()["result"]["structuredContent"]["ok"]
         return dict(cancel_with_full_output=True)
     finally:

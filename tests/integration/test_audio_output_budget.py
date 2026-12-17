@@ -20,7 +20,7 @@ async def open_source(args):
                 "score_open", {"path": str(REPO_ROOT / "vendor/engrave/tests/data/inputs/evening.musicxml")}
             )
         )["document"]
-        duration = (await client.tool("score_outline", {"document": doc}))["outline"]["duration"]
+        duration = (await client.tool("score_read", {"document": doc, "mode": "outline"}))["outline"]["duration"]
         path = (args.output / "source.mscz").resolve()
         await client.tool(
             "score_export",

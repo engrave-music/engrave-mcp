@@ -113,7 +113,7 @@ def main() -> int:
             assert isinstance(payload["ok"], bool)
             if payload["ok"]:
                 inputs[name].validate(arguments)
-                if name == "runtime_info" and arguments == {"scope": "ops"}:
+                if name == "runtime" and arguments == {"scope": "ops"}:
                     for entry in payload["ops"]:
                         # Each published operation schema matches its tool (with add_mark expanding to per-kind
                         # branches), and its example satisfies both the published schema and the tool's inputSchema.
@@ -159,22 +159,19 @@ def main() -> int:
     required = {
         "score_open",
         "score_create",
-        "score_close",
-        "score_outline",
-        "score_query",
-        "score_read_music",
+        "score_read",
         "score_layout",
-        "runtime_configure",
         "score_edit",
-        "runtime_info",
         "score_checkpoint",
+        "score_close",
+        "runtime",
     }
     missing_pass_shards = [
         shard_index for shard_index, result in shard_results if "host_api_test passed" not in result.stdout
     ]
-    if set(counts) != required or missing_pass_shards:
+    if not (required <= set(counts) <= set(tools)) or missing_pass_shards:
         raise AssertionError(f"incomplete host test output: counts={counts}, missing_pass_shards={missing_pass_shards}")
-    assert ops_examples_checked > 0, "missing runtime_info operation examples"
+    assert ops_examples_checked > 0, "missing runtime operation examples"
     print(
         json.dumps(
             {

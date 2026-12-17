@@ -135,8 +135,6 @@ Result<engrave::SegmentAddress> edit_segment(loia::JsonRef j, loia::StrView path
 Result<engrave::Ref> edit_ref(loia::JsonRef j, loia::StrView path, usize op_index);
 // A MIDI number or a spelled pitch such as Eb4.
 Result<engrave::Pitch> edit_pitch(loia::JsonRef j, loia::StrView path);
-// A note to enter: a spelled pitch such as Eb4, or {pitch, tpc?}.
-Result<engrave::Pitch> edit_entry_pitch(loia::JsonRef j, loia::StrView path);
 Result<engrave::PitchDomain> edit_pitch_mode(loia::JsonRef j, loia::StrView path);
 Result<engrave::Ref> edit_ref_operand(loia::JsonRef j, OpFieldKind kind, loia::StrView path, usize op_index);
 Result<loia::String> edit_text(loia::JsonRef j, loia::StrView path, OpFieldKind kind);
@@ -170,6 +168,12 @@ Result<void> decode_edit_field(loia::JsonRef op, loia::JsonRef value, const OpFi
         return {};
     };
     if constexpr (loia::SameAs<T, engrave::Ref> || loia::SameAs<T, loia::Optional<engrave::Ref>>) {
+        if (spec.kind == OpFieldKind::BAR_INT) {
+            auto bar = edit_integer(value, path, op_int_range(OpFieldKind::BAR_INT));
+            if (!bar) return loia::Unexpected(loia::move(bar.error()));
+            target = engrave::Ref{engrave::MeasureIndex{*bar, true}};
+            return {};
+        }
         return assign(edit_ref_operand(value, spec.kind, path, ctx.op_index));
     } else if constexpr (loia::SameAs<T, engrave::MeasureEnd>) {
         auto measure = edit_ref_operand(value, spec.kind, path, ctx.op_index);
@@ -185,18 +189,18 @@ Result<void> decode_edit_field(loia::JsonRef op, loia::JsonRef value, const OpFi
         return assign(decode_as<engrave::Fraction>(value, path));
     } else if constexpr (loia::SameAs<T, loia::String> || loia::SameAs<T, loia::Optional<loia::String>>) {
         return assign(edit_text(value, path, spec.kind));
-    } else if constexpr (loia::SameAs<T, engrave::GraceKind>) {
-        const auto token = value.try_str();
-        const auto kind = token ? json_enum_find<engrave::GraceKind>(*token) : loia::nullopt;
-        if (!kind) return loia::Unexpected(field_error(path, "invalid choice", "a listed grace kind"));
-        target = *kind;
-        return {};
     } else if constexpr (loia::SameAs<T, bool> || loia::SameAs<T, loia::Optional<bool>>) {
         const auto flag = value.try_bool();
         if (!flag.has_value()) return loia::Unexpected(field_error(path, "wrong type", "true or false"));
         target = *flag;
         return {};
     } else if constexpr (loia::SameAs<T, i32> || loia::SameAs<T, loia::Optional<i32>>) {
+        if (spec.kind == OpFieldKind::KEY_SIG) {
+            auto key = decode_as<WireKeySig>(value, path);
+            if (!key) return loia::Unexpected(loia::move(key.error()));
+            target = key->fifths;
+            return {};
+        }
         return assign(edit_integer(value, path, op_int_range(spec.kind)));
     } else if constexpr (loia::SameAs<T, u8> || loia::SameAs<T, loia::Optional<u8>>) {
         auto n = edit_integer(value, path, op_int_range(spec.kind));
@@ -231,8 +235,6 @@ Result<void> decode_edit_field(loia::JsonRef op, loia::JsonRef value, const OpFi
     } else if constexpr (loia::SameAs<T, loia::Vec<engrave::LockMeasureRange>>) {
         return assign(edit_list<engrave::LockMeasureRange>(
             value, path, [&](loia::JsonRef group, loia::StrView at) { return edit_measure_group(group, at, ctx.op_index); }));
-    } else if constexpr (loia::SameAs<T, loia::Vec<engrave::Pitch>>) {
-        return assign(edit_list<engrave::Pitch>(value, path, edit_entry_pitch));
     } else if constexpr (loia::SameAs<T, loia::Vec<engrave::Ref>>) {
         return assign(edit_list<engrave::Ref>(
             value, path, [&](loia::JsonRef part, loia::StrView at) { return edit_ref_operand(part, spec.kind, at, ctx.op_index); }));
@@ -271,6 +273,27 @@ Result<OpT> decode_op_fields(loia::JsonRef j, const EditDecodeContext &ctx, bool
     for (const OpFieldSpec &field : op_fields_storage<OpT>) {
         if (field.required && !j.contains(field.name)) {
             return loia::Unexpected(field_error(edit_child(ctx.path, field.name), "missing field", "a value"));
+        }
+    }
+    constexpr bool has_measure_or_bar = [] {
+        bool has_m = false;
+        bool has_b = false;
+        for (const OpFieldSpec &field : op_fields_storage<OpT>) {
+            if (field.name == "measure") has_m = true;
+            if (field.name == "bar") has_b = true;
+        }
+        return has_m && has_b;
+    }();
+    if constexpr (has_measure_or_bar) {
+        const bool got_measure = j.contains("measure") && !j["measure"].is_null();
+        const bool got_bar = j.contains("bar") && !j["bar"].is_null();
+        if (got_measure && got_bar) {
+            return loia::Unexpected(field_error(edit_child(ctx.path, "bar"), "conflicting measure selectors", "either measure or bar"));
+        }
+        if constexpr (!loia::SameAs<OpT, engrave::SetPickup>) {
+            if (!got_measure && !got_bar) {
+                return loia::Unexpected(field_error(edit_child(ctx.path, "measure"), "missing field", "measure or bar"));
+            }
         }
     }
     OpT op{};

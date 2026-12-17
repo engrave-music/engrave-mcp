@@ -73,28 +73,33 @@ async def main():
                     assert bool(response.is_error) == error, response
                     payload = response.structured_content
                     assert payload["ok"] != error, payload
-                    assert len(response.content[0].text.encode()) <= 4 * 1024 * 1024
+                    text = response.content[0].text
+                    assert len(text.encode()) <= 4 * 1024 * 1024
+                    if not error and not (name == "score_read" and arguments.get("mode", "music") == "music"):
+                        assert not text.lstrip().startswith("{"), (name, text[:120])
                     report["calls"].append({"tool": name, "error": error})
                     return payload
 
-                info = await call("runtime_info", {})
+                info = await call("runtime", {})
                 assert info["tool_revision"] == "5" and info["limits"]["transport_request_bytes"] == 4194304
                 assert info["documents"] == []
                 opened = await call(
                     "score_open", {"path": str(REPO_ROOT / "vendor/engrave/tests/data/inputs/evening.musicxml")}
                 )
                 doc, revision = opened["document"], opened["revision"]
-                outline = await call("score_outline", {"document": doc})
+                outline = await call("score_read", {"document": doc, "mode": "outline"})
                 assert outline["outline"]["measure_count"] > 0 and outline["revision"] == revision
                 assert outline["checkpoints"] == []
+                assert all("id" not in m for m in outline["outline"]["measures"])
                 notes = await call(
-                    "score_query",
+                    "score_read",
                     {"document": doc, "mode": "elements", "query": {"types": ["Note"]}},
                 )
                 note = notes["elements"][0]["id"]
-                pages = await call("score_layout", {"document": doc, "mode": "pages", "expected_revision": revision})
+                pages = await call("score_layout", {"document": doc, "mode": "pages"})
                 assert len(pages["pages"]) == pages["page_count"] > 0
-                description = await call("runtime_info", {"scope": "type", "type": "Note"})
+                description = await call("runtime", {"scope": "type", "type": "Note"})
+                assert set(description) == {"ok", "scope", "type"}, description
                 assert all("mutation" in prop for prop in description["type"]["props"])
                 bad = await call("score_edit", {"document": doc, "ops": [{"op": "unknown"}]}, True)
                 assert bad["error"]["code"] == "InvalidArgument"
@@ -113,7 +118,7 @@ async def main():
                     },
                 )
                 properties = await call(
-                    "score_query",
+                    "score_read",
                     {
                         "document": doc,
                         "mode": "properties",
@@ -186,7 +191,7 @@ async def main():
                     assert canonical_notes(OUT / "score.musicxml") == canonical_notes(path)
                     await call("score_close", {"document": restored["document"]})
                 await call("score_close", {"document": doc})
-                closed = await call("score_outline", {"document": doc}, True)
+                closed = await call("score_read", {"document": doc, "mode": "outline"}, True)
                 assert closed["error"]["code"] == "NotFound"
 
                 # What the outline and a query report addresses the same notes back, without element IDs.
@@ -207,7 +212,7 @@ async def main():
                     },
                 )
                 downbeat = await call(
-                    "score_query",
+                    "score_read",
                     {
                         "document": sketch_doc,
                         "mode": "elements",
@@ -217,7 +222,7 @@ async def main():
                 assert sorted(e["type"] for e in downbeat["elements"]) == ["Dynamic", "Note", "Note"]
                 assert all(e["offset"] == "0" and e["measure_number"] == 1 for e in downbeat["elements"])
                 top = await call(
-                    "score_query",
+                    "score_read",
                     {
                         "document": sketch_doc,
                         "mode": "properties",
@@ -226,12 +231,113 @@ async def main():
                     },
                 )
                 assert top["properties"][0]["value"] == 64
-                ops = await call("runtime_info", {"scope": "ops", "op": "add_mark"})
+                ops = await call("runtime", {"scope": "ops", "op": "add_mark"})
+                assert set(ops) == {"ok", "scope", "ops"}, ops
                 kinds = [kind["properties"]["type"]["const"] for kind in ops["ops"][0]["schema"]["anyOf"]]
                 assert "articulation" in kinds and "dynamic" in kinds and "lyric" not in kinds, kinds
-                all_ops = await call("runtime_info", {"scope": "ops"})
-                assert "add_lyrics" in {entry["op"] for entry in all_ops["ops"]}
+                all_ops = await call("runtime", {"scope": "ops"})
+                op_names = {entry["op"] for entry in all_ops["ops"]}
+                assert "add_lyrics" in op_names
+                assert not ({"add_grace", "add_tie", "add_tuplet"} & op_names)
                 await call("score_close", {"document": sketch_doc})
+
+                # v5 features: pickup, musical key strings, printed bar, pitch_mode, styles,
+                # excerpts_created, hex color, unified lint, batch outputs[], single-page .svg,
+                # stale page purge, and minimal runtime scopes.
+                v5 = await call(
+                    "score_create",
+                    {
+                        "parts": ["bb-clarinet", "piano"],
+                        "key": "Eb",
+                        "meter": "4/4",
+                        "tempo": 100,
+                        "measures": 2,
+                        "pickup": "1/4",
+                        "title": "v5 Smoke",
+                    },
+                )
+                v5_doc = v5["document"]
+                v5_measures = v5["outline"]["measures"]
+                assert len(v5_measures) == 3
+                assert v5_measures[0]["pickup"] is True and v5_measures[0]["printed_measure"] == 0
+                assert v5_measures[1]["pickup"] is False and v5_measures[1]["printed_measure"] == 1
+                assert all("id" not in m for m in v5_measures)
+                v5_with_ids = await call("score_read", {"document": v5_doc, "mode": "outline", "include_ids": True})
+                assert all(m.get("id") for m in v5_with_ids["outline"]["measures"])
+                v5_edit = await call(
+                    "score_edit",
+                    {
+                        "document": v5_doc,
+                        "ops": [
+                            {"op": "write_phrase", "lanes": [{"bar": 0, "staff": 1, "content": "Bb4:q | C5:h D5:h |"}]},
+                            {"op": "set_key", "bar": 2, "key": "F#m"},
+                            {"op": "set_tempo", "at": {"bar": 1}, "bpm": 112},
+                            {
+                                "op": "add_mark",
+                                "type": "dynamic",
+                                "value": "f",
+                                "at": {"bar": 1, "staff": 1},
+                                "set": {"color": "#CC2200"},
+                            },
+                            {"op": "set_style", "style": "pageWidth", "value": 8.5},
+                            {"op": "generate_excerpts", "parts": [1]},
+                        ],
+                    },
+                )
+                assert v5_edit.get("excerpts_created") and v5_edit["excerpts_created"][0]["part"] == 1, v5_edit
+                v5_music = await call(
+                    "score_read",
+                    {"document": v5_doc, "bar": 0, "count": 2, "pitch_mode": "both", "format": "both"},
+                )
+                assert v5_music["measures"][0]["pickup"] is True and v5_music["measures"][0]["printed_measure"] == 0
+                assert v5_music["staves"][0]["written_key"] != v5_music["staves"][0]["key"]
+                first_note = v5_music["measures"][0]["voices"][0]["events"][0]["notes"][0]
+                assert first_note["concert"] == "Bb4" and first_note["written"] == "C5", first_note
+                v5_styles = await call("score_read", {"document": v5_doc, "mode": "styles", "names": ["pageWidth"]})
+                assert v5_styles["styles"][0]["name"] == "pageWidth", v5_styles
+                v5_aliases = await call(
+                    "score_read",
+                    {"document": v5_doc, "mode": "elements", "query": {"types": ["TempoText", "dynamic"]}},
+                )
+                assert {"Tempo", "Dynamic"} <= {e["type"] for e in v5_aliases["elements"]}, v5_aliases
+                fast_lint = await call("score_layout", {"document": v5_doc, "mode": "lint", "layout": False})
+                full_lint = await call("score_layout", {"document": v5_doc, "mode": "lint"})
+                assert fast_lint["ok"] and full_lint["ok"]
+
+                # Batch outputs[] + single-page .svg + stale page purge.
+                stale_dir = OUT / "v5-svg-purge"
+                stale_dir.mkdir(exist_ok=True)
+                stale_file = stale_dir / "page-0099.svg"
+                stale_file.write_text("<svg/>", encoding="utf-8")
+                single_svg = OUT / "v5-page1.svg"
+                batch_pdf = OUT / "v5-batch.pdf"
+                batch_out = await call(
+                    "score_export",
+                    {
+                        "document": v5_doc,
+                        "outputs": [
+                            {"format": "pdf", "path": str(batch_pdf)},
+                            {
+                                "format": "svg",
+                                "path": str(single_svg),
+                                "options": {"first_page": 1, "last_page": 1},
+                            },
+                            {"format": "svg", "path": str(stale_dir)},
+                        ],
+                    },
+                )
+                assert len(batch_out["outputs"]) == 3
+                assert batch_pdf.is_file() and single_svg.is_file()
+                assert not stale_file.exists() and (stale_dir / "page-0001.svg").is_file()
+
+                # Compact runtime scopes omit overview keys and drum maps on multi-match.
+                inst = await call("runtime", {"scope": "instruments", "query": "piano"})
+                assert set(inst) == {"ok", "scope", "instruments"}, inst
+                assert inst["instruments"] and "capabilities" not in inst
+                tmpl = await call("runtime", {"scope": "templates"})
+                assert set(tmpl) == {"ok", "scope", "templates"}, tmpl
+                await call("score_close", {"document": v5_doc})
+
                 for _ in range(20):
                     item = await call("score_create", {"template_id": "Treble_Clef"})
                     await call("score_close", {"document": item["document"]})

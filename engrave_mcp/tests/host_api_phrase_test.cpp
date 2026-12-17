@@ -37,7 +37,7 @@ loia::String voice_line(loia::StrView summary, loia::StrView prefix = "  s1v1 ")
 }
 
 loia::String summary_line(music::api::HostApi &api, const Json &doc, int measure, loia::StrView prefix = "  s1v1 ") {
-    const auto read = ok(api, "score_read_music", json_obj({{"document", doc}, {"measure", measure}, {"count", 1}}));
+    const auto read = ok(api, "score_read", json_obj({{"document", doc}, {"measure", measure}, {"count", 1}}));
     return voice_line(music::json_sv(json_at(read, "summary")), prefix);
 }
 
@@ -90,17 +90,17 @@ TEST("HostApiTest/PhraseParsesAllLanesBeforeResolvingBars") {
     const auto document = json_at(ok(host, "score_create", music::make_object()), "document");
     const auto write = [&](Json lanes) { return host.edit(phrase_ops(document, loia::move(lanes))); };
     const auto range = json_obj({{"document", document}, {"format", "events"}, {"measure", 2}, {"count", 1}});
-    const auto before = host.read_music(range);
+    const auto before = host.read(range);
     const auto invalid = write(music::json_array(lane(2147483647, "C4"), lane(2, "?")));
     CHECK(invalid["error"]["code"].str_or() == "InvalidArgument");
     CHECK(invalid["error"]["message"].str_or().starts_with("ops[0].lanes[1].content"));
     const auto bad_bar = write(music::json_array(lane(2, "D4"), lane(2147483647, "C4")));
     CHECK(bad_bar["error"]["code"].str_or() == "EditRejected");
     CHECK(bad_bar["error"]["message"].str_or().contains("lane 1: start_measure"), "{}", music::dump_json(bad_bar));
-    CHECK(host.read_music(range) == before);
+    CHECK(host.read(range) == before);
     const auto written = write(music::json_array(lane(2, "D4")));
     REQUIRE(written["ok"].bool_or(), "{}", music::dump_json(written));
-    const auto after = host.read_music(range);
+    const auto after = host.read(range);
     CHECK(after["measures"][0]["voices"][0]["events"][0]["notes"][0]["concert"].str_or() == "D4");
 }
 
@@ -121,7 +121,7 @@ TEST("HostApiTest/PhraseWritesWrittenPitchAndDrumsThroughTheScore") {
         const auto doc = json_at(ok(api, "score_open", json_obj({{"data", b64(source)}, {"format", "mscx"}})), "document");
         ok(api, "score_edit",
            phrase_ops(doc, music::json_array({json_obj({{"measure", 1}, {"pitch_mode", "written"}, {"content", content}})})));
-        const auto window = ok(api, "score_read_music", json_obj({{"document", doc}, {"format", "events"}, {"count", drums ? 1 : 2}}));
+        const auto window = ok(api, "score_read", json_obj({{"document", doc}, {"format", "events"}, {"count", drums ? 1 : 2}}));
         const auto note = window["measures"][0]["voices"][0]["events"][0]["notes"][0];
         if (drums) {
             CHECK(json_at(note, "drum") == 36);
@@ -185,7 +185,7 @@ TEST("HostApiTest/PhraseAndMarksShareOneAtomicBatch") {
                                            json_obj({{"op", "add_mark"}, {"type", "slur"}, {"start", pos(1)}, {"end", pos(1, "1/2")}})}));
     CHECK(json_at(written, "applied") == 5);
     const auto rev = json_at(written, "revision");
-    const auto read = ok(api, "score_read_music", json_obj({{"document", doc}, {"count", 2}, {"include_ids", true}}));
+    const auto read = ok(api, "score_read", json_obj({{"document", doc}, {"count", 2}, {"include_ids", true}}));
     const auto summary = music::json_sv(json_at(read, "summary"));
     static constexpr const char *expected[] = {"inst(s1) @0 mf#", "s1v1 @0 lyric[1] \"glo\"", "s1v1 @1/2 arpeggio(up)", "Slur#"};
     for (const auto *part : expected) CHECK(summary.contains(part), "{}\n{}", part, summary);
@@ -197,7 +197,7 @@ TEST("HostApiTest/PhraseAndMarksShareOneAtomicBatch") {
                                 "EditRejected");
     CHECK(json_at(json_at(rollback, "error"), "op_index") == 2);
     CHECK(json_at(json_at(rollback, "error"), "applied") == 0);
-    const auto after = ok(api, "score_read_music", json_obj({{"document", doc}, {"format", "events"}, {"count", 1}}));
+    const auto after = ok(api, "score_read", json_obj({{"document", doc}, {"format", "events"}, {"count", 1}}));
     CHECK(json_at(after, "revision") == rev);
     CHECK(after["measures"][0]["voices"][0]["events"][0]["notes"][0]["concert"].str_or() == "C4");
 }
@@ -212,11 +212,11 @@ TEST("HostApiTest/PhraseTieRefusalsComeFromTheEngineWithTheirLane") {
         return phrase_ops(doc, music::json_array({lane_json}));
     };
     const auto refused = [&](const Json &request, loia::StrView needle) {
-        const auto before = json_at(ok(api, "score_outline", json_obj({{"document", doc}})), "revision");
+        const auto before = json_at(ok(api, "score_read", json_obj({{"document", doc}, {"mode", "outline"}})), "revision");
         const auto failed = json_at(error(api, "score_edit", request, "InvalidArgument"), "error");
         CHECK(music::json_sv(json_at(failed, "message")).contains(needle), "{}", music::dump_json(failed));
         CHECK(json_at(failed, "op_index") == 0);
-        CHECK(json_at(ok(api, "score_outline", json_obj({{"document", doc}})), "revision") == before);
+        CHECK(json_at(ok(api, "score_read", json_obj({{"document", doc}, {"mode", "outline"}})), "revision") == before);
     };
     ok(api, "score_edit", write(1, "[C4 E4] ~C4 r:h"));
     CHECK(summary_line(api, doc, 1) == "[C4~ E4]:1/4 ~C4:1/4 r:1/2");

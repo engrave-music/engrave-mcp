@@ -97,7 +97,7 @@ TEST("HostApiTest/QueryReportsNullCoordinatesForElementsOffTheStaves") {
     auto &api = fx.session();
     const auto doc = short_score(api, 1);
     const auto elements_json = json_at(
-        ok(api, "score_query",
+        ok(api, "score_read",
            json_obj({{"document", doc}, {"mode", "elements"}, {"query", json_obj({{"types", music::json_array({"Part", "Rest"})}})}})),
         "elements");
     const auto elements = elements_json.elements();
@@ -133,23 +133,23 @@ TEST("HostApiTest/NarrowReadSkipsLaterBarsAndClampsOnlyTheDefaultCount") {
     const auto edited = api.edit(json_obj({{"document", doc}, {"ops", ops}}));
     REQUIRE(json_at(edited, "ok") == true, "{}", music::dump_json(json_at(edited, "error")));
 
-    const auto first = api.read_music(json_obj({{"document", doc}, {"format", "both"}, {"count", 1}}));
+    const auto first = api.read(json_obj({{"document", doc}, {"format", "both"}, {"count", 1}}));
     REQUIRE(json_at(first, "ok") == true, "{}", music::dump_json(json_at(first, "error")));
     REQUIRE(json_at(first, "measures").size() == 1u);
     CHECK(!music::json_sv(json_at(first, "summary")).contains("\xe4\xb8\x80"));
-    const auto second = api.read_music(json_obj({{"document", doc}, {"format", "both"}, {"measure", 2}, {"count", 1}}));
+    const auto second = api.read(json_obj({{"document", doc}, {"format", "both"}, {"measure", 2}, {"count", 1}}));
     REQUIRE(json_at(second, "ok") == true, "{}", music::dump_json(json_at(second, "error")));
     CHECK(music::json_sv(json_at(second, "summary")).contains(words));
 
     // Only an omitted count stops at the last bar.
-    const auto last = api.read_music(json_obj({{"document", doc}, {"format", "both"}, {"measure", 48}}));
+    const auto last = api.read(json_obj({{"document", doc}, {"format", "both"}, {"measure", 48}}));
     REQUIRE(json_at(last, "ok") == true, "{}", music::dump_json(json_at(last, "error")));
     REQUIRE(json_at(last, "measures").size() == 2u);
     CHECK(json_at(json_at(last, "measures")[1], "measure") == 49);
-    const auto past = api.read_music(json_obj({{"document", doc}, {"format", "both"}, {"measure", 48}, {"count", 3}}));
+    const auto past = api.read(json_obj({{"document", doc}, {"format", "both"}, {"measure", 48}, {"count", 3}}));
     CHECK(json_at(json_at(past, "error"), "code") == "InvalidArgument");
     CHECK(music::json_sv(json_at(json_at(past, "error"), "message")).starts_with("count:"), "{}", music::dump_json(json_at(past, "error")));
-    const auto beyond = api.read_music(json_obj({{"document", doc}, {"format", "both"}, {"measure", 50}}));
+    const auto beyond = api.read(json_obj({{"document", doc}, {"format", "both"}, {"measure", 50}}));
     CHECK(json_at(json_at(beyond, "error"), "code") == "InvalidArgument");
     CHECK(music::json_sv(json_at(json_at(beyond, "error"), "message")).starts_with("measure:"), "{}",
           music::dump_json(json_at(beyond, "error")));
@@ -161,7 +161,7 @@ TEST("HostApiTest/SparseMusicPageCrossesEngineWindowBoundary") {
     const auto doc = json_at(ok(api, "score_create", json_obj({{"measures", 160}})), "document");
     const auto line = json_obj({{"op", "add_mark"}, {"type", "hairpin"}, {"subtype", "crescendo"}, {"start", pos(127)}, {"end", 130}});
     ok(api, "score_edit", edit_ops(doc, {line}));
-    const auto page = ok(api, "score_read_music", json_obj({{"document", doc}, {"format", "both"}}));
+    const auto page = ok(api, "score_read", json_obj({{"document", doc}, {"format", "both"}}));
     REQUIRE(page["measures"].size() == 160u);
     REQUIRE(page["spanners"].size() == 1u);
     CHECK(page["spanners"][0]["type"].str_or() == "hairpin");
@@ -186,7 +186,7 @@ TEST("HostApiTest/ReadMusicPagesStopOnBarsAndConcatenateToTheWholeRead") {
     Json measures = music::make_array();
     int pages = 0;
     for (;;) {
-        const auto page = api.read_music(request);
+        const auto page = api.read(request);
         REQUIRE(json_at(page, "ok") == true, "{}", music::dump_json(json_at(page, "error")));
         ++pages;
         const auto summary = music::json_sv(json_at(page, "summary"));
@@ -210,11 +210,11 @@ TEST("HostApiTest/ReadMusicPagesStopOnBarsAndConcatenateToTheWholeRead") {
     }));
 
     music::json_set(request, "cursor", 2);
-    CHECK(api.read_music(request)["error"]["code"].str_or() == "InvalidArgument");
+    CHECK(api.read(request)["error"]["code"].str_or() == "InvalidArgument");
     // The text summary is the default; events come with format events or both.
-    const auto plain = api.read_music(json_obj({{"document", doc}, {"count", 1}}));
+    const auto plain = api.read(json_obj({{"document", doc}, {"count", 1}}));
     CHECK((plain.contains("summary") && !plain.contains("measures")));
-    const auto events = api.read_music(json_obj({{"document", doc}, {"count", 1}, {"format", "events"}}));
+    const auto events = api.read(json_obj({{"document", doc}, {"count", 1}, {"format", "events"}}));
     CHECK((events["summary"].str_or().starts_with("bars 1-1") && events.contains("measures")));
     const auto result = music::make_tool_result(events);
     REQUIRE(result);
@@ -230,7 +230,7 @@ TEST("HostApiTest/HairpinSubtypesInToolReadback") {
     const auto written = host.edit(phrase_ops(document, music::json_array({json_obj({{"measure", 1}, {"content", "C4 D4 E4"}})})));
     REQUIRE(json_as<bool>(json_at(written, "ok")), "{}", music::dump_json(written));
     const Json range = json_obj({{"document", document}, {"format", "both"}, {"count", 1}, {"include_ids", true}});
-    const auto source = host.read_music(range);
+    const auto source = host.read(range);
     const auto &events = json_at(json_at(json_at(source, "measures")[0], "voices")[0], "events");
     auto hairpin = [&](int start, int end, int kind) -> Json {
         return json_obj({{"op", "add_mark"},
@@ -240,7 +240,7 @@ TEST("HostApiTest/HairpinSubtypesInToolReadback") {
                          {"subtype", kind == 0 ? "crescendo" : "diminuendo"}});
     };
     ok(host, "score_edit", json_obj({{"document", document}, {"ops", music::json_array({hairpin(0, 1, 0), hairpin(1, 2, 1)})}}));
-    const auto window = host.read_music(range);
+    const auto window = host.read(range);
     REQUIRE(json_as<bool>(json_at(window, "ok")), "{}", music::dump_json(window));
     const auto &spanners = json_at(window, "spanners");
     REQUIRE(spanners.size() == 2u);
@@ -257,8 +257,8 @@ TEST("HostApiTest/ExpressiveReadbackAcrossMarkingFamilies") {
     HostApiTest fx;
     auto &api = fx.session();
     const auto doc = json_at(ok(api, "score_open", json_obj({{"data", b64(expressive_score)}, {"format", "mscx"}})), "document");
-    const auto plain = api.read_music(json_obj({{"document", doc}, {"format", "both"}, {"count", 3}}));
-    const auto tagged = api.read_music(json_obj({{"document", doc}, {"format", "both"}, {"count", 3}, {"include_ids", true}}));
+    const auto plain = api.read(json_obj({{"document", doc}, {"format", "both"}, {"count", 3}}));
+    const auto tagged = api.read(json_obj({{"document", doc}, {"format", "both"}, {"count", 3}, {"include_ids", true}}));
     REQUIRE(json_at(plain, "ok") == true, "{}", music::dump_json(plain));
     REQUIRE(json_at(tagged, "ok") == true, "{}", music::dump_json(tagged));
     CHECK(json_at(json_at(tagged, "staves")[0], "clef") == "G");
@@ -397,7 +397,7 @@ TEST("HostApiTest/ExpressiveReadbackAcrossMarkingFamilies") {
     };
 
     const ExpectedSig expected_signatures[] = {{"TimeSig", "B_B", Json(1)}, {"KeySig", "B_C", Json(1)}, {"Tempo", "B_D", Json(nullptr)}};
-    const auto outline_resp = ok(api, "score_outline", json_obj({{"document", doc}}));
+    const auto outline_resp = ok(api, "score_read", json_obj({{"document", doc}, {"mode", "outline"}}));
     const auto outline = outline_resp["outline"]["signatures"].elements();
     for (const auto &[type, id, staff] : expected_signatures) {
         const auto found = loia::find_if(signatures.begin(), signatures.end(), [&](const Json &s) { return json_at(s, "type") == type; });
@@ -496,7 +496,7 @@ TEST("HostApiTest/ExpressiveReadbackAcrossMarkingFamilies") {
                                              {"end_hook", "hook_90"}})),
                  json_obj({{"op", "set_property"}, {"target", "B_m"}, {"property", "GLISS_TYPE"}, {"value", "1"}}),
                  json_obj({{"op", "set_property"}, {"target", "B_m"}, {"property", "GLISS_TEXT"}, {"value", "glide"}})}));
-    const auto crossing = api.read_music(json_obj({{"document", doc}, {"format", "both"}, {"measure", 2}, {"count", 2}}));
+    const auto crossing = api.read(json_obj({{"document", doc}, {"format", "both"}, {"measure", 2}, {"count", 2}}));
     REQUIRE(json_at(crossing, "ok") == true, "{}", music::dump_json(crossing));
     const auto lines = crossing["spanners"].elements();
     REQUIRE(lines.size() == 7u, "{}", music::dump_json(json_at(crossing, "spanners")));
@@ -542,7 +542,7 @@ TEST("HostApiTest/ExpressiveReadbackAcrossMarkingFamilies") {
         CHECK(spans.contains(part), "{}\n{}", part, spans);
     }
     const auto tagged_spans =
-        api.read_music(json_obj({{"document", doc}, {"format", "both"}, {"measure", 2}, {"count", 2}, {"include_ids", true}}));
+        api.read(json_obj({{"document", doc}, {"format", "both"}, {"measure", 2}, {"count", 2}, {"include_ids", true}}));
     const auto tagged_spanners = tagged_spans["spanners"].elements();
     const auto slur_id =
         loia::find_if(tagged_spanners.begin(), tagged_spanners.end(), [](const Json &s) { return json_at(s, "type") == "slur"; });
@@ -566,7 +566,7 @@ Json plus(Json object, const char *key, Json value) {
 
 // One property of the element a selector or EID names, or null when the target names nothing.
 Json property_of(music::api::HostApi &api, const Json &doc, const Json &target, const char *name) {
-    const auto read = call(api, "score_query",
+    const auto read = call(api, "score_read",
                            json_obj({{"document", doc}, {"mode", "properties"}, {"target", target}, {"props", music::json_array({name})}}));
     if (json_at(read, "ok") != true) return Json(nullptr);
     return json_at(json_at(read, "properties")[0], "value");
@@ -582,7 +582,7 @@ void expect_listing_order(music::api::HostApi &api, const Json &doc, const Json 
         CHECK(!by_id.is_null(), "{} {}", type, i);
         CHECK(by_index == by_id, "{} {}: {} != {}", type, i, music::dump_json(by_index), music::dump_json(by_id));
     }
-    const auto past = call(api, "score_query",
+    const auto past = call(api, "score_read",
                            json_obj({{"document", doc},
                                      {"mode", "properties"},
                                      {"target", plus(plus(onset, "type", type), "index", static_cast<int>(listed.size()) + 1)}}));
@@ -633,7 +633,7 @@ TEST("HostApiTest/SelectorIndexFollowsTheReadMusicListing") {
                       json_obj({{"op", "add_lyrics"}, {"at", a}, {"text", "one"}, {"verse", 1}}),
                       plus(add("staff_text", a), "text", "zeta"), plus(add("staff_text", a), "text", "alpha"), add("mordent", b),
                       add("accent", b), plus(add("staff_text", pos(1, "1/2", 1, 2)), "text", "low")}));
-    const auto window = ok(api, "score_read_music", json_obj({{"document", doc}, {"format", "both"}, {"count", 1}, {"include_ids", true}}));
+    const auto window = ok(api, "score_read", json_obj({{"document", doc}, {"format", "both"}, {"count", 1}, {"include_ids", true}}));
     const auto bar = json_at(window, "measures")[0];
 
     const auto articulations = listed_marks(bar, [&](const Json &m) { return is_mark(m, "articulation", "0"); });
@@ -702,7 +702,7 @@ TEST("HostApiTest/LyricSyllablesReadBackThroughMusicAndProperties") {
     }
     ok(api, "score_edit",
        edit_ops(doc, {json_obj({{"op", "add_lyrics"}, {"at", pos(1)}, {"text", "begin-middle-end single"}, {"verse", 2}})}));
-    const auto window = ok(api, "score_read_music", json_obj({{"document", doc}, {"format", "both"}, {"count", 1}, {"include_ids", true}}));
+    const auto window = ok(api, "score_read", json_obj({{"document", doc}, {"format", "both"}, {"count", 1}, {"include_ids", true}}));
     const auto bar = json_at(window, "measures")[0];
     for (int i = 0; i < 4; ++i) {
         const auto marks = listed_marks(bar, [&](const Json &m) { return is_mark(m, "lyric", offsets[i]); });
@@ -750,7 +750,7 @@ TEST("HostApiTest/SelectorsMatchMarkingsByScopeAcrossStavesAndVoices") {
     CHECK(dynamic(plus(first, "voice", 2)) == "sfz");
 
     // Every family lists in the order its index counts, grace attachments after the principal chord's own.
-    const auto window = ok(api, "score_read_music", json_obj({{"document", doc}, {"format", "both"}, {"count", 1}, {"include_ids", true}}));
+    const auto window = ok(api, "score_read", json_obj({{"document", doc}, {"format", "both"}, {"count", 1}, {"include_ids", true}}));
     const auto bar = json_at(window, "measures")[0];
     const auto upper = [](const Json &mark) { return !mark.contains("staff") || json_at(mark, "staff") == 1; };
     const auto articulations = listed_marks(bar, [&](const Json &m) { return is_mark(m, "articulation", "0"); });
@@ -785,7 +785,7 @@ TEST("HostApiTest/InstrumentDynamicReachesTheOtherPianoStaff") {
     const Json staff_filters[] = {music::json_array({2}), music::json_array({1, 2})};
     for (const auto &staves : staff_filters) {
         INFO("{}", music::dump_json(staves));
-        const auto window = api.read_music(json_obj({{"document", doc}, {"format", "both"}, {"staves", staves}, {"include_ids", true}}));
+        const auto window = api.read(json_obj({{"document", doc}, {"format", "both"}, {"staves", staves}, {"include_ids", true}}));
         REQUIRE(json_at(window, "ok") == true, "{}", music::dump_json(window));
         const auto bar = window["measures"][0];
         REQUIRE(bar.contains("markings"), "{}", music::dump_json(window));
@@ -813,7 +813,7 @@ TEST("HostApiTest/PositionalMarkingsEditAndReopenThroughReturnedIds") {
                       json_obj({{"op", "add_mark"}, {"type", "hairpin"}, {"start", pos(1, "1/4")}, {"end", pos(2)}}),
                       json_obj({{"op", "add_lyrics"}, {"at", pos(1, "3/4")}, {"text", "la"}})}));
 
-    const auto window = api.read_music(json_obj({{"document", doc}, {"format", "both"}, {"count", 2}, {"include_ids", true}}));
+    const auto window = api.read(json_obj({{"document", doc}, {"format", "both"}, {"count", 2}, {"include_ids", true}}));
     REQUIRE(json_at(window, "ok") == true, "{}", music::dump_json(window));
     const auto &bars = json_at(window, "measures");
     const auto *piano = find_marking(bars[0], "value", "p");
@@ -855,7 +855,7 @@ TEST("HostApiTest/PositionalMarkingsEditAndReopenThroughReturnedIds") {
         });
         REQUIRE(saved, "{}", saved.error().message.c_str());
         const auto reopened = json_at(ok(api, "score_open", json_obj({{"data", b64(bytes)}, {"format", name}})), "document");
-        const auto after = api.read_music(json_obj({{"document", reopened}, {"format", "both"}, {"count", 2}, {"include_ids", true}}));
+        const auto after = api.read(json_obj({{"document", reopened}, {"format", "both"}, {"count", 2}, {"include_ids", true}}));
         REQUIRE(json_at(after, "ok") == true, "{}", music::dump_json(after));
         const auto &restored = json_at(after, "measures");
         const auto *edited = find_marking(restored[0], "id", piano_id);
@@ -888,7 +888,7 @@ TEST("HostApiTest/ScoreQueryBarOffsetsWindowEveryMeasure") {
                       enter_at(pos(2, "1/4"), 67)}));
     const auto chords = [&](Json filter) {
         music::json_set(filter, "types", music::json_array({"Chord"}));
-        return ok(api, "score_query", json_obj({{"document", doc}, {"mode", "elements"}, {"query", loia::move(filter)}}));
+        return ok(api, "score_read", json_obj({{"document", doc}, {"mode", "elements"}, {"query", loia::move(filter)}}));
     };
 
     struct Onset {
@@ -920,14 +920,17 @@ TEST("HostApiTest/ScoreQueryBarOffsetsWindowEveryMeasure") {
     const Onset one_bar[] = {{2, "1/4", "5/4"}};
     expect(chords(json_obj({{"measure", 2}, {"count", 1}, {"from_offset", "1/4"}})), one_bar);
     const auto bars =
-        ok(api, "score_query",
+        ok(api, "score_read",
            json_obj({{"document", doc}, {"mode", "elements"}, {"query", json_obj({{"types", music::json_array({"Measure"})}})}}));
     REQUIRE(json_at(bars, "elements").size() == 2u);
     for (const auto &bar : bars["elements"].elements()) CHECK(json_at(bar, "offset") == "0");
 
     const loia::Pair<Json, loia::StrView> refused[] = {
-        {json_obj({{"from_offset", "0"}, {"to_tick", "1/1"}}), "query.from_offset: mixed windows"},
-        {json_obj({{"to_offset", "1/4"}, {"from_tick", "0"}}), "query.to_offset: mixed windows"},
+        {json_obj({{"from_offset", "0"}, {"to_tick", "1/1"}}), "query.to_tick: unknown field"},
+        {json_obj({{"to_offset", "1/4"}, {"from_tick", "0"}}), "query.from_tick: unknown field"},
+        {json_obj({{"from_measure", 1}}), "query.from_measure: unknown field"},
+        {json_obj({{"to_measure", 2}}), "query.to_measure: unknown field"},
+        {json_obj({{"measure", 1}, {"bar", 1}}), "query.bar: conflicting measure selectors"},
         {json_obj({{"from_offset", "1/0"}}), "query.from_offset:"},
         {json_obj({{"to_offset", 1.5}}), "query.to_offset:"},
         {json_obj({{"from_offset", "1/2"}, {"to_offset", "1/4"}}), ""},
@@ -935,7 +938,7 @@ TEST("HostApiTest/ScoreQueryBarOffsetsWindowEveryMeasure") {
     };
     for (const auto &[filter, field] : refused) {
         const auto failed = json_at(
-            error(api, "score_query", json_obj({{"document", doc}, {"mode", "elements"}, {"query", filter}}), "InvalidArgument"), "error");
+            error(api, "score_read", json_obj({{"document", doc}, {"mode", "elements"}, {"query", filter}}), "InvalidArgument"), "error");
         CHECK(music::json_sv(json_at(failed, "message")).starts_with(field), "{}", music::dump_json(failed));
     }
 }
@@ -970,7 +973,7 @@ TEST("HostApiTest/ScoreOutlineNumbersPartsAndLocatesSignatures") {
                       json_obj({{"op", "set_key"}, {"measure", 2}, {"staff", 3}, {"key", 2}}), enter_at(pos(1, "1/2"), 60),
                       enter_at(pos(4, "1/4"), 62), json_obj({{"op", "set_tempo"}, {"at", pos(1, "1/2")}, {"text", "Allegro"}}),
                       json_obj({{"op", "set_tempo"}, {"at", pos(4, "1/4")}, {"text", "Largo"}})}));
-    const auto outline = json_at(ok(api, "score_outline", json_obj({{"document", doc}})), "outline");
+    const auto outline = json_at(ok(api, "score_read", json_obj({{"document", doc}, {"mode", "outline"}})), "outline");
     const auto parts = outline["parts"].elements();
     REQUIRE(parts.size() == 2u);
     CHECK(json_at(parts[1], "part") == 2);
@@ -1032,7 +1035,7 @@ TEST("HostApiTest/ReadMusicRepeatHeaderSignatureOffsetHyphenatedBarlinesAndTrans
     ok(api, "score_edit",
        edit_ops(doc, {json_obj({{"op", "set_repeat_barlines"}, {"measure", 2}, {"start", true}, {"end", true}, {"count", 3}}),
                       json_obj({{"op", "set_tempo"}, {"at", pos(2, "1/4")}, {"text", "Vivace"}})}));
-    const auto window = ok(api, "score_read_music", json_obj({{"document", doc}, {"format", "both"}, {"count", 2}}));
+    const auto window = ok(api, "score_read", json_obj({{"document", doc}, {"format", "both"}, {"count", 2}}));
     const auto summary = music::json_sv(json_at(window, "summary"));
     CHECK(summary.starts_with("Staff 1 Clarinet clef=G time=4/4 key=0 transpose=-2\n"), "{}", summary);
     CHECK(summary.contains("s1 @1/1 barline(reverse-end)"), "{}", summary);
@@ -1061,7 +1064,7 @@ TEST("HostApiTest/ReadWindowBudgetFillParityAcrossChunksSpansVoltasAndTuplets") 
     // 1. Exact 128-bar chunk boundary with omitted count stops cleanly at EOF.
     {
         const auto doc = json_at(ok(api, "score_create", json_obj({{"measures", 128}})), "document");
-        const auto page = ok(api, "score_read_music", json_obj({{"document", doc}, {"format", "both"}}));
+        const auto page = ok(api, "score_read", json_obj({{"document", doc}, {"format", "both"}}));
         REQUIRE(page["measures"].size() == 128u);
         CHECK(!page.contains("next_measure"));
         CHECK(page["summary"].str_or().contains("Bar 128"));
@@ -1077,9 +1080,9 @@ TEST("HostApiTest/ReadWindowBudgetFillParityAcrossChunksSpansVoltasAndTuplets") 
                      json_obj({{"op", "add_mark"}, {"type", "hairpin"}, {"subtype", "crescendo"}, {"start", pos(180)}, {"end", 184}}),
                      json_obj({{"op", "add_volta"}, {"first_measure", 4}, {"last_measure", 5}, {"endings", music::json_array(1)}}),
                      json_obj({{"op", "add_volta"}, {"first_measure", 150}, {"last_measure", 152}, {"endings", music::json_array(2)}})}));
-        const auto page_both = ok(api, "score_read_music", json_obj({{"document", doc}, {"format", "both"}}));
-        const auto page_text = ok(api, "score_read_music", json_obj({{"document", doc}, {"format", "text"}}));
-        const auto page_events = ok(api, "score_read_music", json_obj({{"document", doc}, {"format", "events"}}));
+        const auto page_both = ok(api, "score_read", json_obj({{"document", doc}, {"format", "both"}}));
+        const auto page_text = ok(api, "score_read", json_obj({{"document", doc}, {"format", "text"}}));
+        const auto page_events = ok(api, "score_read", json_obj({{"document", doc}, {"format", "events"}}));
         CHECK(!page_both.contains("next_measure"));
         CHECK(json_at(page_both, "summary") == json_at(page_text, "summary"));
         CHECK(json_at(page_both, "measures").size() == 200u);
@@ -1158,9 +1161,9 @@ TEST("HostApiTest/ReadWindowBudgetFillParityAcrossChunksSpansVoltasAndTuplets") 
                          json_obj({{"op", "add_volta"}, {"first_measure", 242}, {"last_measure", 243}, {"endings", music::json_array(2)}}));
         REQUIRE(json_at(api.edit(json_obj({{"document", doc}, {"ops", loia::move(ops)}})), "ok") == true);
 
-        const auto p_text = ok(api, "score_read_music", json_obj({{"document", doc}, {"format", "text"}}));
-        const auto p_events = ok(api, "score_read_music", json_obj({{"document", doc}, {"format", "events"}}));
-        const auto p_both = ok(api, "score_read_music", json_obj({{"document", doc}, {"format", "both"}}));
+        const auto p_text = ok(api, "score_read", json_obj({{"document", doc}, {"format", "text"}}));
+        const auto p_events = ok(api, "score_read", json_obj({{"document", doc}, {"format", "events"}}));
+        const auto p_both = ok(api, "score_read", json_obj({{"document", doc}, {"format", "both"}}));
 
         REQUIRE(p_text.contains("next_measure"));
         CHECK(json_at(p_events, "next_measure") == json_at(p_text, "next_measure"));
@@ -1218,4 +1221,175 @@ TEST("HostApiTest/ReadWindowBudgetFillParityAcrossChunksSpansVoltasAndTuplets") 
             return {};
         }));
     }
+}
+
+TEST("HostApiTest/V5ScoreCreatePickupKeyStringsAliasesAndReadPitchModeBar") {
+    HostApiTest fx;
+    auto &api = fx.session();
+
+    // Musical key strings (major & minor), instrument aliases ("cello", "drums"), and pickup measure.
+    const auto created = ok(api, "score_create",
+                            json_obj({{"parts", music::json_array({"bb-clarinet", "cello", "drums"})},
+                                      {"key", "Eb"},
+                                      {"meter", "4/4"},
+                                      {"tempo", 110},
+                                      {"measures", 3},
+                                      {"pickup", "1/4"}}));
+    const auto doc = json_at(created, "document");
+    const auto &outline = json_at(created, "outline");
+    REQUIRE(outline["parts"].size() == 3u, "{}", music::dump_json(outline));
+    REQUIRE(outline["measures"].size() == 4u, "{}", music::dump_json(outline));
+    // Default outline omits per-measure IDs and exposes printed_measure and pickup.
+    for (loia::usize i = 0; i < 4u; ++i) {
+        const auto m = outline["measures"][i];
+        CHECK(!m.contains("id"), "{}", music::dump_json(outline));
+        CHECK(json_at(m, "measure") == static_cast<int>(i + 1));
+        CHECK(json_at(m, "printed_measure") == static_cast<int>(i));
+        CHECK(json_at(m, "pickup") == (i == 0u));
+    }
+    CHECK(json_at(outline["measures"][0], "duration") == "1/4");
+    CHECK(json_at(outline["measures"][1], "duration") == "1/1");
+
+    // KeySig signatures include written_key (Bb clarinet in concert Eb = -3 writes in F = -1).
+    bool saw_clarinet_key = false;
+    for (const auto &s : outline["signatures"].elements()) {
+        if (json_at(s, "type") == "KeySig" && json_at(s, "staff") == 1) {
+            saw_clarinet_key = true;
+            CHECK(json_at(s, "key") == -3);
+            REQUIRE(s.contains("written_key"), "{}", music::dump_json(s));
+            CHECK(json_at(s, "written_key") == -1);
+        }
+    }
+    CHECK(saw_clarinet_key);
+
+    // score_read(mode: "outline") omits measure IDs by default and includes them with include_ids: true.
+    const auto outline_no_ids = ok(api, "score_read", json_obj({{"document", doc}, {"mode", "outline"}, {"include_ids", false}}));
+    CHECK(!outline_no_ids["outline"]["measures"][0].contains("id"));
+    const auto outline_with_ids = ok(api, "score_read", json_obj({{"document", doc}, {"mode", "outline"}, {"include_ids", true}}));
+    CHECK(outline_with_ids["outline"]["measures"][0]["id"].is_string());
+
+    // Write into pickup (bar 0) and first full bar (bar 1) on the Bb clarinet staff.
+    ok(api, "score_edit",
+       phrase_ops(doc, music::json_array({json_obj({{"bar", 0}, {"staff", 1}, {"content", "C4:q"}}),
+                                          json_obj({{"bar", 1}, {"staff", 1}, {"content", "Eb4:w"}})})));
+
+    // score_read(bar: 0) reads the pickup; score_read(bar: 1) reads printed bar 1 (physical measure 2).
+    const auto pickup_read = ok(api, "score_read", json_obj({{"document", doc}, {"bar", 0}, {"count", 1}, {"format", "both"}}));
+    REQUIRE(pickup_read["measures"].size() == 1u);
+    CHECK(json_at(pickup_read["measures"][0], "measure") == 1);
+    CHECK(json_at(pickup_read["measures"][0], "printed_measure") == 0);
+    CHECK(json_at(pickup_read["measures"][0], "pickup") == true);
+    CHECK(json_at(pickup_read["staves"][0], "written_key") == -1);
+
+    const auto bar1_concert = ok(
+        api, "score_read", json_obj({{"document", doc}, {"bar", 1}, {"count", 1}, {"staves", music::json_array({1})}, {"format", "both"}}));
+    REQUIRE(bar1_concert["measures"].size() == 1u);
+    CHECK(json_at(bar1_concert["measures"][0], "measure") == 2);
+    CHECK(json_at(bar1_concert["measures"][0], "printed_measure") == 1);
+    CHECK(json_at(bar1_concert["measures"][0], "pickup") == false);
+    CHECK(music::json_sv(json_at(bar1_concert, "summary")).contains("Eb4"));
+
+    const auto bar1_written =
+        ok(api, "score_read",
+           json_obj({{"document", doc}, {"bar", 1}, {"count", 1}, {"staves", music::json_array({1})}, {"pitch_mode", "written"}}));
+    CHECK(music::json_sv(json_at(bar1_written, "summary")).contains("F4"), "{}", music::json_sv(json_at(bar1_written, "summary")));
+
+    const auto bar1_both =
+        ok(api, "score_read",
+           json_obj({{"document", doc}, {"bar", 1}, {"count", 1}, {"staves", music::json_array({1})}, {"pitch_mode", "both"}}));
+    const auto both_summary = music::json_sv(json_at(bar1_both, "summary"));
+    CHECK((both_summary.contains("Eb4") && both_summary.contains("F4")), "{}", both_summary);
+
+    // Minor key strings ("F#m" -> 3 sharps, "Dm" -> 1 flat).
+    const auto fsharp_minor = ok(api, "score_create", json_obj({{"key", "F#m"}, {"measures", 2}}));
+    CHECK(json_at(fsharp_minor["outline"], "key") == 3);
+    const auto d_minor = ok(api, "score_create", json_obj({{"key", "Dm"}, {"measures", 2}}));
+    CHECK(json_at(d_minor["outline"], "key") == -1);
+
+    // bar: 0 on a score without a pickup is rejected.
+    const auto no_pickup = error(api, "score_read", json_obj({{"document", json_at(d_minor, "document")}, {"bar", 0}}), "InvalidArgument");
+    CHECK(music::json_sv(json_at(json_at(no_pickup, "error"), "message")).contains("no pickup"));
+
+    // Fuzzy suggestions on unknown template_id and unknown instrument in score_create.
+    const auto bad_tpl = error(api, "score_create", json_obj({{"template_id", "Treble_Cle"}}), "NotFound");
+    CHECK(music::json_sv(json_at(json_at(bad_tpl, "error"), "message")).contains("Treble_Clef"));
+    const auto bad_inst = error(api, "score_create", json_obj({{"parts", music::json_array({"violn"})}}), "InvalidArgument");
+    CHECK(music::json_sv(json_at(json_at(bad_inst, "error"), "message")).contains("violin"));
+}
+
+TEST("HostApiTest/V5ScoreReadElementsAliasesFuzzyErrorsAndStyles") {
+    HostApiTest fx;
+    auto &api = fx.session();
+    const auto created = ok(api, "score_create", json_obj({{"measures", 2}, {"pickup", "1/4"}}));
+    const auto doc = json_at(created, "document");
+    ok(api, "score_edit",
+       edit_ops(doc, {json_obj({{"op", "write_phrase"},
+                                {"lanes", music::json_array({json_obj({{"bar", 0}, {"content", "C4:q"}}),
+                                                             json_obj({{"bar", 1}, {"content", "D4:q E4:q F4:h"}})})}}),
+                      json_obj({{"op", "set_tempo"}, {"at", json_obj({{"bar", 1}})}, {"bpm", 104.0}, {"text", "Moderato"}}),
+                      json_obj({{"op", "add_mark"}, {"type", "dynamic"}, {"value", "mf"}, {"at", json_obj({{"bar", 1}})}}),
+                      json_obj({{"op", "add_mark"},
+                                {"type", "hairpin"},
+                                {"subtype", "crescendo"},
+                                {"start", json_obj({{"bar", 1}})},
+                                {"end", json_obj({{"bar", 1}, {"offset", "1/2"}})}}),
+                      json_obj({{"op", "set_style"}, {"style", "staffDistance"}, {"value", 9.25}})}));
+
+    // Type aliases normalize case-insensitively on score_read(mode: "elements").
+    const auto aliased = ok(api, "score_read",
+                            json_obj({{"document", doc},
+                                      {"mode", "elements"},
+                                      {"query", json_obj({{"types", music::json_array({"TempoText", "Hairpin", "dynamic"})}})}}));
+    const auto elems = aliased["elements"].elements();
+    REQUIRE(elems.size() == 3u, "{}", music::dump_json(aliased));
+    const auto has_type = [&](loia::StrView t) {
+        return loia::any_of(elems.begin(), elems.end(), [&](const Json &e) { return json_at(e, "type") == t; });
+    };
+    CHECK(has_type("Tempo"));
+    CHECK(has_type("HairPin"));
+    CHECK(has_type("Dynamic"));
+
+    // Printed bar filter on score_read(mode: "elements").
+    const auto pickup_notes = ok(api, "score_read",
+                                 json_obj({{"document", doc},
+                                           {"mode", "elements"},
+                                           {"query", json_obj({{"bar", 0}, {"count", 1}, {"types", music::json_array({"note"})}})}}));
+    REQUIRE(pickup_notes["elements"].size() == 1u, "{}", music::dump_json(pickup_notes));
+    CHECK(json_at(pickup_notes["elements"][0], "measure_number") == 1);
+
+    // Fuzzy suggestions on unknown type and unknown property.
+    const auto bad_type =
+        error(api, "score_read",
+              json_obj({{"document", doc}, {"mode", "elements"}, {"query", json_obj({{"types", music::json_array({"TempoTex"})}})}}),
+              "InvalidArgument");
+    CHECK(music::json_sv(json_at(json_at(bad_type, "error"), "message")).contains("Tempo"));
+    const auto bad_prop = error(
+        api, "score_read",
+        json_obj({{"document", doc}, {"mode", "elements"}, {"query", json_obj({{"props", music::json_array({"visibl"})}})}}), "NotFound");
+    CHECK(music::json_sv(json_at(json_at(bad_prop, "error"), "message")).contains("visible"));
+    const auto bad_target_prop = error(
+        api, "score_read",
+        json_obj({{"document", doc}, {"mode", "properties"}, {"target", json_obj({{"bar", 1}})}, {"props", music::json_array({"visibl"})}}),
+        "NotFound");
+    CHECK(music::json_sv(json_at(json_at(bad_target_prop, "error"), "message")).contains("visible"));
+
+    // score_read(mode: "styles"): omitted names returns non-default styles; explicit names returns requested ones.
+    const auto non_default = ok(api, "score_read", json_obj({{"document", doc}, {"mode", "styles"}}));
+    CHECK(json_at(non_default, "mode") == "styles");
+    const auto nd_list = non_default["styles"].elements();
+    const auto found_sd =
+        loia::find_if(nd_list.begin(), nd_list.end(), [](const Json &s) { return json_at(s, "name") == "staffDistance"; });
+    REQUIRE(found_sd != nd_list.end(), "{}", music::dump_json(non_default));
+    CHECK(json_at(*found_sd, "value") == 9.25);
+
+    const auto named = ok(api, "score_read",
+                          json_obj({{"document", doc}, {"mode", "styles"}, {"names", music::json_array({"staffDistance", "pageWidth"})}}));
+    REQUIRE(named["styles"].size() == 2u, "{}", music::dump_json(named));
+    CHECK(json_at(named["styles"][0], "name") == "staffDistance");
+    CHECK(json_at(named["styles"][0], "value") == 9.25);
+    CHECK(json_at(named["styles"][1], "name") == "pageWidth");
+
+    const auto bad_style = error(
+        api, "score_read", json_obj({{"document", doc}, {"mode", "styles"}, {"names", music::json_array({"staffDistanc"})}}), "NotFound");
+    CHECK(music::json_sv(json_at(json_at(bad_style, "error"), "message")).contains("staffDistance"));
 }

@@ -116,10 +116,10 @@ def main():
                 _wait_marker(c, "OWNER_ENQUEUED", enqueued + 1)
             for _ in range(2):
                 c.send("notifications/cancelled", {"requestId": ident}, True)
-            c.tool("score_outline", {"document": doc})
+            c.tool("score_read", {"document": doc, "mode": "outline"})
             reply = c.pending.pop(ident, None)
             assert reply is None or reply["result"]["structuredContent"]["ok"], reply
-        c.tool("score_outline", {"document": doc})
+        c.tool("score_read", {"document": doc, "mode": "outline"})
         assert c.q.empty() and not c.pending, "duplicate response"
         assert not list(out.rglob(".engrave-stage-*"))
         result["passed"] = True

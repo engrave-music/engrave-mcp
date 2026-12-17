@@ -33,7 +33,9 @@ def main():
         doc = c.tool("score_open", {"path": str(REPO_ROOT / "vendor/engrave/tests/data/inputs/golden/repeat70.mscx")})[
             "document"
         ]
-        measure = c.tool("score_outline", {"document": doc})["outline"]["measures"][0]["id"]
+        measure = c.tool("score_read", {"document": doc, "mode": "outline", "include_ids": True})["outline"][
+            "measures"
+        ][0]["id"]
         c.tool(
             "score_edit",
             dict(

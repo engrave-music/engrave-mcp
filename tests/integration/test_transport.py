@@ -261,13 +261,14 @@ def _check_main_responses(failures: list[str], responses: list[dict]) -> list[st
                     phrase = next(op for op in ops if op["properties"]["op"]["const"] == "write_phrase")
                     grammar = phrase["properties"]["lanes"]["items"]["properties"]["content"]["description"]
                     for term in (
-                        "content string",
-                        "C###4",
-                        "acciac(D5)",
-                        "after16",
-                        "3:2",
+                        "Space-separated tokens",
+                        "Eb4",
+                        "d36=kick",
+                        "acciac/appog/grace4/16/32",
+                        "after8/16/32",
+                        "3:2(",
                         "|",
-                        "an optional duration suffix. Numbered kinds default to and require",
+                        "Numbered graces use fixed value; acciac/appog default 1/8.",
                     ):
                         _check(
                             failures,
@@ -396,7 +397,8 @@ def _open_client(exe: str, output: Path, version: str | None) -> Client:
 
 
 def _check_music_round_trip(call) -> str:
-    opened, _ = call("score_create", {})
+    opened, opened_text = call("score_create", {})
+    assert opened_text.startswith("ok") and not opened_text.startswith("{"), opened_text
     document = opened["document"]
     call(
         "score_edit",
@@ -407,7 +409,7 @@ def _check_music_round_trip(call) -> str:
             ],
         },
     )
-    window, text = call("score_read_music", {"document": document, "count": 1, "include_ids": True, "format": "both"})
+    window, text = call("score_read", {"document": document, "count": 1, "include_ids": True, "format": "both"})
     assert window["score"] == "master" and window["excerpt"] is None
     assert "summary" not in window
     events = window["measures"][0]["voices"][0]["events"]
@@ -431,7 +433,7 @@ def _check_legacy_music(exe: str, output: Path, version: str) -> None:
     try:
         document = _check_music_round_trip(call)
         reply = client.rpc(
-            "tools/call", {"name": "score_read_music", "arguments": {"document": document, "format": "events"}}
+            "tools/call", {"name": "score_read", "arguments": {"document": document, "format": "events"}}
         )
         result = reply["result"]
         data = result["structuredContent"]
@@ -505,7 +507,7 @@ def _check_modern_protocol(exe: str, output: Path, initialize_params: dict) -> d
 
         for method in ("server/discover", "tools/list", "tools/call"):
             for version in ("2099-01-01", PROTOCOL_VERSION):
-                extra = {"name": "runtime_info", "arguments": {}} if method == "tools/call" else {}
+                extra = {"name": "runtime", "arguments": {}} if method == "tools/call" else {}
                 for payload_meta in (
                     {**meta, VERSION_KEY: version},
                     {VERSION_KEY: version},
@@ -537,7 +539,7 @@ def _check_modern_protocol(exe: str, output: Path, initialize_params: dict) -> d
             ("tools/list", {"_meta": {**meta, CLIENT_INFO_KEY: {"name": "test", "version": 1}}}),
             ("ping", {"_meta": {**meta, "io.modelcontextprotocol/logLevel": []}}),
             ("ping", {"_meta": {**meta, "io.modelcontextprotocol/logLevel": "verbose"}}),
-            ("tools/call", {"_meta": meta, "name": "runtime_info", "arguments": []}),
+            ("tools/call", {"_meta": meta, "name": "runtime", "arguments": []}),
         ]
         for method, params in malformed:
             response = client.rpc(method, params)
@@ -554,7 +556,7 @@ def _check_modern_protocol(exe: str, output: Path, initialize_params: dict) -> d
         client.send("notifications/initialized", {}, True)
         assert client.rpc("tools/list", {})["result"] == {"tools": listed["tools"]}
         assert client.rpc("ping", {})["result"] == {}
-        assert client.rpc("tools/call", {"name": "runtime_info", "arguments": []})["error"]["code"] == -32602
+        assert client.rpc("tools/call", {"name": "runtime", "arguments": []})["error"]["code"] == -32602
         # Reserved modern metadata keys without protocolVersion stay rejected even after legacy init.
         for method, extra in (("ping", {}), ("tools/list", {}), ("tools/call", legacy_call)):
             response = client.rpc(method, {"_meta": {CAPABILITIES_KEY: {}}, **extra})
@@ -612,11 +614,11 @@ def main() -> int:
         reply = json.loads(run["stdout"])
         assert reply["result"]["protocolVersion"] == negotiated
         instructions = reply["result"]["instructions"]
-        for term in ("write_phrase.lanes[].content", "score_checkpoint", "score_layout"):
+        assert len(instructions.encode("utf-8")) <= 1500, len(instructions.encode("utf-8"))
+        for term in ("9 tools", "score_read", "score_checkpoint", "score_layout", "write_phrase", "runtime"):
             assert term in instructions, term
         # Full phrase grammar lives in write_phrase.lanes[].content rather than duplicated in instructions.
-        grace_rules = "an optional duration suffix. Numbered kinds default to and require"
-        assert grace_rules not in instructions
+        assert "Numbered graces use fixed value" not in instructions
         if requested == negotiated:
             _check_legacy_music(exe, output_path.parent / f"{output_path.stem}.{requested}", requested)
 

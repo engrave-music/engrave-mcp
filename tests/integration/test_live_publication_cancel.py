@@ -89,7 +89,9 @@ def main():
             doc = c.tool(
                 "score_open", {"path": str(REPO_ROOT / "vendor/engrave/tests/data/inputs/golden/repeat70.mscx")}
             )["document"]
-            measure = c.tool("score_outline", {"document": doc})["outline"]["measures"][0]["id"]
+            measure = c.tool("score_read", {"document": doc, "mode": "outline", "include_ids": True})["outline"][
+                "measures"
+            ][0]["id"]
             c.tool(
                 "score_edit",
                 {
@@ -152,7 +154,7 @@ def main():
                 data = Path(path).read_bytes()
                 assert b"<svg" in data and data.rstrip().endswith(b"</svg>"), path
             assert not list(pages.glob(".engrave-stage-*"))
-            assert c.tool("score_outline", {"document": doc})["ok"]
+            assert c.tool("score_read", {"document": doc, "mode": "outline"})["ok"]
             results.append(dict(partial=fail, response=response))
         finally:
             release.touch()

@@ -27,10 +27,10 @@ enum struct OpFieldKind {
     XML_LONG_TEXT,
     LAYOUT_KIND,
     MEASURE_KIND,
-    GRACE_KIND,
     LOCK_MODE,
     BOOL,
-    KEY_INT,
+    KEY_SIG,
+    BAR_INT,
     PITCH,
     PITCH_MODE,
     TPC_INT,
@@ -39,7 +39,6 @@ enum struct OpFieldKind {
     UNIT_REAL,
     INT_1_1024,
     INT_2_1024,
-    PITCH_LIST,
     PART_REF_LIST,
     INT_1_1024_LIST,
     MEASURE_GROUPS,
@@ -184,28 +183,6 @@ struct OpTraits<engrave::WritePhrase> {
 };
 
 template <>
-struct OpTraits<engrave::AddGraceChord> {
-    static inline engrave::GraceKind &grace_kind(engrave::AddGraceChord &op) noexcept { return op.grace.kind; }
-
-    static inline engrave::Fraction &grace_written_duration(engrave::AddGraceChord &op) noexcept { return op.grace.written_duration; }
-
-    static inline decltype(engrave::GraceEntry::pitches) &grace_pitches(engrave::AddGraceChord &op) noexcept { return op.grace.pitches; }
-
-    static constexpr loia::StrView name = "add_grace";
-    static constexpr auto bindings = loia::make_tuple(
-        bind_field<&engrave::AddGraceChord::principal>("principal", OpFieldKind::CHORD_REF),
-        bind_field<&grace_kind>("kind", OpFieldKind::GRACE_KIND), bind_field<&grace_written_duration>("duration", OpFieldKind::FRACTION),
-        bind_field<&grace_pitches>("pitches", OpFieldKind::PITCH_LIST),
-        bind_field<&engrave::AddGraceChord::event_end>("event_end", OpFieldKind::FRACTION, false),
-        bind_field<&engrave::AddGraceChord::pitch_mode>("pitch_mode", OpFieldKind::PITCH_MODE, false));
-
-    static inline Json example() {
-        return json_obj(
-            {{"principal", json_obj({{"measure", 1}})}, {"kind", "acciac"}, {"duration", "1/8"}, {"pitches", json_array({"D4"})}});
-    }
-};
-
-template <>
 struct OpTraits<engrave::SetPitch> {
     // pitch fills either the MIDI number or the spelling, so it decodes into the whole operation.
     static inline engrave::SetPitch &self(engrave::SetPitch &op) noexcept { return op; }
@@ -222,6 +199,7 @@ struct OpTraits<engrave::SetPitch> {
 template <>
 struct OpTraits<engrave::SetDuration> {
     static constexpr loia::StrView name = "set_duration";
+    static constexpr const char *doc = "Resize chord/rest; consumes following rests and splits/ties across barlines.";
     static constexpr auto bindings = loia::make_tuple(bind_field<&engrave::SetDuration::chord_rest>("chord_rest", OpFieldKind::CHORD_REF),
                                                       bind_field<&engrave::SetDuration::duration>("duration", OpFieldKind::FRACTION));
 
@@ -263,9 +241,10 @@ struct OpTraits<engrave::RemoveMeasures> {
 template <>
 struct OpTraits<engrave::SetPickup> {
     static constexpr loia::StrView name = "set_pickup";
-    static constexpr auto bindings = loia::make_tuple(
-        bind_field<&engrave::SetPickup::duration>("duration", OpFieldKind::FRACTION),
-        bind_field<&engrave::SetPickup::measure>("measure", OpFieldKind::MEASURE_REF, false, "Defaults to 1; excluded from numbering."));
+    static constexpr auto bindings =
+        loia::make_tuple(bind_field<&engrave::SetPickup::duration>("duration", OpFieldKind::FRACTION),
+                         bind_field<&engrave::SetPickup::measure>("measure", OpFieldKind::MEASURE_REF, false, "Default 1; unnumbered."),
+                         bind_field<&engrave::SetPickup::measure>("bar", OpFieldKind::BAR_INT, false));
 
     static inline Json example() { return json_obj({{"duration", "1/2"}}); }
 };
@@ -273,7 +252,8 @@ struct OpTraits<engrave::SetPickup> {
 template <>
 struct OpTraits<engrave::SetTimeSig> {
     static constexpr loia::StrView name = "set_meter";
-    static constexpr auto bindings = loia::make_tuple(bind_field<&engrave::SetTimeSig::measure>("measure", OpFieldKind::MEASURE_REF),
+    static constexpr auto bindings = loia::make_tuple(bind_field<&engrave::SetTimeSig::measure>("measure", OpFieldKind::MEASURE_REF, false),
+                                                      bind_field<&engrave::SetTimeSig::measure>("bar", OpFieldKind::BAR_INT, false),
                                                       bind_field<&engrave::SetTimeSig::sig>("sig", OpFieldKind::TIME_SIG));
 
     static inline Json example() { return json_obj({{"measure", 1}, {"sig", "6/8"}}); }
@@ -283,11 +263,12 @@ template <>
 struct OpTraits<engrave::SetKeySig> {
     static constexpr loia::StrView name = "set_key";
     static constexpr auto bindings =
-        loia::make_tuple(bind_field<&engrave::SetKeySig::measure>("measure", OpFieldKind::MEASURE_REF),
-                         bind_field<&engrave::SetKeySig::key>("key", OpFieldKind::KEY_INT),
-                         bind_field<&engrave::SetKeySig::staff>("staff", OpFieldKind::STAFF_REF, false, "Omit for every staff."));
+        loia::make_tuple(bind_field<&engrave::SetKeySig::measure>("measure", OpFieldKind::MEASURE_REF, false),
+                         bind_field<&engrave::SetKeySig::measure>("bar", OpFieldKind::BAR_INT, false),
+                         bind_field<&engrave::SetKeySig::key>("key", OpFieldKind::KEY_SIG),
+                         bind_field<&engrave::SetKeySig::staff>("staff", OpFieldKind::STAFF_REF, false, "Omit for all staves."));
 
-    static inline Json example() { return json_obj({{"measure", 1}, {"key", 0}}); }
+    static inline Json example() { return json_obj({{"measure", 1}, {"key", "Eb"}}); }
 };
 
 template <>
@@ -295,13 +276,13 @@ struct OpTraits<engrave::SetTempo> {
     static constexpr loia::StrView name = "set_tempo";
     static constexpr auto bindings =
         loia::make_tuple(bind_field<&engrave::SetTempo::at>("at", OpFieldKind::ANCHOR),
-                         bind_field<&engrave::SetTempo::beat_unit>("beat_unit", OpFieldKind::FRACTION, false, "Undotted; defaults to 1/4."),
+                         bind_field<&engrave::SetTempo::beat_unit>("beat_unit", OpFieldKind::FRACTION, false, "Undotted, default 1/4."),
                          bind_field<&engrave::SetTempo::dots>("dots", OpFieldKind::DOTS, false),
                          bind_field<&engrave::SetTempo::bpm>("bpm", OpFieldKind::POSITIVE_REAL, false),
                          bind_field<&engrave::SetTempo::text>("text", OpFieldKind::XML_LONG_TEXT, false),
-                         bind_field<&engrave::SetTempo::rich>("rich", OpFieldKind::BOOL, false, "text is engine XML markup."),
-                         bind_field<&engrave::SetTempo::follow_text>("follow_text", OpFieldKind::BOOL, false,
-                                                                     "Derive BPM from standard tempo text when bpm is omitted."),
+                         bind_field<&engrave::SetTempo::rich>("rich", OpFieldKind::BOOL, false),
+                         bind_field<&engrave::SetTempo::follow_text>("follow_text", OpFieldKind::BOOL, false, "Derive BPM from text."),
+                         bind_field<&engrave::SetTempo::stack>("stack", OpFieldKind::BOOL, false, "Stack instead of replacing."),
                          bind_field<&engrave::SetTempo::props>("set", OpFieldKind::INLINE_PROPS, false));
 
     static inline Json example() { return json_obj({{"at", detail::first_beat_example()}, {"beat_unit", "1/4"}, {"bpm", 120.0}}); }
@@ -310,11 +291,12 @@ struct OpTraits<engrave::SetTempo> {
 template <>
 struct OpTraits<engrave::SetRepeatBarlines> {
     static constexpr loia::StrView name = "set_repeat_barlines";
-    static constexpr auto bindings = loia::make_tuple(
-        bind_field<&engrave::SetRepeatBarlines::measure>("measure", OpFieldKind::MEASURE_REF),
-        bind_field<&engrave::SetRepeatBarlines::start>("start", OpFieldKind::BOOL, false, "Set or clear start repeat."),
-        bind_field<&engrave::SetRepeatBarlines::end>("end", OpFieldKind::BOOL, false, "Set or clear end repeat."),
-        bind_field<&engrave::SetRepeatBarlines::count>("count", OpFieldKind::INT_2_1024, false, "Repeat playback count (2..1024)."));
+    static constexpr auto bindings =
+        loia::make_tuple(bind_field<&engrave::SetRepeatBarlines::measure>("measure", OpFieldKind::MEASURE_REF, false),
+                         bind_field<&engrave::SetRepeatBarlines::measure>("bar", OpFieldKind::BAR_INT, false),
+                         bind_field<&engrave::SetRepeatBarlines::start>("start", OpFieldKind::BOOL, false),
+                         bind_field<&engrave::SetRepeatBarlines::end>("end", OpFieldKind::BOOL, false),
+                         bind_field<&engrave::SetRepeatBarlines::count>("count", OpFieldKind::INT_2_1024, false));
 
     static inline Json example() { return json_obj({{"measure", 1}, {"start", true}}); }
 };
@@ -326,31 +308,9 @@ struct OpTraits<engrave::AddVolta> {
         loia::make_tuple(bind_field<&engrave::AddVolta::first_measure>("first_measure", OpFieldKind::MEASURE_REF),
                          bind_field<&engrave::AddVolta::last_measure>("last_measure", OpFieldKind::MEASURE_REF),
                          bind_field<&engrave::AddVolta::endings>("endings", OpFieldKind::INT_1_1024_LIST),
-                         bind_field<&engrave::AddVolta::closed>("closed", OpFieldKind::BOOL, false,
-                                                                "Close the ending bracket with a down-hook (default true)."));
+                         bind_field<&engrave::AddVolta::closed>("closed", OpFieldKind::BOOL, false, "Closed bracket (default true)."));
 
     static inline Json example() { return json_obj({{"first_measure", 3}, {"last_measure", 4}, {"endings", json_array({1})}}); }
-};
-
-template <>
-struct OpTraits<engrave::AddTie> {
-    static constexpr loia::StrView name = "add_tie";
-    static constexpr auto bindings = loia::make_tuple(bind_field<&engrave::AddTie::note>("note", OpFieldKind::NOTE_REF),
-                                                      bind_field<&engrave::AddTie::end_note>("end_note", OpFieldKind::NOTE_REF, false));
-
-    static inline Json example() { return json_obj({{"note", "A_A"}}); }
-};
-
-template <>
-struct OpTraits<engrave::AddTuplet> {
-    static constexpr loia::StrView name = "add_tuplet";
-    static constexpr auto bindings = loia::make_tuple(
-        bind_field<&engrave::AddTuplet::first>("first", OpFieldKind::CHORD_REF),
-        bind_field<&engrave::AddTuplet::last>("last", OpFieldKind::CHORD_REF),
-        bind_field<&engrave::AddTuplet::actual>("actual", OpFieldKind::INT_1_1024, false, "Written notes in the tuplet."),
-        bind_field<&engrave::AddTuplet::normal>("normal", OpFieldKind::INT_1_1024, false, "Normal notes in the same time."));
-
-    static inline Json example() { return json_obj({{"first", "A_A"}, {"last", "A_A"}}); }
 };
 
 // add_mark is typed by engrave::mark_vocabulary(): its fields depend on its type, so it has no bindings.
@@ -365,11 +325,11 @@ struct OpTraits<engrave::AddMark> {
 template <>
 struct OpTraits<engrave::AddLyrics> {
     static constexpr loia::StrView name = "add_lyrics";
-    static constexpr auto bindings =
-        loia::make_tuple(bind_field<&engrave::AddLyrics::at>("at", OpFieldKind::EDIT_REF),
-                         bind_field<&engrave::AddLyrics::verse>("verse", OpFieldKind::VERSE, false),
-                         bind_field<&engrave::AddLyrics::text>("text", OpFieldKind::XML_LONG_TEXT, true,
-                                                               "Separate words with spaces, syllables with - and extend with _."));
+    static constexpr const char *doc =
+        "Auto-flows across chord attacks (space=word, -=syllable, _=melisma). Explicit verse overwrites; omit for next free verse.";
+    static constexpr auto bindings = loia::make_tuple(bind_field<&engrave::AddLyrics::at>("at", OpFieldKind::EDIT_REF),
+                                                      bind_field<&engrave::AddLyrics::verse>("verse", OpFieldKind::VERSE, false),
+                                                      bind_field<&engrave::AddLyrics::text>("text", OpFieldKind::XML_LONG_TEXT));
 
     static inline Json example() { return json_obj({{"at", detail::first_beat_example()}, {"text", "Hel-lo"}}); }
 };
@@ -390,9 +350,11 @@ struct OpTraits<engrave::SetScoreInfo> {
 template <>
 struct OpTraits<engrave::SetLayoutBreak> {
     static constexpr loia::StrView name = "set_break";
-    static constexpr auto bindings = loia::make_tuple(bind_field<&engrave::SetLayoutBreak::measure>("measure", OpFieldKind::MEASURE_REF),
-                                                      bind_field<&engrave::SetLayoutBreak::kind>("kind", OpFieldKind::LAYOUT_KIND),
-                                                      bind_field<&engrave::SetLayoutBreak::on>("on", OpFieldKind::BOOL, false));
+    static constexpr auto bindings =
+        loia::make_tuple(bind_field<&engrave::SetLayoutBreak::measure>("measure", OpFieldKind::MEASURE_REF, false),
+                         bind_field<&engrave::SetLayoutBreak::measure>("bar", OpFieldKind::BAR_INT, false),
+                         bind_field<&engrave::SetLayoutBreak::kind>("kind", OpFieldKind::LAYOUT_KIND),
+                         bind_field<&engrave::SetLayoutBreak::on>("on", OpFieldKind::BOOL, false));
 
     static inline Json example() { return json_obj({{"measure", 4}, {"kind", "line"}, {"on", true}}); }
 };
@@ -400,7 +362,7 @@ struct OpTraits<engrave::SetLayoutBreak> {
 template <>
 struct OpTraits<engrave::LockSystems> {
     static constexpr loia::StrView name = "lock_systems";
-    static constexpr const char *doc = "Lock first..last in current_layout or explicit groups. Conflicts require accept_conflicts.";
+    static constexpr const char *doc = "Lock first..last or explicit groups.";
     static constexpr auto bindings =
         loia::make_tuple(bind_field<&engrave::LockSystems::score>("excerpt", OpFieldKind::SCORE_EXCERPT, false),
                          bind_field<&engrave::LockSystems::first>("first", OpFieldKind::MEASURE_REF, false),
@@ -488,17 +450,16 @@ struct OpTraits<engrave::SetAudioMix> {
 // The edit tool and the bijection with engrave::Op
 // ---------------------------------------------------------------------------
 
-// Published tools.json / runtime_info order (distinct from engrave::Op variant index order).
-using EditOps =
-    loia::Tuple<engrave::WritePhrase, engrave::AddGraceChord, engrave::SetPitch, engrave::SetDuration, engrave::Remove,
-                engrave::InsertMeasures, engrave::RemoveMeasures, engrave::SetPickup, engrave::SetTimeSig, engrave::SetKeySig,
-                engrave::SetTempo, engrave::SetRepeatBarlines, engrave::AddVolta, engrave::AddTie, engrave::AddTuplet, engrave::AddMark,
-                engrave::AddLyrics, engrave::SetScoreInfo, engrave::SetLayoutBreak, engrave::LockSystems, engrave::AddPart,
-                engrave::RemovePart, engrave::AddStaff, engrave::RemoveStaff, engrave::GenerateExcerpts, engrave::SetAudioMix,
-                engrave::SetProperty, engrave::ResetProperty, engrave::SetStyle, engrave::Add, engrave::AddSpanner>;
-// add_mark handles clefs and text; write_phrase handles note and drum entry; add_spanner handles bar-end spanners via integer end.
-using RetiredOps =
-    loia::Tuple<engrave::InsertClef, engrave::AddText, engrave::EnterNotes, engrave::EnterDrums, engrave::AddSpannerToBarEnd>;
+// Published tools.json / runtime(scope: "ops") order (distinct from engrave::Op variant index order).
+using EditOps = loia::Tuple<engrave::WritePhrase, engrave::SetPitch, engrave::SetDuration, engrave::Remove, engrave::InsertMeasures,
+                            engrave::RemoveMeasures, engrave::SetPickup, engrave::SetTimeSig, engrave::SetKeySig, engrave::SetTempo,
+                            engrave::SetRepeatBarlines, engrave::AddVolta, engrave::AddMark, engrave::AddLyrics, engrave::SetScoreInfo,
+                            engrave::SetLayoutBreak, engrave::LockSystems, engrave::AddPart, engrave::RemovePart, engrave::AddStaff,
+                            engrave::RemoveStaff, engrave::GenerateExcerpts, engrave::SetAudioMix, engrave::SetProperty,
+                            engrave::ResetProperty, engrave::SetStyle, engrave::Add, engrave::AddSpanner>;
+// add_mark handles clefs and text; write_phrase handles notes, drums, graces, ties and tuplets; add_spanner handles bar-end spanners via integer end.
+using RetiredOps = loia::Tuple<engrave::InsertClef, engrave::AddText, engrave::EnterNotes, engrave::EnterDrums, engrave::AddSpannerToBarEnd,
+                               engrave::AddGraceChord, engrave::AddTie, engrave::AddTuplet>;
 
 namespace detail {
 
@@ -618,7 +579,7 @@ constexpr bool mark_has_text(const engrave::MarkKindSpec &kind) noexcept {
 constexpr bool two_chord_tremolo(loia::StrView token) noexcept { return token.starts_with('c'); }
 
 constexpr bool mark_takes_common(const engrave::MarkKindSpec &kind, loia::StrView key) noexcept {
-    if (key == "set") return true;
+    if (key == "set" || key == "stack") return true;
     if (key == "at") return kind.anchor_mode != engrave::MarkAnchorMode::LINE;
     if (key == "start" || key == "end") return kind.anchor_mode != engrave::MarkAnchorMode::POINT;
     if (key == "scope") return kind.scoped;
@@ -629,7 +590,8 @@ constexpr bool mark_takes_common(const engrave::MarkKindSpec &kind, loia::StrVie
 // Inclusive range of an integer field, or of each element of an integer list field.
 constexpr loia::Pair<loia::i32, loia::i32> op_int_range(OpFieldKind kind) noexcept {
     switch (kind) {
-        case OpFieldKind::KEY_INT: return {-7, 7};
+        case OpFieldKind::KEY_SIG: return {-7, 7};
+        case OpFieldKind::BAR_INT: return {0, max_i32};
         case OpFieldKind::PITCH: return {0, 127};
         case OpFieldKind::TPC_INT: return {-8, 40};
         case OpFieldKind::INT_1_1024:

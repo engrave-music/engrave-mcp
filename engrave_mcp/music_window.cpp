@@ -236,7 +236,7 @@ Json music_events(const engrave::MusicWindow &w, bool ids) {
     HashMap<ElementId, int, ElementIdHash> tuplets;
     for (const auto &s : w.staves) {
         loia::JsonObject staff = loia::JsonObject::sorted();
-        staff.reserve(9);
+        staff.reserve(10);
         if (!s.clef.empty()) staff.set("clef", s.clef);
         staff.set("instrument_id", s.instrument_id);
         staff.set("key", s.key);
@@ -249,6 +249,7 @@ Json music_events(const engrave::MusicWindow &w, bool ids) {
         transpose.set("diatonic", s.transpose.diatonic);
         staff.set("transpose", Json(loia::move(transpose)));
         staff.set("uses_drumset", s.uses_drumset);
+        staff.set("written_key", s.written_key);
         staves_arr.emplace_back(loia::move(staff));
     }
     for (const auto &t : w.tuplets) {
@@ -265,11 +266,13 @@ Json music_events(const engrave::MusicWindow &w, bool ids) {
     }
     for (const auto &m : w.measures) {
         loia::JsonObject bar = loia::JsonObject::sorted();
-        bar.reserve(11);
+        bar.reserve(13);
         bar.set("duration", format_fraction(m.measure.duration));
         if (ids) bar.set("id", to_string(m.measure.id));
         if (m.layout_break) bar.set("layout_break", *m.layout_break);
         bar.set("measure", m.measure.index + 1);
+        bar.set("pickup", m.measure.pickup);
+        bar.set("printed_measure", m.measure.printed_measure);
         bar.set("repeat_count", m.repeat_count);
         bar.set("repeat_end", m.repeat_end);
         bar.set("repeat_start", m.repeat_start);
@@ -286,6 +289,7 @@ Json music_events(const engrave::MusicWindow &w, bool ids) {
             j.set("offset", format_fraction(offset));
             j.set("staff", detail::one_based(s.staff));
             j.set("key", s.key);
+            if (s.written_key) j.set("written_key", *s.written_key);
             j.set("bpm", s.bpm);
             j.set("text", s.text);
             if (ids && s.id) j.set("id", to_string(*s.id));

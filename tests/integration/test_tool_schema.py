@@ -18,20 +18,16 @@ SUFFIX = ".exe" if os.name == "nt" else ""
 NAMES = [
     "score_open",
     "score_create",
-    "score_close",
-    "score_outline",
-    "score_query",
+    "score_read",
     "score_layout",
-    "score_read_music",
     "score_edit",
-    "score_export",
-    "runtime_info",
     "score_checkpoint",
-    "runtime_configure",
+    "score_export",
+    "score_close",
+    "runtime",
 ]
 EDIT_OPS = [
     "write_phrase",
-    "add_grace",
     "set_pitch",
     "set_duration",
     "remove",
@@ -43,8 +39,6 @@ EDIT_OPS = [
     "set_tempo",
     "set_repeat_barlines",
     "add_volta",
-    "add_tie",
-    "add_tuplet",
     "add_mark",
     "add_lyrics",
     "set_score_info",
@@ -62,7 +56,7 @@ EDIT_OPS = [
     "add",
     "add_spanner",
 ]
-SIZE_CAP = 32_000
+SIZE_CAP = 28_000
 
 
 def inspect_schema(node, defs, *, closed_keys=None):
@@ -145,11 +139,11 @@ def check_export_and_query(by_name):
     for fmt, options in [
         ("mscx", {"native_version": "4.70", "fail_on_loss": False}),
         ("mscz", {"native_version": "4.70", "fail_on_loss": True}),
-        ("midi", {"midi_expand_repeats": False, "midi_rpns": False}),
+        ("midi", {"expand_repeats": False, "midi_rpns": False}),
         ("pdf", {"background": False, "first_page": 1, "last_page": 2}),
         ("svg", {"background": False, "first_page": 1, "last_page": 2}),
         ("png", {"transparent": False, "dpi": 72}),
-        ("wav", {"master_balance": 0, "reverb": False}),
+        ("wav", {"reverb": False, "expand_repeats": True}),
         ("flac", {"bit_depth": "24"}),
         ("opus", {"bitrate_kbps": 128}),
         ("mp3", {"bitrate_kbps": 320}),
@@ -162,59 +156,95 @@ def check_export_and_query(by_name):
         export.validate({**native, "format": fmt, "options": {}})
     assert not export.is_valid({**native, "unknown": False})
     assert not export.is_valid({**native, "options": {"unknown": False}})
+    # Retired export options must stay rejected by schema.
+    for retired_opt in (
+        {"midi_expand_repeats": False},
+        {"use_repeats": False},
+        {"master_volume_db": -6},
+        {"master_balance": 0},
+        {"tracks": [{"part": 1}]},
+    ):
+        assert not export.is_valid({**native, "options": retired_opt}), retired_opt
+    # Batch outputs[] contract.
+    export.validate(
+        {
+            "document": document,
+            "outputs": [
+                {"format": "pdf", "path": "out.pdf"},
+                {"format": "svg", "path": "page1.svg", "options": {"first_page": 1, "last_page": 1}},
+                {"format": "wav", "path": "out.wav", "options": {"expand_repeats": True}},
+            ],
+        }
+    )
+    for bad_outputs in (
+        [],
+        [{"format": "pdf"}],
+        [{"format": "exe", "path": "x"}],
+        [{"format": "pdf", "path": "a"}] * 17,
+    ):
+        assert not export.is_valid({"document": document, "outputs": bad_outputs}), bad_outputs
     png = {"document": document, "format": "png", "path": "pages"}
     check_values(export, lambda v: {**png, "options": {"first_page": v}}, [1, int32_max], [0, -1, None])
     check_values(export, lambda v: {**png, "options": {"last_page": v}}, [1, int32_max], [0, -1, None])
     wav = {"document": document, "format": "wav", "path": "out.wav"}
     check_values(
         export,
-        lambda v: {**wav, "options": {"tracks": [v]}},
-        [{"part": 1}, {"part": eid, "instrument_id": "violin", "solo": True}, {"part": 1, "chord_symbols": True}],
-        [{}, {"part": 0}, {"track": 0}, {"part": 1, "track": 0}, {"part": 1, "preset": "piano"}],
-    )
-    check_values(
-        export,
         lambda v: {**wav, "options": {"bit_depth": v}},
         ["float32", "16", "24", "32"],
         [0, 8, 16, 24, 32, "8", False, None],
     )
-    check_values(
-        export,
-        lambda v: {**wav, "options": {"tracks": [{"part": 1, "soundfont": v}]}},
-        [0, int32_max, "FluidR3Mono_GM.sf3", "default"],
-        [-1, 1.5, False, {}, [], None],
-    )
-    configure = by_name["runtime_configure"]
-    check_values(configure, lambda v: {"soundfonts": [v]}, [0, "default", "piano.sf3"], [-1, None])
+    runtime = by_name["runtime"]
+    for scope in ("overview", "templates", "instruments", "types", "type", "styles", "ops", "configure"):
+        runtime.validate({"scope": scope})
+    runtime.validate({"scope": "instruments", "query": "piano", "include_drums": True})
+    runtime.validate({"add_font": "font.ttf"})
+    check_values(runtime, lambda v: {"soundfonts": [v]}, [0, "default", "piano.sf3"], [-1, None])
+    assert not runtime.is_valid({"scope": "unknown"})
 
-    query = by_name["score_query"]
-    for mode in ("elements", "properties", "audio_mix", "lint"):
-        query.validate({"document": document, "mode": mode})
-    query.validate({"document": document, "mode": "elements", "query": {"measure": 1, "count": 2}})
+    read = by_name["score_read"]
+    read.validate({"document": document})
+    for mode in ("music", "outline", "elements", "properties", "audio_mix", "styles"):
+        read.validate({"document": document, "mode": mode})
+    read.validate({"document": document, "mode": "music", "bar": 0, "count": 2, "pitch_mode": "both"})
+    read.validate({"document": document, "mode": "outline", "include_ids": True})
+    read.validate({"document": document, "mode": "elements", "query": {"measure": 1, "count": 2}})
+    read.validate({"document": document, "mode": "elements", "query": {"bar": 0, "count": 1}})
+    read.validate({"document": document, "mode": "styles", "names": ["pageWidth"]})
     for args in [
-        {"mode": "lint", "geometry": True},
+        {"expected_revision": "1"},
+        {"mode": "lint"},
         {"mode": "elements", "query": {"layout_boxes": True}},
         {"mode": "elements", "query": {"excerpt": eid}},
         {"mode": "elements", "query": {"first_measure": 1}},
         {"mode": "elements", "query": {"measure_count": 1}},
+        {"mode": "elements", "query": {"from_measure": 1}},
+        {"mode": "elements", "query": {"to_measure": 2}},
+        {"mode": "elements", "query": {"from_tick": "0"}},
+        {"mode": "elements", "query": {"to_tick": "1/4"}},
         {"mode": "layout"},
         {"mode": "page_count"},
         {"mode": "audio_tracks"},
         {"mode": "describe"},
         {"mode": "describe", "type": "Note"},
     ]:
-        assert not query.is_valid({"document": document, **args}), args
+        assert not read.is_valid({"document": document, **args}), args
     layout = by_name["score_layout"]
     for mode in ("pages", "boxes", "lint", "drift"):
         layout.validate({"document": document, "mode": mode})
+    layout.validate({"document": document, "mode": "lint", "layout": False})
+    layout.validate({"document": document, "mode": "lint", "layout": True})
     drift = {"document": document, "mode": "drift"}
     layout.validate({**drift, "checkpoint": "baseline"})
     layout.validate({"document": document, "mode": "boxes", "query": {"measure": 1, "count": 2}})
+    layout.validate({"document": document, "mode": "boxes", "query": {"bar": 0, "count": 1}})
     for args in [
+        {"mode": "pages", "expected_revision": "1"},
         {"mode": "drift", "checkpoint": "baseline", "rebase": True},
         {"mode": "boxes", "query": {"excerpt": eid}},
         {"mode": "boxes", "query": {"first_measure": 1}},
         {"mode": "boxes", "query": {"measure_count": 1}},
+        {"mode": "boxes", "query": {"from_measure": 1}},
+        {"mode": "boxes", "query": {"from_tick": "0"}},
     ]:
         assert not layout.is_valid({"document": document, **args}), args
     checkpoint = by_name["score_checkpoint"]
@@ -234,11 +264,12 @@ def check_export_and_query(by_name):
         assert not checkpoint.is_valid({"document": document, **args}), args
     selector = {"measure": 1, "offset": "1/4", "staff": 1, "voice": 2, "type": "lyric", "index": 2}
     check_values(
-        query,
+        read,
         lambda v: {"document": document, "mode": "properties", "target": v},
         [
             eid,
             selector,
+            {"bar": 0, "offset": "0"},
             {"measure": 1, "note": 2},
             {"part": 1},
             {"staff": 2, "type": "Staff"},
@@ -248,13 +279,18 @@ def check_export_and_query(by_name):
     )
     for bound in ("from_offset", "to_offset"):
         check_values(
-            query,
+            read,
             lambda v, bound=bound: {"document": document, "mode": "elements", "query": {bound: v}},
             ["0", "3/8", "1"],
             [0, 1, 0.5, None, []],
         )
-    read = by_name["score_read_music"]
     check_values(read, lambda v: {"document": document, "format": v}, ["text", "events", "both"], ["json", None, 1])
+    check_values(
+        read,
+        lambda v: {"document": document, "pitch_mode": v},
+        ["concert", "written", "both"],
+        ["sounding", None, 1],
+    )
     assert not read.is_valid({"document": document, "cursor": 1})
     assert not read.is_valid({"document": document, "measure": "1"})
 
@@ -295,28 +331,26 @@ def check_edit_ops(by_name):
         {"op": "enter_notes", "at": compact, "duration": "1/4", "pitches": ["C4"]},
         {"op": "enter_drums", "at": compact, "duration": "1/4", "keys": ["d36"]},
         {"op": "add_spanner_to_bar_end", "type": "PalmMute", "start": eid, "end": 1},
+        {"op": "add_grace", "principal": eid, "duration": "1/8", "pitches": ["D5"]},
+        {"op": "add_tie", "note": eid},
+        {"op": "add_tuplet", "first": eid, "last": eid},
     ]:
         assert not edit.is_valid(batch(retired)), retired
 
     position_values = [1, int32_max, eid, op_ref]
+    measure_values = [*position_values, {"bar": 0}, {"bar": 1}]
     invalid_positions = [0, -1, 1.5, False, [], segment, layout, {"from_op": 0}]
     for tool, op, field, accepted, rejected in [
-        (edit, {"op": "insert_measures", "count": 1}, "before", position_values, invalid_positions),
-        (edit, {"op": "remove_measures", "last": 1}, "first", position_values, invalid_positions),
+        (edit, {"op": "insert_measures", "count": 1}, "before", measure_values, invalid_positions),
+        (edit, {"op": "remove_measures", "last": 1}, "first", measure_values, invalid_positions),
         (edit, {"op": "set_key", "measure": 1, "key": 0}, "staff", position_values, invalid_positions),
+        (edit, {"op": "set_key", "bar": 1}, "key", [-7, 0, 7, "C", "Eb", "F#m", "Dm"], [-8, 8, None, []]),
         (edit, {"op": "remove_part"}, "part", position_values, invalid_positions),
-        (edit, {"op": "add_tuplet", "last": eid}, "first", [compact, eid, op_ref], [layout, 1]),
         (edit, {"op": "set_tempo", "bpm": 120}, "at", [compact, eid, op_ref], [1, layout, None]),
+        (edit, {"op": "set_tempo", "at": compact, "bpm": 120}, "stack", [True, False], [1, None]),
         (edit, {"op": "set_pitch", "note": eid}, "pitch", [0, 127, "Eb4", "C###10"], [-1, 128, 1.5, None]),
         (edit, {"op": "set_pitch", "note": eid, "pitch": 60}, "pitch_mode", ["concert", "written"], ["sounding", None]),
         (edit, {"op": "set_pitch", "note": eid, "pitch": 60}, "tpc", [-8, 40], [-9, 41]),
-        (
-            edit,
-            {"op": "add_grace", "principal": eid, "duration": "1/8", "pitches": ["D5"]},
-            "kind",
-            ["acciac", "after32"],
-            ["grace8"],
-        ),
         (edit, {"op": "set_break", "measure": 1, "on": True}, "kind", ["line", "nobreak"], ["column", None]),
         (edit, {"op": "insert_measures", "count": 1}, "kind", ["VBox"], ["Box", None]),
         (edit, {"op": "lock_systems"}, "mode", ["current_layout", "explicit"], ["auto", None]),
@@ -324,7 +358,7 @@ def check_edit_ops(by_name):
             edit,
             {"op": "lock_systems"},
             "groups",
-            [[{"first": 1, "last": 2}]],
+            [[{"first": 1, "last": 2}], [{"first": {"bar": 1}, "last": {"bar": 2}}]],
             [[{"first": 1}], [{"first": 0, "last": 1}]],
         ),
         (edit, {"op": "set_mix"}, "reverb_send", [0, 0.3, 1], [-0.1, 1.1]),
@@ -360,20 +394,36 @@ def check_edit_ops(by_name):
     ]:
         check_values(tool, lambda v, op=op, field=field: batch({**op, field: v}), accepted, rejected)
 
-    # write_phrase lanes.
+    # write_phrase lanes (supports measure or printed bar).
     lane = {"measure": 1, "content": "grace16(D4) C###4 3:2(D4:e r:e E4:e) r:h |"}
     check_values(
         edit,
         lambda v: batch({"op": "write_phrase", "lanes": v}),
-        [[lane], [{**lane, "staff": 2, "voice": 2, "offset": "1/4", "pitch_mode": "written"}]],
-        [[], None, [{"content": "C4"}], [{**lane, "events": []}], [{**lane, "measure": 0}]],
+        [
+            [lane],
+            [{"bar": 0, "content": "G4:q"}],
+            [{**lane, "staff": 2, "voice": 2, "offset": "1/4", "pitch_mode": "written"}],
+        ],
+        [
+            [],
+            None,
+            [{"measure": 1}],
+            [{**lane, "events": []}],
+            [{**lane, "measure": 0}],
+            [{"bar": -1, "content": "C4"}],
+        ],
     )
-    # add_mark has 2 compact branches in tools.json (point vs span; no lyric).
+    # add_mark has 1 compact branch in tools.json (point via at, span via start+end; optional stack).
     point = {"op": "add_mark", "at": compact}
     line = {"op": "add_mark", "start": compact, "end": 2}
     for mark in [
-        {**point, "type": "dynamic", "value": "mf", "scope": "staff"},
-        {**point, "type": "dynamic", "custom_text": "dolce", "set": {"visible": False, "placement": "above"}},
+        {**point, "type": "dynamic", "value": "mf", "scope": "staff", "stack": True},
+        {
+            **point,
+            "type": "dynamic",
+            "custom_text": "dolce",
+            "set": {"visible": False, "placement": "above", "color": "#FF0000"},
+        },
         {**point, "type": "clef", "clef": "treble_8vb"},
         {**point, "type": "articulation", "symbol": "staccato"},
         {**point, "type": "ornament", "symbol": "ornamentMordent"},
@@ -393,18 +443,12 @@ def check_edit_ops(by_name):
     ]:
         edit.validate(batch(mark))
     for mark in [
-        {**line, "type": "tremolo", "subtype": "c16", "at": compact},
-        {"op": "add_mark", "type": "tremolo", "subtype": "r8"},
-        {"op": "add_mark", "type": "tremolo", "subtype": "c8", "start": compact},
-        {"op": "add_mark", "type": "tremolo", "subtype": "c8", "end": compact},
         {**point, "type": "lyric", "text": "la"},
         {**point, "type": "lyric", "melisma_ticks": "1/4"},
         {**point, "type": "mf"},
         {**point, "type": "dynamic", "value": "mf", "props": []},
+        {**point, "type": "dynamic", "value": "mf", "set": {"color": {"r": 255, "g": 0, "b": 0}}},
         {**point, "type": "fermata", "ornament": True},
-        {**line, "type": "slur", "at": compact},
-        {**point, "type": "slur"},
-        {**line, "type": "dynamic"},
         {**point, "type": "text", "kind": "unknown", "text": "A"},
         {**line, "type": "slur", "direction": "sideways"},
         {**line, "type": "pedal", "begin_hook": "bad_hook"},
@@ -459,7 +503,7 @@ def main():
     for tool in tools:
         assert set(tool) == {"name", "description", "inputSchema", "annotations"}
         name = tool["name"]
-        read = name in {"score_layout", "score_read_music", "score_outline", "score_query", "runtime_info"}
+        read = name in {"score_read", "score_layout"}
         assert tool["annotations"] == dict(
             readOnlyHint=read,
             destructiveHint=name
@@ -468,7 +512,6 @@ def main():
                 "score_close",
                 "score_edit",
                 "score_checkpoint",
-                "runtime_configure",
             },
             idempotentHint=read,
             openWorldHint=False,
@@ -490,25 +533,48 @@ def main():
         inspect_schema({k: v for k, v in schema.items() if k != "$defs"}, defs)
     by_name = {t["name"]: Draft202012Validator(t["inputSchema"]) for t in tools}
     schemas = {t["name"]: t["inputSchema"] for t in tools}
-    assert schemas["score_query"]["properties"]["mode"]["enum"] == ["elements", "properties", "audio_mix", "lint"]
+    assert schemas["score_read"]["properties"]["mode"]["enum"] == [
+        "music",
+        "outline",
+        "elements",
+        "properties",
+        "audio_mix",
+        "styles",
+    ]
     assert schemas["score_layout"]["properties"]["mode"]["enum"] == ["pages", "boxes", "lint", "drift"]
     assert schemas["score_checkpoint"]["properties"]["action"]["enum"] == ["save", "restore", "drop", "list"]
+    assert schemas["runtime"]["properties"]["scope"]["enum"] == [
+        "overview",
+        "templates",
+        "instruments",
+        "types",
+        "type",
+        "styles",
+        "ops",
+        "configure",
+    ]
+    assert "expected_revision" not in schemas["score_read"]["properties"]
+    assert "expected_revision" not in schemas["score_layout"]["properties"]
     branches = schemas["score_edit"]["properties"]["ops"]["items"]["anyOf"]
     ops = [branch["properties"]["op"]["const"] for branch in branches]
     assert list(dict.fromkeys(ops)) == EDIT_OPS, ops
-    assert len(branches) == len(EDIT_OPS) + 1 and ops.count("add_mark") == 2, ops
+    assert len(branches) == len(EDIT_OPS) and ops.count("add_mark") == 1, ops
     assert all(branch["required"][0] == "op" for branch in branches)
     assert "segment" not in schemas["score_edit"]["$defs"]
+    assert "pitches" not in schemas["score_edit"]["$defs"]
     branch_by_op = {branch["properties"]["op"]["const"]: branch for branch in branches}
     meter_desc = schemas["score_create"]["properties"]["meter"]["description"]
     sig_desc = branch_by_op["set_meter"]["properties"]["sig"]["description"]
-    assert "Time signature" in meter_desc and "Whole notes" not in meter_desc, meter_desc
-    assert "Time signature" in sig_desc and "Whole notes" not in sig_desc, sig_desc
+    assert "4/4" in meter_desc and "Whole notes" not in meter_desc, meter_desc
+    assert "4/4" in sig_desc and "Whole notes" not in sig_desc, sig_desc
     assert branch_by_op["set_tempo"]["properties"]["at"] == {"$ref": "#/$defs/ref"}
     assert branch_by_op["add_spanner"]["properties"]["end"] == {"$ref": "#/$defs/anchor"}
     check_export_and_query(by_name)
     check_edit_ops(by_name)
     by_name["score_create"].validate({})
+    by_name["score_create"].validate(
+        {"parts": ["voice", "piano"], "key": "F#m", "meter": "6/8", "tempo": 90, "measures": 16, "pickup": "1/8"}
+    )
     by_name["score_create"].validate({"parts": ["violin"], "key": -1, "meter": "6/8", "tempo": 90, "measures": 16})
     by_name["score_edit"].validate(
         {
@@ -532,26 +598,20 @@ def main():
     )
     grammar = phrase["properties"]["lanes"]["items"]["properties"]["content"]["description"]
     for term in (
-        "C###4",
-        "d36",
-        "127",
-        ":q",
-        "tie",
+        "Eb4",
+        "d36=kick",
+        "d38=snare",
+        ":q(default)",
         "~C4",
         "@1/4",
-        "(elapsed=",
-        "3:2",
+        "3:2(",
         "|",
-        "grace16",
-        "after16",
-        "1/32",
+        "acciac/appog/grace4/16/32",
+        "after8/16/32",
         "(ghost)",
+        "Numbered graces use fixed value; acciac/appog default 1/8.",
     ):
         assert term in grammar, term
-    # The grace defaults continue the grace sentence and close the description.
-    assert "an optional duration suffix. Numbered kinds default to and require" in grammar
-    assert grammar.index("Numbered kinds") < grammar.index("The two unnumbered kinds")
-    assert grammar.endswith("up to 1/4.")
     assert not by_name["score_export"].is_valid({"document": "doc-A-1", "format": "exe", "path": "out"})
     with tempfile.TemporaryDirectory(prefix="registry-contract-") as temp:
         copy = Path(temp) / "tools.json"

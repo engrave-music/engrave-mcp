@@ -17,6 +17,11 @@ RETIRED = {
     "score_set_pitches",
     "score_generate_excerpts",
     "score_list_excerpts",
+    "score_outline",
+    "score_query",
+    "score_read_music",
+    "runtime_info",
+    "runtime_configure",
     "runtime_add_font",
     "runtime_set_soundfont",
     "runtime_job",
@@ -164,7 +169,7 @@ async def run(args):
             assert response["error"]["code"] == -32602, (name, response)
             result = await client.tool(name, {"__invalid__": True}, error=True)
             assert result["error"]["code"] == "InvalidArgument", result
-        info = await client.tool("runtime_info", {})
+        info = await client.tool("runtime", {})
         assert info["limits"] == {
             "input_bytes": 8388608,
             "uncompressed_file_bytes": 67108864,
@@ -181,14 +186,14 @@ async def run(args):
                 "score_open", {"path": str(REPO_ROOT / "vendor/engrave/tests/data/inputs/golden/linked_parts.mscx")}
             )
         )["document"]
-        outline = await client.tool("score_outline", {"document": doc})
+        outline = await client.tool("score_read", {"document": doc, "mode": "outline"})
         base = outline["revision"]
         notes = await client.tool(
-            "score_query",
+            "score_read",
             {"document": doc, "mode": "elements", "query": {"types": ["Note"]}},
         )
         note = notes["elements"][0]["id"]
-        await client.tool("runtime_info", {"scope": "type", "type": "Note"})
+        await client.tool("runtime", {"scope": "type", "type": "Note"})
         edits = [
             {
                 "document": doc,
@@ -205,7 +210,7 @@ async def run(args):
         ]
         reads = [
             client.tool(
-                "score_query",
+                "score_read",
                 {"document": doc, "mode": "elements", "query": {"limit": 2}},
             )
             for _ in range(4)
@@ -255,7 +260,9 @@ async def run(args):
                 "score_open", {"path": str(REPO_ROOT / "vendor/engrave/tests/data/inputs/golden/linked_parts.mscx")}
             )
         )["document"]
-        measure = (await client.tool("score_outline", {"document": partial_doc}))["outline"]["measures"][0]["id"]
+        measure = (await client.tool("score_read", {"document": partial_doc, "mode": "outline", "include_ids": True}))[
+            "outline"
+        ]["measures"][0]["id"]
         await client.tool(
             "score_edit",
             {
@@ -367,7 +374,7 @@ async def run(args):
             # finished without emitting a response for modern_stall_id.
             outline = await client.call(
                 "tools/call",
-                {"_meta": modern_meta, "name": "score_outline", "arguments": {"document": doc}},
+                {"_meta": modern_meta, "name": "score_read", "arguments": {"document": doc, "mode": "outline"}},
             )
             assert outline["result"]["resultType"] == "complete" and outline["result"]["structuredContent"]["ok"]
             assert not modern_stall.done()
@@ -386,7 +393,7 @@ async def run(args):
             pending = [
                 client.begin(
                     "tools/call",
-                    {"name": "score_outline", "arguments": {"document": doc}},
+                    {"name": "score_read", "arguments": {"document": doc, "mode": "outline"}},
                 )
                 for _ in range(80)
             ]
