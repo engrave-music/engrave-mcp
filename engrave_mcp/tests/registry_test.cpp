@@ -463,6 +463,10 @@ TEST("Codecs/EnumTablesNameAndFindTokens") {
               {{"type", "string"},
                {"enum", music::json_array({"overview", "templates", "instruments", "types", "type", "styles", "ops", "configure"})}}));
     CHECK(music::json_enum_name(engrave::LintRule::LYRIC_CROWDING) == "lyric_crowding");
+    CHECK(music::json_enum_name(engrave::LintRule::LYRIC_ON_TIED_NOTE) == "lyric_on_tied_note");
+    CHECK(music::json_enum_name(engrave::LintRule::LYRIC_HYPHEN_BARLINE_COLLISION) == "lyric_hyphen_barline_collision");
+    CHECK(music::json_enum_name(engrave::LintRule::TUPLET_ARTICULATION_COLLISION) == "tuplet_articulation_collision");
+    CHECK(music::json_enum_name(engrave::LintRule::INTER_SYSTEM_PROXIMITY) == "inter_system_proximity");
     CHECK(music::enum_choices<CheckpointAction>() ==
           music::json_obj({{"type", "string"}, {"enum", music::json_array({"save", "restore", "drop", "list"})}}));
 }

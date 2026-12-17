@@ -191,9 +191,10 @@ inline void add_modern_result_fields(Json &result) {
             out.append(part);
         }
     };
-    static constexpr loia::StrView scalar_keys[] = {
-        "mode",           "scope",      "document",     "revision", "source_revision", "applied",     "created_count", "removed_count",
-        "replaced_count", "page_count", "system_count", "total",    "next_measure",    "next_cursor", "busy",          "slept_ms"};
+    static constexpr loia::StrView scalar_keys[] = {"mode",         "scope",         "document",      "revision",       "source_revision",
+                                                    "applied",      "created_count", "removed_count", "replaced_count", "page_count",
+                                                    "system_count", "total",         "truncated",     "next_bar",       "next_measure",
+                                                    "next_cursor",  "busy",          "slept_ms"};
     for (const loia::StrView key : scalar_keys) {
         if (const Json *val = payload.find(key); val && !val->is_null()) {
             if (const auto s = val->try_str()) {

@@ -251,6 +251,7 @@ Result<void> decode_edit_field(loia::JsonRef op, loia::JsonRef value, const OpFi
             if (!wire) return loia::Unexpected(loia::move(wire.error()));
             auto decoded = edit_property_value(prop, "name", at, ctx.batch.catalogue);
             if (!decoded) return loia::Unexpected(loia::move(decoded.error()));
+            if (wire->name == "verse") wire->name = "no";
             return Prop{loia::move(wire->name), loia::move(*decoded)};
         }));
     } else {
@@ -349,6 +350,9 @@ Result<engrave::Op> decode_typed_op(loia::JsonRef j, const EditDecodeContext &ct
         }
         if constexpr (loia::SameAs<OpT, engrave::AddLyrics>) {
             if (op->verse) --*op->verse;
+        }
+        if constexpr (loia::SameAs<OpT, engrave::SetProperty> || loia::SameAs<OpT, engrave::ResetProperty>) {
+            if (op->property == "verse") op->property = "no";
         }
         return engrave::Op{loia::move(*op)};
     }

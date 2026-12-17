@@ -194,8 +194,17 @@ TEST("HostApiTest/ReadMusicPagesStopOnBarsAndConcatenateToTheWholeRead") {
         const auto summary = music::json_sv(json_at(page, "summary"));
         CHECK(summary.size() <= 32768u);
         CHECK(!summary.contains("[truncated]"));
+        auto page_body = body(summary);
+        if (page.contains("next_measure")) {
+            CHECK(json_at(page, "truncated") == true);
+            const auto trailer_pos = page_body.find("\ntruncated; next bar:");
+            REQUIRE(trailer_pos.has_value(), "{}", page_body);
+            page_body = page_body.substr(0, *trailer_pos);
+        } else {
+            CHECK(!page.contains("truncated"));
+        }
         if (!text.empty()) text += "\n";
-        text += body(summary);
+        text += page_body;
         for (const auto &bar : page["measures"].elements()) music::json_push(measures, bar);
         if (!page.contains("next_measure")) break;
         CHECK(json_at(page, "next_measure") == json_as<int>(json_at(measures.elements()[measures.size() - 1], "measure")) + 1);
@@ -217,7 +226,7 @@ TEST("HostApiTest/ReadMusicPagesStopOnBarsAndConcatenateToTheWholeRead") {
     const auto plain = api.read(json_obj({{"document", doc}, {"count", 1}}));
     CHECK((plain.contains("summary") && !plain.contains("measures")));
     const auto events = api.read(json_obj({{"document", doc}, {"count", 1}, {"format", "events"}}));
-    CHECK((events["summary"].str_or().starts_with("bars 1-1") && events.contains("measures")));
+    CHECK((events["summary"].str_or().starts_with("bar 1 (") && events.contains("measures")));
     const auto result = music::make_tool_result(events);
     REQUIRE(result);
     CHECK((*result)["content"][0]["text"].str_or().size() < 80u);
@@ -702,7 +711,7 @@ TEST("HostApiTest/LyricSyllablesReadBackThroughMusicAndProperties") {
     ok(api, "score_edit",
        edit_ops(doc, {json_obj({{"op", "add_lyrics"}, {"at", pos(1)}, {"text", "begin-middle-end single"}, {"verse", 1}})}));
     for (int i = 0; i < 4; ++i) {
-        CHECK(property_of(api, doc, plus(at_onset(1, offsets[i]), "type", "lyric"), "syllabic") == values[i]);
+        CHECK(property_of(api, doc, plus(at_onset(1, offsets[i]), "type", "lyric"), "syllabic") == names[i]);
     }
     ok(api, "score_edit",
        edit_ops(doc, {json_obj({{"op", "add_lyrics"}, {"at", pos(1)}, {"text", "begin-middle-end single"}, {"verse", 2}})}));
@@ -717,7 +726,7 @@ TEST("HostApiTest/LyricSyllablesReadBackThroughMusicAndProperties") {
             } else {
                 CHECK(json_at(mark, "syllabic") == names[i]);
             }
-            CHECK(property_of(api, doc, json_at(mark, "id"), "syllabic") == values[i]);
+            CHECK(property_of(api, doc, json_at(mark, "id"), "syllabic") == names[i]);
         }
     }
 }
@@ -1170,9 +1179,16 @@ TEST("HostApiTest/ReadWindowBudgetFillParityAcrossChunksSpansVoltasAndTuplets") 
         const auto p_both = ok(api, "score_read", json_obj({{"document", doc}, {"format", "both"}}));
 
         REQUIRE(p_text.contains("next_measure"));
+        CHECK(json_at(p_text, "truncated") == true);
+        CHECK(json_at(p_events, "truncated") == true);
+        CHECK(json_at(p_both, "truncated") == true);
         CHECK(json_at(p_events, "next_measure") == json_at(p_text, "next_measure"));
         CHECK(json_at(p_both, "next_measure") == json_at(p_text, "next_measure"));
+        CHECK(json_at(p_text, "next_bar") == json_at(p_text, "next_measure"));
+        CHECK(json_at(p_events, "next_bar") == json_at(p_text, "next_bar"));
+        CHECK(json_at(p_both, "next_bar") == json_at(p_text, "next_bar"));
         CHECK(json_at(p_both, "summary") == json_at(p_text, "summary"));
+        CHECK(p_events["summary"].str_or().contains("truncated; next bar:"));
         CHECK(json_at(p_events, "measures") == json_at(p_both, "measures"));
         CHECK(json_at(p_events, "tuplets") == json_at(p_both, "tuplets"));
         CHECK(json_at(p_events, "spanners") == json_at(p_both, "spanners"));
@@ -1203,7 +1219,8 @@ TEST("HostApiTest/ReadWindowBudgetFillParityAcrossChunksSpansVoltasAndTuplets") 
             const auto whole = engrave::print_window(*c1, {.ids = false, .max_bytes = 32768});
             CHECK(whole.next_measure.has_value());
             if (whole.next_measure) CHECK(*whole.next_measure + 1 == next_bar);
-            CHECK(p_both["summary"].str_or() == whole.text.view());
+            CHECK(p_both["summary"].str_or().starts_with(whole.text.view()));
+            CHECK(p_both["summary"].str_or().contains(loia::format("truncated; next bar: {} (measure: {})", next_bar, next_bar)));
 
             auto r1 = d.read_music({.first_measure = 0, .measure_count = 128});
             auto r2 = d.read_music({.first_measure = 128, .measure_count = next_bar - 1 - 128});
@@ -1467,4 +1484,235 @@ TEST("HostApiTest/LintReportsLyricCrowding") {
     REQUIRE(crowding != findings.end(), "{}", music::dump_json(full));
     CHECK(json_at(json_at(*crowding, "at"), "bar") == 1);
     CHECK(json_at(json_at(*crowding, "at"), "measure") == 1);
+    CHECK(crowding->contains("gap_sp"));
+    CHECK(crowding->contains("threshold_sp"));
+    CHECK(json_as<int>(json_at(*crowding, "page")) >= 1);
+    CHECK(json_as<int>(json_at(*crowding, "system")) >= 1);
+}
+
+TEST("HostApiTest/DogfoodPrintedSummariesPaginationLyricsLintAndBoxes") {
+    HostApiTest fx;
+    auto &api = fx.session();
+
+    // 1. Printed-first bar summaries on pickup vs non-pickup scores (P1 #2).
+    const auto pickup_doc = json_at(
+        ok(api, "score_create", json_obj({{"parts", music::json_array({"voice"})}, {"measures", 6}, {"pickup", "1/2"}})), "document");
+    const auto ev0 = ok(api, "score_read", json_obj({{"document", pickup_doc}, {"bar", 0}, {"count", 1}, {"format", "events"}}));
+    CHECK(ev0["summary"].str_or() == "bar 0 (measure 1) (1 staff, 1 measure)", "{}", ev0["summary"].str_or());
+    CHECK(!ev0.contains("truncated"));
+    const auto ev5 = ok(api, "score_read", json_obj({{"document", pickup_doc}, {"bar", 5}, {"count", 1}, {"format", "events"}}));
+    CHECK(ev5["summary"].str_or() == "bar 5 (measure 6) (1 staff, 1 measure)", "{}", ev5["summary"].str_or());
+    const auto ev_range = ok(api, "score_read", json_obj({{"document", pickup_doc}, {"bar", 0}, {"count", 6}, {"format", "events"}}));
+    CHECK(ev_range["summary"].str_or() == "bars 0-5 (measures 1-6) (1 staff, 6 measures)", "{}", ev_range["summary"].str_or());
+
+    const auto plain_doc =
+        json_at(ok(api, "score_create", json_obj({{"parts", music::json_array({"voice"})}, {"measures", 4}})), "document");
+    const auto plain1 = ok(api, "score_read", json_obj({{"document", plain_doc}, {"bar", 1}, {"count", 1}, {"format", "events"}}));
+    CHECK(plain1["summary"].str_or() == "bar 1 (1 staff, 1 measure)", "{}", plain1["summary"].str_or());
+    const auto plain_all = ok(api, "score_read", json_obj({{"document", plain_doc}, {"bar", 1}, {"count", 4}, {"format", "events"}}));
+    CHECK(plain_all["summary"].str_or() == "bars 1-4 (1 staff, 4 measures)", "{}", plain_all["summary"].str_or());
+
+    // 2. Explicit pagination with pickup shift (P2 #5).
+    const auto big_pickup = json_at(
+        ok(api, "score_create", json_obj({{"parts", music::json_array({"piano", "violin"})}, {"measures", 160}, {"pickup", "1/2"}})),
+        "document");
+    loia::String dense_chunk;
+    for (int i = 0; i < 16; ++i) {
+        if (i) dense_chunk += " | ";
+        dense_chunk += "C4:e D4:e E4:e F4:e G4:e A4:e B4:e C5:e";
+    }
+    Json fill_ops = music::make_array();
+    for (int staff = 1; staff <= 3; ++staff) {
+        for (int b = 1; b <= 160; b += 16) {
+            music::json_push(
+                fill_ops, json_obj({{"op", "write_phrase"},
+                                    {"lanes", music::json_array({json_obj({{"bar", b}, {"staff", staff}, {"content", dense_chunk}})})}}));
+        }
+    }
+    ok(api, "score_edit", json_obj({{"document", big_pickup}, {"ops", loia::move(fill_ops)}}));
+    const auto trunc_ev =
+        ok(api, "score_read", json_obj({{"document", big_pickup}, {"bar", 0}, {"format", "events"}, {"include_ids", true}}));
+    REQUIRE(json_at(trunc_ev, "truncated") == true, "{}", music::dump_json(trunc_ev));
+    const int next_bar = json_as<int>(json_at(trunc_ev, "next_bar"));
+    const int next_measure = json_as<int>(json_at(trunc_ev, "next_measure"));
+    CHECK(next_measure == next_bar + 1);
+    const auto expected_trailer = loia::format("truncated; next bar: {} (measure: {})", next_bar, next_measure);
+    CHECK(trunc_ev["summary"].str_or().contains(expected_trailer), "{}", trunc_ev["summary"].str_or());
+    const auto trunc_wrapped = music::make_tool_result(trunc_ev);
+    REQUIRE(trunc_wrapped);
+    CHECK((*trunc_wrapped)["content"][0]["text"].str_or().contains(expected_trailer));
+    const auto resumed = ok(api, "score_read", json_obj({{"document", big_pickup}, {"bar", next_bar}, {"count", 1}, {"format", "events"}}));
+    CHECK(json_at(resumed["measures"][0], "printed_measure") == next_bar);
+    CHECK(json_at(resumed["measures"][0], "measure") == next_measure);
+
+    // Mid-score excluded (irregular) measure at next_measure omits next_bar to avoid bar: 0 infinite loop.
+    ok(api, "score_edit",
+       edit_ops(big_pickup, {json_obj({{"op", "set_property"},
+                                       {"target", json_obj({{"measure", next_measure}, {"type", "Measure"}})},
+                                       {"property", "irregular"},
+                                       {"value", true}})}));
+    const auto trunc_irreg =
+        ok(api, "score_read", json_obj({{"document", big_pickup}, {"bar", 0}, {"format", "events"}, {"include_ids", true}}));
+    REQUIRE(json_at(trunc_irreg, "truncated") == true, "{}", music::dump_json(trunc_irreg));
+    CHECK(json_as<int>(json_at(trunc_irreg, "next_measure")) == next_measure);
+    CHECK(!trunc_irreg.contains("next_bar"), "{}", music::dump_json(trunc_irreg));
+    CHECK(trunc_irreg["summary"].str_or().contains(loia::format("truncated; next measure: {}", next_measure)), "{}",
+          trunc_irreg["summary"].str_or());
+    CHECK(!trunc_irreg["summary"].str_or().contains("next bar:"), "{}", trunc_irreg["summary"].str_or());
+    const auto resumed_irreg =
+        ok(api, "score_read", json_obj({{"document", big_pickup}, {"measure", next_measure}, {"count", 1}, {"format", "events"}}));
+    CHECK(json_at(resumed_irreg["measures"][0], "measure") == next_measure);
+    CHECK(json_at(resumed_irreg["measures"][0], "printed_measure") == 0);
+
+    // 3. Lyric property & selector ergonomics (P2 #6) + boxes visible/units/spanner (P2 #9).
+    ok(api, "score_edit",
+       edit_ops(pickup_doc,
+                {json_obj({{"op", "write_phrase"},
+                           {"lanes", music::json_array({json_obj({{"bar", 1}, {"content", "C4:q D4:q E4:q F4:q |"}})})}}),
+                 json_obj({{"op", "add_lyrics"}, {"at", json_obj({{"bar", 1}, {"offset", "0"}})}, {"verse", 1}, {"text", "Hel-lo"}}),
+                 json_obj({{"op", "add_lyrics"}, {"at", json_obj({{"bar", 1}, {"offset", "1/4"}})}, {"verse", 2}, {"text", "two"}}),
+                 json_obj({{"op", "add_mark"},
+                           {"type", "slur"},
+                           {"start", json_obj({{"bar", 1}, {"offset", "0"}})},
+                           {"end", json_obj({{"bar", 1}, {"offset", "3/4"}})}})}));
+
+    // "lyric" type alias + 1-based "verse" + string "syllabic" on elements & properties.
+    const auto lyric_elems = ok(api, "score_read",
+                                json_obj({{"document", pickup_doc},
+                                          {"mode", "elements"},
+                                          {"query", json_obj({{"bar", 1},
+                                                              {"count", 1},
+                                                              {"types", music::json_array({"lyric"})},
+                                                              {"props", music::json_array({"text", "verse", "syllabic"})}})}}));
+    REQUIRE(lyric_elems["elements"].size() == 3u, "{}", music::dump_json(lyric_elems));
+    CHECK(json_at(lyric_elems["elements"][0], "type") == "Lyrics");
+    const auto &p0 = lyric_elems["elements"][0]["props"];
+    REQUIRE(p0.size() == 3u);
+    CHECK(json_at(p0[0], "name") == "text");
+    CHECK(json_at(p0[0], "value") == "Hel");
+    CHECK(json_at(p0[1], "name") == "verse");
+    CHECK(json_at(p0[1], "value") == 1);
+    CHECK(json_at(p0[2], "name") == "syllabic");
+    CHECK(json_at(p0[2], "value") == "begin");
+
+    // Find the verse-2 lyric ("two") deterministically.
+    Json lyric_id;
+    for (const auto &el : lyric_elems["elements"].elements()) {
+        if (json_at(el["props"][0], "value") == "two") lyric_id = json_at(el, "id");
+    }
+    REQUIRE(lyric_id.is_string(), "{}", music::dump_json(lyric_elems));
+    const auto both_props = ok(api, "score_read",
+                               json_obj({{"document", pickup_doc},
+                                         {"mode", "properties"},
+                                         {"target", lyric_id},
+                                         {"props", music::json_array({"no", "verse", "syllabic"})}}));
+    REQUIRE(both_props["properties"].size() == 3u, "{}", music::dump_json(both_props));
+    CHECK(json_at(both_props["properties"][0], "name") == "no");
+    CHECK(json_at(both_props["properties"][0], "value") == 1);
+    CHECK(json_at(both_props["properties"][1], "name") == "syllabic");
+    CHECK(json_at(both_props["properties"][1], "value") == "single");
+    CHECK(json_at(both_props["properties"][2], "name") == "verse");
+    CHECK(json_at(both_props["properties"][2], "value") == 2);
+
+    // Omitted props on Lyrics includes both "no" and 1-based "verse".
+    const auto all_lyric_props = ok(api, "score_read", json_obj({{"document", pickup_doc}, {"mode", "properties"}, {"target", lyric_id}}));
+    const auto &all_arr = all_lyric_props["properties"].elements();
+    CHECK(loia::any_of(all_arr.begin(), all_arr.end(),
+                       [](const Json &p) { return json_at(p, "name") == "verse" && json_at(p, "value") == 2; }));
+    CHECK(
+        loia::any_of(all_arr.begin(), all_arr.end(), [](const Json &p) { return json_at(p, "name") == "no" && json_at(p, "value") == 1; }));
+
+    // Requesting or setting "verse" on a non-Lyrics target reports 'verse' cleanly.
+    const auto non_lyric_verse = error(api, "score_read",
+                                       json_obj({{"document", pickup_doc},
+                                                 {"mode", "properties"},
+                                                 {"target", json_obj({{"bar", 1}, {"offset", "0"}, {"note", 1}})},
+                                                 {"props", music::json_array({"verse"})}}),
+                                       "InvalidArgument");
+    CHECK(music::json_sv(json_at(json_at(non_lyric_verse, "error"), "message")).contains("'verse'"));
+    const auto non_lyric_set_verse = error(api, "score_edit",
+                                           edit_ops(pickup_doc, {json_obj({{"op", "set_property"},
+                                                                           {"target", json_obj({{"bar", 1}, {"offset", "0"}, {"note", 1}})},
+                                                                           {"property", "verse"},
+                                                                           {"value", 2}})}),
+                                           "InvalidArgument");
+    CHECK(music::json_sv(json_at(json_at(non_lyric_set_verse, "error"), "message")).contains("'verse'"));
+
+    // set_property accepts 1-based verse and human-readable syllabic tokens + numeric 0..3.
+    const auto first_lyric_id = json_at(lyric_elems["elements"][0], "id");
+    ok(api, "score_edit",
+       edit_ops(pickup_doc,
+                {json_obj({{"op", "set_property"}, {"target", first_lyric_id}, {"property", "verse"}, {"value", 3}}),
+                 json_obj({{"op", "set_property"}, {"target", first_lyric_id}, {"property", "syllabic"}, {"value", "middle"}})}));
+    const auto after_str = ok(api, "score_read",
+                              json_obj({{"document", pickup_doc},
+                                        {"mode", "properties"},
+                                        {"target", first_lyric_id},
+                                        {"props", music::json_array({"verse", "no", "syllabic"})}}));
+    CHECK(json_at(after_str["properties"][0], "name") == "no");
+    CHECK(json_at(after_str["properties"][0], "value") == 2);
+    CHECK(json_at(after_str["properties"][1], "name") == "syllabic");
+    CHECK(json_at(after_str["properties"][1], "value") == "middle");
+    CHECK(json_at(after_str["properties"][2], "name") == "verse");
+    CHECK(json_at(after_str["properties"][2], "value") == 3);
+
+    ok(api, "score_edit",
+       edit_ops(pickup_doc, {json_obj({{"op", "set_property"}, {"target", first_lyric_id}, {"property", "syllabic"}, {"value", 2}})}));
+    CHECK(property_of(api, pickup_doc, first_lyric_id, "syllabic") == "end");
+
+    error(api, "score_edit",
+          edit_ops(pickup_doc, {json_obj({{"op", "set_property"}, {"target", first_lyric_id}, {"property", "verse"}, {"value", 0}})}),
+          "InvalidArgument");
+    const auto bad_syl = error(
+        api, "score_edit",
+        edit_ops(pickup_doc, {json_obj({{"op", "set_property"}, {"target", first_lyric_id}, {"property", "syllabic"}, {"value", "bad"}})}),
+        "InvalidArgument");
+    CHECK(music::json_sv(json_at(json_at(bad_syl, "error"), "message")).contains("middle"));
+
+    // runtime(scope: "type", type: "lyric") resolves to Lyrics with verse and syllabic enum_tokens.
+    const auto lyric_type = ok(api, "runtime", json_obj({{"scope", "type"}, {"type", "lyric"}}));
+    CHECK(json_at(json_at(lyric_type, "type"), "type") == "Lyrics");
+    const auto &tprops = json_at(json_at(lyric_type, "type"), "props").elements();
+    CHECK(loia::any_of(tprops.begin(), tprops.end(), [](const Json &p) { return json_at(p, "name") == "verse"; }));
+    const auto syl_info = loia::find_if(tprops.begin(), tprops.end(), [](const Json &p) { return json_at(p, "name") == "syllabic"; });
+    REQUIRE(syl_info != tprops.end());
+    CHECK(json_at(*syl_info, "enum_tokens").size() == 4u);
+
+    // Source-only lint catches lyric_on_tied_note without geometry.
+    static constexpr const char *tied_lyric_mscx = R"xml(<?xml version="1.0" encoding="UTF-8"?>
+<museScore version="4.60"><Score><eid>A_A</eid>
+<Part id="1"><Staff><eid>A_B</eid><StaffType group="pitched"/></Staff><Instrument id="voice"><Channel/></Instrument></Part>
+<Staff id="1"><Measure><eid>A_C</eid><voice>
+<TimeSig><eid>A_D</eid><sigN>4</sigN><sigD>4</sigD></TimeSig>
+<Chord><eid>A_E</eid><durationType>half</durationType><Lyrics><eid>A_F</eid><text>Ah</text></Lyrics>
+  <Note><eid>A_G</eid><Spanner type="Tie"><Tie><eid>A_H</eid></Tie><next><location><fractions>1/2</fractions></location></next></Spanner><pitch>60</pitch><tpc>14</tpc></Note></Chord>
+<Chord><eid>A_I</eid><durationType>half</durationType><Lyrics><eid>A_J</eid><text>cruel,</text></Lyrics>
+  <Note><eid>A_K</eid><Spanner type="Tie"><prev><location><fractions>-1/2</fractions></location></prev></Spanner><pitch>60</pitch><tpc>14</tpc></Note></Chord>
+</voice></Measure></Staff></Score></museScore>)xml";
+    const auto tied_doc = json_at(ok(api, "score_open", json_obj({{"data", b64(tied_lyric_mscx)}, {"format", "mscx"}})), "document");
+    const auto tied_lint = ok(api, "score_layout", json_obj({{"document", tied_doc}, {"mode", "lint"}, {"layout", false}}));
+    const auto &tied_findings = tied_lint["findings"].elements();
+    CHECK(
+        loia::any_of(tied_findings.begin(), tied_findings.end(), [](const Json &f) { return json_at(f, "rule") == "lyric_on_tied_note"; }),
+        "{}", music::dump_json(tied_lint));
+
+    // boxes exposes units_per_inch=1200, visible flag, and non-null spanner box.
+    ok(api, "score_edit",
+       edit_ops(pickup_doc, {json_obj({{"op", "set_property"}, {"target", lyric_id}, {"property", "visible"}, {"value", false}})}));
+    const auto boxes = ok(api, "score_layout",
+                          json_obj({{"document", pickup_doc},
+                                    {"mode", "boxes"},
+                                    {"query", json_obj({{"bar", 1}, {"count", 1}, {"types", music::json_array({"lyric", "Slur"})}})}}));
+    CHECK(json_at(boxes, "units_per_inch") == 1200);
+    bool saw_hidden_lyric = false;
+    bool saw_slur_box = false;
+    for (const auto &el : boxes["elements"].elements()) {
+        CHECK(el.contains("visible"));
+        if (json_at(el, "id") == lyric_id) saw_hidden_lyric = (json_at(el, "visible") == false);
+        if (json_at(el, "type") == "Slur" && !json_at(el, "box").is_null()) {
+            saw_slur_box = json_as<double>(json_at(json_at(el, "box"), "width")) > 0.0;
+        }
+    }
+    CHECK(saw_hidden_lyric, "{}", music::dump_json(boxes));
+    CHECK(saw_slur_box, "{}", music::dump_json(boxes));
 }

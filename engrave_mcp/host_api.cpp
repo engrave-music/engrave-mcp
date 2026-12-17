@@ -556,6 +556,111 @@ Result<i32> resolve_printed_bar(const engrave::Document &doc, const engrave::Sco
     return document_error(HostErrorCode::INVALID_ARGUMENT, loia::format("bar: the score has no bar {} ({} available)", bar, printed_count),
                           token);
 }
+
+loia::Optional<i32> unique_printed_bar_for_index(const engrave::Outline &outline, i32 idx) noexcept {
+    if (idx < 0 || static_cast<usize>(idx) >= outline.measures.size()) return loia::nullopt;
+    const auto &target = outline.measures[static_cast<usize>(idx)];
+    const i32 pm = target.printed_measure;
+    if (pm < 0) return loia::nullopt;
+    if (pm == 0) {
+        if (!target.pickup) return loia::nullopt;
+        for (const auto &m : outline.measures) {
+            if (m.pickup) return m.index == idx ? loia::Optional<i32>(0) : loia::nullopt;
+        }
+        return loia::nullopt;
+    }
+    for (const auto &m : outline.measures) {
+        if (m.printed_measure == pm) return m.index == idx ? loia::Optional<i32>(pm) : loia::nullopt;
+    }
+    return loia::nullopt;
+}
+
+void rewrite_no_to_verse(loia::String &message) {
+    if (const auto pos = message.find("'no'")) {
+        message = loia::String(message.view().substr(0, *pos)) + "'verse'" + loia::String(message.view().substr(*pos + 4));
+    }
+}
+
+bool op_uses_verse_property(loia::JsonRef op) noexcept {
+    if (op["property"].try_str() == loia::Optional<loia::StrView>("verse")) return true;
+    if (const loia::JsonRef props = op["props"]; props.is_array()) {
+        for (const auto &item : props.elements()) {
+            if (item["name"].try_str() == loia::Optional<loia::StrView>("verse")) return true;
+        }
+    }
+    return false;
+}
+
+struct PreparedQuery {
+    engrave::Query query;
+    bool wants_verse = false;
+    bool wants_no = false;
+};
+
+void apply_lyric_prop_aliases(loia::Vec<engrave::PropertyRead> &reads, bool explicit_list, bool wants_verse, bool wants_no) {
+    auto find_no = [&]() -> engrave::PropertyRead * {
+        for (auto &p : reads) {
+            if (p.name == "no") return &p;
+        }
+        return nullptr;
+    };
+    auto verse_from = [](const engrave::PropertyRead &no_prop) -> engrave::PropertyRead {
+        engrave::PropertyRead v = no_prop;
+        v.name = "verse";
+        if (const auto *n = loia::get_if<i64>(&no_prop.value)) v.value = engrave::Value{*n + 1};
+        return v;
+    };
+    if (!explicit_list) {
+        if (const auto *no_prop = find_no()) {
+            const bool has_verse =
+                loia::any_of(reads.begin(), reads.end(), [](const engrave::PropertyRead &p) { return p.name == "verse"; });
+            if (!has_verse) {
+                reads.push_back(verse_from(*no_prop));
+                loia::sort(reads.begin(), reads.end(),
+                           [](const engrave::PropertyRead &a, const engrave::PropertyRead &b) noexcept { return a.name < b.name; });
+            }
+        }
+        return;
+    }
+    if (!wants_verse) return;
+    if (auto *no_prop = find_no()) {
+        auto v = verse_from(*no_prop);
+        if (!wants_no) {
+            *no_prop = loia::move(v);
+        } else {
+            reads.push_back(loia::move(v));
+        }
+    }
+}
+
+loia::String format_music_events_summary(const engrave::MusicWindow &window) {
+    loia::String range_label;
+    if (!window.measures.empty()) {
+        const auto &first = window.measures.front().measure;
+        const auto &last = window.measures.back().measure;
+        const i64 first_phys = static_cast<i64>(first.index) + 1;
+        const i64 last_phys = static_cast<i64>(last.index) + 1;
+        const bool single = window.measures.size() == 1;
+        const bool has_printed = first.printed_measure >= 0 && last.printed_measure >= 0;
+        const bool shifted = has_printed && (first.printed_measure != first_phys || last.printed_measure != last_phys);
+        if (has_printed) {
+            if (single) {
+                range_label = shifted ? loia::format("bar {} (measure {})", first.printed_measure, first_phys) :
+                                        loia::format("bar {}", first.printed_measure);
+            } else {
+                range_label = shifted ? loia::format("bars {}-{} (measures {}-{})", first.printed_measure, last.printed_measure, first_phys,
+                                                     last_phys) :
+                                        loia::format("bars {}-{}", first.printed_measure, last.printed_measure);
+            }
+        } else {
+            range_label = single ? loia::format("measure {}", first_phys) : loia::format("measures {}-{}", first_phys, last_phys);
+        }
+    } else {
+        range_label = "bars (empty)";
+    }
+    return loia::format("{} ({} {}, {} {})", range_label, window.staves.size(), window.staves.size() == 1 ? "staff" : "staves",
+                        window.measures.size(), window.measures.size() == 1 ? "measure" : "measures");
+}
 } // namespace
 
 struct HostApi::Impl {
@@ -635,6 +740,9 @@ struct HostApi::Impl {
                     if (built.properties.emplace(p.name, p.kind).second) prop_names.push_back(p.name);
                 }
             }
+            if (built.properties.contains("no") && !built.properties.contains("verse")) {
+                prop_names.emplace_back("verse");
+            }
             for (const auto &s : styles) {
                 if (built.styles.emplace(s.name, s.kind).second) style_names.push_back(s.name);
             }
@@ -668,8 +776,8 @@ struct HostApi::Impl {
         });
     }
 
-    Result<engrave::Query> prepare_query(loia::Optional<detail::QueryFilterWire> &filter, const loia::Optional<engrave::ElementId> &excerpt,
-                                         const engrave::Document &doc, const loia::String &token) {
+    Result<PreparedQuery> prepare_query(loia::Optional<detail::QueryFilterWire> &filter, const loia::Optional<engrave::ElementId> &excerpt,
+                                        const engrave::Document &doc, const loia::String &token) {
         LOIA_TRY_LET(const auto *cat, value_catalogue());
         loia::Optional<i32> bar;
         if (filter && filter->bar.has_value()) bar = filter->bar;
@@ -688,14 +796,34 @@ struct HostApi::Impl {
             }
             t = loia::move(*canonical);
         }
+        PreparedQuery prepared;
+        loia::Vec<loia::String> engine_props;
+        engine_props.reserve(q.props.size());
+        bool has_engine_no = false;
         for (const auto &p : q.props) {
+            if (p == "verse") {
+                prepared.wants_verse = true;
+                if (!has_engine_no) {
+                    engine_props.emplace_back("no");
+                    has_engine_no = true;
+                }
+                continue;
+            }
             if (!cat->properties.contains(p)) {
                 return document_error(HostErrorCode::NOT_FOUND,
                                       loia::format("query.props: unknown property '{}'{}", p, format_suggestions(p.view(), prop_names)),
                                       token);
             }
+            if (p == "no") {
+                prepared.wants_no = true;
+                if (has_engine_no) continue;
+                has_engine_no = true;
+            }
+            engine_props.push_back(p);
         }
-        return q;
+        q.props = loia::move(engine_props);
+        prepared.query = loia::move(q);
+        return prepared;
     }
 };
 
@@ -879,17 +1007,34 @@ Json HostApi::read(const Json &j) {
                                      {"revision", revision_json(window.revision)},
                                      {"score", window.score.excerpt ? "excerpt" : "master"},
                                      {"excerpt", window.score.excerpt ? Json(engrave::to_string(*window.score.excerpt)) : Json(nullptr)}});
+                loia::String summary;
                 if (format != ReadFormat::EVENTS) {
-                    json_set(out, "summary", valid_utf8(text.text) ? loia::move(text.text) : replace_invalid_utf8(text.text));
+                    summary = valid_utf8(text.text) ? loia::move(text.text) : replace_invalid_utf8(text.text);
+                } else {
+                    summary = format_music_events_summary(window);
                 }
                 if (format != ReadFormat::TEXT) json_merge(out, music_events(window, ids, print_opts.pitch_mode));
-                if (format == ReadFormat::EVENTS) {
-                    json_set(out, "summary",
-                             loia::format("bars {}-{} ({} {}, {} {})", range.first_measure + 1, window.measures.back().measure.index + 1,
-                                          window.staves.size(), window.staves.size() == 1 ? "staff" : "staves", window.measures.size(),
-                                          window.measures.size() == 1 ? "measure" : "measures"));
+                if (text.next_measure) {
+                    const i32 next_idx = *text.next_measure;
+                    const i64 next_phys = static_cast<i64>(next_idx) + 1;
+                    json_set(out, "truncated", true);
+                    json_set(out, "next_measure", next_phys);
+                    loia::Optional<i32> next_bar;
+                    if (auto outline = doc.outline(score)) {
+                        next_bar = unique_printed_bar_for_index(*outline, next_idx);
+                    }
+                    if (next_bar) json_set(out, "next_bar", *next_bar);
+                    const auto note = next_bar ? loia::format("truncated; next bar: {} (measure: {})", *next_bar, next_phys) :
+                                                 loia::format("truncated; next measure: {}", next_phys);
+                    if (format == ReadFormat::EVENTS) {
+                        summary += "; ";
+                        summary += note;
+                    } else {
+                        if (!summary.empty() && summary.back() != '\n') summary.push_back('\n');
+                        summary += note;
+                    }
                 }
-                if (text.next_measure) json_set(out, "next_measure", static_cast<i64>(*text.next_measure) + 1);
+                json_set(out, "summary", loia::move(summary));
                 return out;
             }
             case ReadMode::OUTLINE: {
@@ -905,8 +1050,11 @@ Json HostApi::read(const Json &j) {
             }
             case ReadMode::ELEMENTS: {
                 const engrave::Document &const_doc = doc;
-                LOIA_TRY_LET(auto q, impl_->prepare_query(args.query, args.excerpt, const_doc, args.document));
-                LOIA_TRY_LET(auto out, unwrap_doc(const_doc.query(q), args.document));
+                LOIA_TRY_LET(auto prepared, impl_->prepare_query(args.query, args.excerpt, const_doc, args.document));
+                LOIA_TRY_LET(auto out, unwrap_doc(const_doc.query(prepared.query), args.document));
+                if (prepared.wants_verse) {
+                    for (auto &el : out.elements) apply_lyric_prop_aliases(el.props, true, prepared.wants_verse, prepared.wants_no);
+                }
                 Json result = json_obj({{"ok", true}, {"mode", "elements"}, {"revision", revision_json(const_doc.revision())}});
                 json_merge(result, encode(out));
                 return result;
@@ -916,23 +1064,49 @@ Json HostApi::read(const Json &j) {
                 LOIA_TRY_LET(const auto *cat, impl_->value_catalogue());
                 const engrave::Ref target = loia::move(args.target).value().ref;
                 loia::Vec<loia::String> props;
+                bool wants_verse = false;
+                bool wants_no = false;
+                bool has_engine_no = false;
+                const bool explicit_list = args.props.has_value();
                 if (args.props.has_value()) {
                     props.reserve(args.props.value().size());
                     for (auto &p : args.props.value()) {
+                        if (p.value == "verse") {
+                            wants_verse = true;
+                            if (!has_engine_no) {
+                                props.emplace_back("no");
+                                has_engine_no = true;
+                            }
+                            continue;
+                        }
                         if (!cat->properties.contains(p.value)) {
                             return document_error(HostErrorCode::NOT_FOUND,
                                                   loia::format("props: unknown property '{}'{}", p.value,
                                                                format_suggestions(p.value.view(), impl_->prop_names)),
                                                   args.document);
                         }
+                        if (p.value == "no") {
+                            wants_no = true;
+                            if (has_engine_no) continue;
+                            has_engine_no = true;
+                        }
                         props.push_back(loia::move(p.value));
                     }
                 }
-                LOIA_TRY_LET(auto out, unwrap_doc(const_doc.get(target, props), args.document));
+                auto raw = const_doc.get(target, props);
+                if (!raw) {
+                    auto err = api_error(raw.error());
+                    err.document = args.document;
+                    if (wants_verse && !wants_no && raw.error().reason == engrave::Reason::PROPERTY_NOT_ON_TYPE) {
+                        rewrite_no_to_verse(err.message);
+                    }
+                    return loia::Unexpected(loia::move(err));
+                }
+                apply_lyric_prop_aliases(*raw, explicit_list, wants_verse, wants_no);
                 return json_obj({{"ok", true},
                                  {"mode", "properties"},
                                  {"revision", revision_json(const_doc.revision())},
-                                 {"properties", encoded_array(out)}});
+                                 {"properties", encoded_array(*raw)}});
             }
             case ReadMode::AUDIO_MIX: {
                 LOIA_TRY_LET(auto tracks, unwrap_doc(doc.audio_tracks(score), args.document));
@@ -1003,9 +1177,13 @@ Json HostApi::layout(const Json &j) {
                 break;
             }
             case args_wire::LayoutMode::BOXES: {
-                LOIA_TRY_LET(auto q, impl_->prepare_query(args.query, args.excerpt, doc, args.document));
-                q.layout_boxes = true;
-                LOIA_TRY_LET(auto out, unwrap_doc(doc.query(q), args.document));
+                LOIA_TRY_LET(auto prepared, impl_->prepare_query(args.query, args.excerpt, doc, args.document));
+                prepared.query.layout_boxes = true;
+                LOIA_TRY_LET(auto out, unwrap_doc(doc.query(prepared.query), args.document));
+                if (prepared.wants_verse) {
+                    for (auto &el : out.elements) apply_lyric_prop_aliases(el.props, true, prepared.wants_verse, prepared.wants_no);
+                }
+                json_set(result, "units_per_inch", 1200);
                 json_merge(result, encode(out));
                 break;
             }
@@ -1045,6 +1223,10 @@ Json HostApi::edit(const Json &j, const loia::Atomic<bool> *cancelled) {
         auto out = doc.edit(*batch, engrave::EditOptions{opt_revision(args.expected_revision), mode, cancel.fn()});
         if (!out) {
             auto e = api_error(out.error());
+            if (e.reason == engrave::Reason::PROPERTY_NOT_ON_TYPE && e.op_index && *e.op_index < args.ops.elements.size() &&
+                op_uses_verse_property(loia::JsonRef(args.ops.elements[*e.op_index]))) {
+                rewrite_no_to_verse(e.message);
+            }
             e.document = args.document;
             if (e.code == HostErrorCode::REVISION_CONFLICT) {
                 e.current_revision = doc.revision();
@@ -1055,6 +1237,10 @@ Json HostApi::edit(const Json &j, const loia::Atomic<bool> *cancelled) {
         }
         if (out->rejection) {
             auto e = api_error(out->rejection->error);
+            if (e.reason == engrave::Reason::PROPERTY_NOT_ON_TYPE && out->rejection->op_index < args.ops.elements.size() &&
+                op_uses_verse_property(loia::JsonRef(args.ops.elements[out->rejection->op_index]))) {
+                rewrite_no_to_verse(e.message);
+            }
             e.document = args.document;
             e.op_index = out->rejection->op_index;
             e.applied = out->applied;

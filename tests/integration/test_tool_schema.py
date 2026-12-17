@@ -370,8 +370,14 @@ def check_edit_ops(by_name):
             edit,
             {"op": "set_mix"},
             "tracks",
-            [[{"part": 1, "mute": True}]],
-            [[{"part": 1, "soundfont": 0}], [{"track": 0}]],
+            [
+                [{"part": 1, "mute": True}],
+                [{"part": 1, "soundfont": 0}],
+                [{"part": 1, "soundfont": "MS Basic.sf3"}],
+                [{"part": 1, "soundfont": ""}],
+                [{"part": 1, "soundfont": None}],
+            ],
+            [[{"part": 1, "soundfont": -1}], [{"part": 1, "soundfont": True}], [{"track": 0}]],
         ),
         (
             edit,
@@ -415,6 +421,12 @@ def check_edit_ops(by_name):
             [{**lane, "measure": 0}],
             [{"bar": -1, "content": "C4"}],
         ],
+    )
+    check_values(
+        edit,
+        lambda v: batch({"op": "write_phrase", "lanes": [lane], "replace_tuplets": v}),
+        [True, False],
+        [1, "true", None],
     )
     # add_mark has 1 compact branch in tools.json (point via at, span via start+end; optional stack).
     point = {"op": "add_mark", "at": compact}
@@ -615,6 +627,11 @@ def main():
         "Numbered graces use fixed value; acciac/appog default 1/8.",
     ):
         assert term in grammar, term
+    assert "1/1200" in schemas["score_layout"]["properties"]["mode"]["description"]
+    export_desc = next(t["description"] for t in tools if t["name"] == "score_export")
+    assert "mix-independent" in export_desc, export_desc
+    assert "replace_tuplets" in branch_by_op["write_phrase"]["properties"]
+    assert "soundfont" in branch_by_op["set_mix"]["properties"]["tracks"]["items"]["properties"]
     assert not by_name["score_export"].is_valid({"document": "doc-A-1", "format": "exe", "path": "out"})
     with tempfile.TemporaryDirectory(prefix="registry-contract-") as temp:
         copy = Path(temp) / "tools.json"

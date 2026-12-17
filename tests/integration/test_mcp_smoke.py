@@ -304,6 +304,31 @@ async def main():
                 assert (
                     written_note.get("written") == "C5" and "concert" not in written_note and "midi" not in written_note
                 ), written_note
+                # Verify printed-first events summary text on pickup score (bar 0 (measure 1)).
+                v5_ev_raw = await session.call_tool(
+                    "score_read", {"document": v5_doc, "bar": 0, "count": 1, "format": "events"}
+                )
+                assert v5_ev_raw.content[0].text.startswith("bar 0 (measure 1) ("), v5_ev_raw.content[0].text
+                # Verify boxes metadata (units_per_inch=1200, visible) and MIDI_MIX_IGNORED warning.
+                v5_boxes = await call(
+                    "score_layout",
+                    {"document": v5_doc, "mode": "boxes", "query": {"bar": 0, "count": 1, "types": ["Note"]}},
+                )
+                assert v5_boxes.get("units_per_inch") == 1200, v5_boxes
+                assert v5_boxes["elements"] and "visible" in v5_boxes["elements"][0], v5_boxes
+                v5_mix_info = await call("score_read", {"document": v5_doc, "mode": "audio_mix"})
+                assert v5_mix_info["audio_mix"]["tracks"] and "bank" in v5_mix_info["audio_mix"]["tracks"][0], (
+                    v5_mix_info
+                )
+                await call(
+                    "score_edit",
+                    {"document": v5_doc, "ops": [{"op": "set_mix", "tracks": [{"part": 1, "solo": True}]}]},
+                )
+                v5_midi = await call(
+                    "score_export",
+                    {"document": v5_doc, "format": "midi", "path": str(OUT / "v5-solo.mid")},
+                )
+                assert any(w.get("code") == "MIDI_MIX_IGNORED" for w in v5_midi["export_warnings"]), v5_midi
                 v5_pages = await call("score_layout", {"document": v5_doc, "mode": "pages"})
                 assert v5_pages["pages"][0]["systems"][0]["first_bar"] == 0, v5_pages
                 assert v5_pages["pages"][0]["systems"][0]["first_measure"] == 1, v5_pages

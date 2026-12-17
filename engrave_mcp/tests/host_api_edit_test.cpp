@@ -2151,7 +2151,8 @@ TEST("HostApiTest/MixLocksAuthoredTargetsAndStructuredErrors") {
         CHECK(music::json_sv(json_at(json_at(failed, "error"), "message")).contains(needle), "{}", music::dump_json(failed));
     };
     refuse_mix(json_obj({{"part", 9}}), "EditRejected", "part index outside the score");
-    refuse_mix(json_obj({{"part", 1}, {"soundfont", "default"}}), "InvalidArgument", "ops[0].tracks[0].soundfont: unknown field");
+    refuse_mix(json_obj({{"part", 1}, {"soundfont", "default"}}), "NotFound", "SoundFont 'default'");
+    refuse_mix(json_obj({{"part", 1}, {"preset", "piano"}}), "InvalidArgument", "ops[0].tracks[0].preset: unknown field");
 
     // Explicit system locks never lay out; an out-of-range bar reports its 1-based range and field.
     ok(api, "score_edit",
@@ -2582,4 +2583,50 @@ TEST("HostApiTest/V5HexColorsBarSelectorsKeyStringsAndExcerptsCreated") {
     CHECK(json_at(created_excerpts[0], "part") == 1);
     CHECK(created_excerpts[1]["id"].is_string());
     CHECK(json_at(created_excerpts[1], "part") == 2);
+}
+
+TEST("HostApiTest/DogfoodWritePhraseReplaceTupletsAndDiagnostics") {
+    HostApiTest fx;
+    auto &api = fx.session();
+    const auto doc = json_at(ok(api, "score_create", json_obj({{"parts", music::json_array({"piano"})}, {"measures", 2}})), "document");
+
+    // 1. write_phrase.replace_tuplets (P2 #7)
+    ok(api, "score_edit",
+       edit_ops(doc, {json_obj({{"op", "write_phrase"},
+                                {"lanes",
+                                 music::json_array({json_obj({{"measure", 1}, {"content", "3:2(C4:e D4:e E4:e) F4:q G4:q A4:q |"}})})}})}));
+    const auto rejected =
+        error(api, "score_edit",
+              edit_ops(doc, {json_obj({{"op", "write_phrase"},
+                                       {"lanes", music::json_array({json_obj({{"measure", 1}, {"content", "C4:q D4:q E4:q F4:q |"}})})}})}),
+              "InvalidArgument");
+    const auto msg = music::json_sv(json_at(json_at(rejected, "error"), "message"));
+    CHECK(msg.contains("tuplet"), "{}", msg);
+    CHECK(msg.contains("replace_tuplets"), "{}", msg);
+
+    ok(api, "score_edit",
+       edit_ops(doc, {json_obj({{"op", "write_phrase"},
+                                {"replace_tuplets", true},
+                                {"lanes", music::json_array({json_obj({{"measure", 1}, {"content", "C4:q D4:q E4:q F4:q |"}})})}})}));
+    const auto tuplets =
+        ok(api, "score_read",
+           json_obj({{"document", doc}, {"mode", "elements"}, {"query", json_obj({{"types", music::json_array({"Tuplet"})}})}}));
+    CHECK(tuplets["elements"].empty(), "{}", music::dump_json(tuplets));
+
+    // runtime(scope: "ops", op: "write_phrase") exposes replace_tuplets.
+    const auto op_info = ok(api, "runtime", json_obj({{"scope", "ops"}, {"op", "write_phrase"}}));
+    REQUIRE(op_info["ops"].size() == 1u);
+    CHECK(json_at(json_at(op_info["ops"][0], "schema"), "properties").contains("replace_tuplets"));
+
+    // 2. Dropped slur diagnostic surfaced in score_edit diagnostics (P1 #3).
+    ok(api, "score_edit",
+       edit_ops(doc, {json_obj({{"op", "add_mark"}, {"type", "slur"}, {"start", pos(1, "0")}, {"end", pos(1, "1/4")}})}));
+    const auto overwritten =
+        ok(api, "score_edit",
+           edit_ops(doc, {json_obj({{"op", "write_phrase"},
+                                    {"lanes", music::json_array({json_obj({{"measure", 1}, {"offset", "1/4"}, {"content", "r:q"}})})}})}));
+    REQUIRE(!overwritten["diagnostics"].empty(), "{}", music::dump_json(overwritten));
+    const auto wrapped = music::make_tool_result(overwritten);
+    REQUIRE(wrapped);
+    CHECK((*wrapped)["content"][0]["text"].str_or().contains("diagnostics="));
 }

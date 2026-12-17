@@ -166,13 +166,39 @@ Result<loia::String> edit_text(JsonRef j, StrView path, OpFieldKind kind) {
 
 // `object[descriptor]` names a catalogue entry whose kind types `object["value"]`.
 Result<engrave::Value> edit_property_value(JsonRef object, StrView descriptor, StrView at, const ValueCatalogue &catalogue) {
-    const auto &table = descriptor == "style" ? catalogue.styles : catalogue.properties;
     const auto key = object[descriptor].try_str();
+    const auto val = object["value"];
+    if (descriptor != "style" && key) {
+        if (*key == "verse") {
+            if (val.is_null()) return engrave::Value{loia::Monostate{}};
+            if (const auto n = val.try_int<i64>(); n && *n >= 1 && *n <= 64) {
+                return engrave::Value{*n - 1};
+            }
+            return loia::Unexpected(invalid_error(loia::format("{}.value: invalid verse; expected integer 1..64 (1-based)", at)));
+        }
+        if (*key == "syllabic") {
+            if (val.is_null()) return engrave::Value{loia::Monostate{}};
+            if (const auto s = val.try_str()) {
+                if (*s == "single") return engrave::Value{i64{0}};
+                if (*s == "begin") return engrave::Value{i64{1}};
+                if (*s == "end") return engrave::Value{i64{2}};
+                if (*s == "middle") return engrave::Value{i64{3}};
+                return loia::Unexpected(invalid_error(loia::format(
+                    "{}.value: invalid syllabic '{}'; expected \"single\", \"begin\", \"middle\", \"end\" or integer 0..3", at, *s)));
+            }
+            if (const auto n = val.try_int<i64>(); n && *n >= 0 && *n <= 3) {
+                return engrave::Value{*n};
+            }
+            return loia::Unexpected(invalid_error(
+                loia::format("{}.value: invalid syllabic; expected \"single\", \"begin\", \"middle\", \"end\" or integer 0..3", at)));
+        }
+    }
+    const auto &table = descriptor == "style" ? catalogue.styles : catalogue.properties;
     const auto found = key ? table.find(*key) : table.end();
     if (found == table.end()) {
         return loia::Unexpected(invalid_error(loia::format("{}.{}: unknown descriptor; expected a catalogue entry", at, descriptor)));
     }
-    return value(object["value"], found->second, loia::format("{}.value", at));
+    return value(val, found->second, loia::format("{}.value", at));
 }
 
 Result<engrave::LockMeasureRange> edit_measure_group(JsonRef j, StrView path, usize op_index) {
@@ -224,7 +250,9 @@ Result<engrave::Op> decode_write_phrase(JsonRef j, const EditDecodeContext &ctx)
     const auto score = ctx.batch.scope.value_or(engrave::ScoreSel{});
     auto phrase = decode_phrase(wire->lanes, edit_child(ctx.path, "lanes"), score, ctx.op_index);
     if (!phrase) return loia::Unexpected(loia::move(phrase.error()));
-    return engrave::Op{engrave::WritePhrase{loia::move(*phrase)}};
+    engrave::WritePhrase op{loia::move(*phrase)};
+    op.replace_tuplets = wire->replace_tuplets.value_or(false);
+    return engrave::Op{loia::move(op)};
 }
 
 Result<engrave::Op> decode_set_mix(JsonRef j, const EditDecodeContext &ctx) {
@@ -232,17 +260,32 @@ Result<engrave::Op> decode_set_mix(JsonRef j, const EditDecodeContext &ctx) {
     if (!wire) return loia::Unexpected(loia::move(wire.error()));
     engrave::SetAudioMix op{.score = wire->excerpt, .reverb = wire->reverb, .reverb_send = wire->reverb_send};
     if (const auto &m = wire->master) op.master = engrave::MixPatch{m->volume_db, m->balance, m->mute, m->solo};
+    const auto raw_tracks = j["tracks"].elements();
     for (usize i = 0; i < wire->tracks.size(); ++i) {
         const auto &t = wire->tracks[i];
         const auto path = edit_element(edit_child(ctx.path, "tracks"), i);
         auto part = ordinal<engrave::PartIndex>(JsonRef(t.part), edit_child(path, "part"), ctx.op_index);
         if (!part) return loia::Unexpected(loia::move(part.error()));
+        loia::Optional<engrave::AssetRef> sf;
+        if (t.soundfont.has_value()) {
+            if (const auto *name = loia::get_if<loia::String>(&*t.soundfont)) {
+                if (!valid_utf8(*name)) {
+                    return loia::Unexpected(invalid_error(loia::format("{}.soundfont: path is not valid UTF-8", path)));
+                }
+                sf = engrave::AssetRef{*name};
+            } else {
+                sf = engrave::AssetRef{engrave::AssetId{loia::get<u64>(*t.soundfont)}};
+            }
+        } else if (i < raw_tracks.size() && raw_tracks[i].contains("soundfont") && raw_tracks[i]["soundfont"].is_null()) {
+            sf = engrave::AssetRef{loia::String{}};
+        }
         op.tracks.push_back(
             {.track = {.instrument_id = t.instrument_id.value_or(loia::String{}), .chord_symbols = t.chord_symbols.value_or(false)},
              .gain_db = t.volume_db,
              .pan = t.balance,
              .mute = t.mute,
              .solo = t.solo,
+             .soundfont = loia::move(sf),
              .part = loia::move(*part)});
     }
     return engrave::Op{loia::move(op)};

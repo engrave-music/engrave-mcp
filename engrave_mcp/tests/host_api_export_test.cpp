@@ -926,3 +926,233 @@ TEST("HostApi/V5ExportBatchSinglePageAndStalePurge") {
     CHECK(loia::fs::exists(loia::path::join(dir, "page-0001.svg")));
     CHECK(loia::fs::exists(keep_txt));
 }
+
+TEST("HostApi/DogfoodPerTrackSoundFontAudioMixAndMidiMixWarning") {
+    HostApiTest fx;
+    auto &host = fx.session();
+    ScratchDir scratch("host-api-dogfood-audio-midi");
+    const auto paths = contract_paths();
+
+    // Build a tiny bank-0-only SF2 (program 0 only) so violin/drumset routing triggers AUDIO_PRESET_SUBSTITUTED.
+    const auto minimal_sf = scratch.child("minimal-bank0.sf2");
+    {
+        const auto push_u16 = [](loia::Vec<loia::u8> &out, loia::u16 v) {
+            out.push_back(static_cast<loia::u8>(v & 0xFFu));
+            out.push_back(static_cast<loia::u8>((v >> 8) & 0xFFu));
+        };
+        const auto push_u32 = [](loia::Vec<loia::u8> &out, loia::u32 v) {
+            out.push_back(static_cast<loia::u8>(v & 0xFFu));
+            out.push_back(static_cast<loia::u8>((v >> 8) & 0xFFu));
+            out.push_back(static_cast<loia::u8>((v >> 16) & 0xFFu));
+            out.push_back(static_cast<loia::u8>((v >> 24) & 0xFFu));
+        };
+        const auto push_fourcc = [](loia::Vec<loia::u8> &out, loia::StrView tag) {
+            for (loia::usize i = 0; i < 4; ++i) out.push_back(static_cast<loia::u8>(tag[i]));
+        };
+        const auto push_padded = [](loia::Vec<loia::u8> &out, loia::StrView text, loia::usize width) {
+            for (loia::usize i = 0; i < width; ++i) out.push_back(i < text.size() ? static_cast<loia::u8>(text[i]) : 0);
+        };
+        const auto make_chunk = [&](loia::StrView tag, loia::Span<const loia::u8> body) {
+            loia::Vec<loia::u8> out;
+            push_fourcc(out, tag);
+            push_u32(out, static_cast<loia::u32>(body.size()));
+            out.append_range(body);
+            if (body.size() & 1u) out.push_back(0);
+            return out;
+        };
+        const auto make_list = [&](loia::StrView form, loia::Span<const loia::u8> body) {
+            loia::Vec<loia::u8> payload;
+            push_fourcc(payload, form);
+            payload.append_range(body);
+            return make_chunk("LIST", payload);
+        };
+        loia::Vec<loia::u8> ifil;
+        push_u16(ifil, 2);
+        push_u16(ifil, 1);
+        const loia::StrView isng_str("EMU8000\0", 8);
+        const loia::StrView inam_str("MinimalBank0\0\0", 14);
+        loia::Vec<loia::u8> info_body;
+        info_body.append_range(make_chunk("ifil", ifil));
+        info_body.append_range(make_chunk("isng", isng_str.as_bytes()));
+        info_body.append_range(make_chunk("INAM", inam_str.as_bytes()));
+        const auto info = make_list("INFO", info_body);
+
+        loia::Vec<loia::u8> smpl;
+        for (int i = 0; i < 128; ++i) push_u16(smpl, static_cast<loia::u16>(static_cast<loia::i16>((i % 32) < 16 ? 15000 : -15000)));
+        for (int i = 0; i < 64; ++i) push_u16(smpl, 0);
+        const auto sdta = make_list("sdta", make_chunk("smpl", smpl));
+
+        loia::Vec<loia::u8> phdr;
+        push_padded(phdr, "Piano", 20);
+        push_u16(phdr, 0);
+        push_u16(phdr, 0);
+        push_u16(phdr, 0);
+        push_u32(phdr, 0);
+        push_u32(phdr, 0);
+        push_u32(phdr, 0);
+        push_padded(phdr, "EOP", 20);
+        push_u16(phdr, 0);
+        push_u16(phdr, 0);
+        push_u16(phdr, 1);
+        push_u32(phdr, 0);
+        push_u32(phdr, 0);
+        push_u32(phdr, 0);
+
+        loia::Vec<loia::u8> pbag;
+        push_u16(pbag, 0);
+        push_u16(pbag, 0);
+        push_u16(pbag, 1);
+        push_u16(pbag, 0);
+        loia::Vec<loia::u8> pmod(10);
+        loia::Vec<loia::u8> pgen;
+        push_u16(pgen, 41);
+        push_u16(pgen, 0);
+        push_u16(pgen, 0);
+        push_u16(pgen, 0);
+        loia::Vec<loia::u8> inst;
+        push_padded(inst, "Inst", 20);
+        push_u16(inst, 0);
+        push_padded(inst, "EOI", 20);
+        push_u16(inst, 1);
+        loia::Vec<loia::u8> ibag;
+        push_u16(ibag, 0);
+        push_u16(ibag, 0);
+        push_u16(ibag, 2);
+        push_u16(ibag, 0);
+        loia::Vec<loia::u8> imod(10);
+        loia::Vec<loia::u8> igen;
+        push_u16(igen, 54);
+        push_u16(igen, 1);
+        push_u16(igen, 53);
+        push_u16(igen, 0);
+        push_u16(igen, 0);
+        push_u16(igen, 0);
+        loia::Vec<loia::u8> shdr;
+        push_padded(shdr, "Wave", 20);
+        push_u32(shdr, 0);
+        push_u32(shdr, 128);
+        push_u32(shdr, 0);
+        push_u32(shdr, 64);
+        push_u32(shdr, 44100);
+        shdr.push_back(60);
+        shdr.push_back(0);
+        push_u16(shdr, 0);
+        push_u16(shdr, 1);
+        for (int i = 0; i < 46; ++i) shdr.push_back(0);
+
+        loia::Vec<loia::u8> pdta_body;
+        pdta_body.append_range(make_chunk("phdr", phdr));
+        pdta_body.append_range(make_chunk("pbag", pbag));
+        pdta_body.append_range(make_chunk("pmod", pmod));
+        pdta_body.append_range(make_chunk("pgen", pgen));
+        pdta_body.append_range(make_chunk("inst", inst));
+        pdta_body.append_range(make_chunk("ibag", ibag));
+        pdta_body.append_range(make_chunk("imod", imod));
+        pdta_body.append_range(make_chunk("igen", igen));
+        pdta_body.append_range(make_chunk("shdr", shdr));
+        const auto pdta = make_list("pdta", pdta_body);
+
+        loia::Vec<loia::u8> riff_body;
+        push_fourcc(riff_body, "sfbk");
+        riff_body.append_range(info);
+        riff_body.append_range(sdta);
+        riff_body.append_range(pdta);
+        require_fs(loia::fs::write_file_bytes(minimal_sf, make_chunk("RIFF", riff_body)), "write minimal sf2");
+    }
+
+    // Load GM SoundFont + minimal bank-0 SoundFont so per-track routing can target each independently.
+    ok(host, "runtime",
+       json_obj({{"scope", "configure"}, {"soundfonts", music::json_array({path_text(paths.original_sf), path_text(minimal_sf)})}}));
+    const auto runtime = host.runtime_options();
+    REQUIRE(runtime);
+
+    const auto doc =
+        json_at(ok(host, "score_create", json_obj({{"parts", music::json_array({"piano", "violin"})}, {"measures", 1}})), "document");
+    ok(host, "score_edit",
+       edit_ops(doc, {json_obj(
+                         {{"op", "write_phrase"},
+                          {"lanes", music::json_array({json_obj({{"measure", 1}, {"staff", 1}, {"content", "C4:q D4:q E4:q F4:q"}}),
+                                                       json_obj({{"measure", 1}, {"staff", 3}, {"content", "G4:q A4:q B4:q C5:q"}})})}})}));
+
+    // P1 #1: set_mix accepts per-track soundfont and audio_mix exposes resolved soundfont/bank/program.
+    const auto replacement_name = loia::String(loia::path::filename(minimal_sf));
+    const auto original_name = loia::String(loia::path::filename(paths.original_sf));
+    ok(host, "score_edit",
+       edit_ops(doc, {json_obj(
+                         {{"op", "set_mix"}, {"tracks", music::json_array({json_obj({{"part", 1}, {"soundfont", replacement_name}})})}})}));
+    const auto mix_after = ok(host, "score_read", json_obj({{"document", doc}, {"mode", "audio_mix"}}));
+    const auto &mix_tracks = json_at(json_at(mix_after, "audio_mix"), "tracks").elements();
+    REQUIRE(mix_tracks.size() >= 2u, "{}", music::dump_json(mix_after));
+    CHECK(json_at(mix_tracks[0], "soundfont") == replacement_name, "{}", music::dump_json(mix_after));
+    CHECK(mix_tracks[0].contains("bank"));
+    CHECK(mix_tracks[0].contains("program"));
+    CHECK(json_at(mix_tracks[1], "soundfont") == original_name, "{}", music::dump_json(mix_after));
+
+    // Resetting per-track soundfont via null restores default.
+    ok(host, "score_edit",
+       edit_ops(doc, {json_obj({{"op", "set_mix"}, {"tracks", music::json_array({json_obj({{"part", 1}, {"soundfont", nullptr}})})}})}));
+    const auto mix_reset = ok(host, "score_read", json_obj({{"document", doc}, {"mode", "audio_mix"}}));
+    CHECK(json_at(json_at(json_at(mix_reset, "audio_mix"), "tracks")[0], "soundfont") == original_name, "{}", music::dump_json(mix_reset));
+
+    // Audio export propagates bank/program substitution warnings when violin (prog 40) targets sine.sf2 (only prog 0).
+    const auto run_export = [&](loia::StrView format, loia::StrView target) -> Json {
+        const auto req = music::api::decode_export(json_obj({{"document", doc}, {"format", format}, {"path", path_text(target)}}));
+        if (!req) return music::api::error_envelope(req.error());
+        Json rep;
+        const auto cur_runtime = host.runtime_options();
+        if (!cur_runtime) return music::api::error_envelope(cur_runtime.error());
+        const auto r = host.with_document(music::json_sv(doc), {}, [&](engrave::Document &document) -> music::api::Result<void> {
+            music::api::ExportTiming timing("dogfood", loia::String(target));
+            auto out = music::api::live_export(
+                document, *req, {}, [] { return false; }, music::api::ExportTiming::Clock::now(), timing, *cur_runtime);
+            if (!out) return loia::Unexpected(loia::move(out.error()));
+            rep = loia::move(*out);
+            return {};
+        });
+        return r ? rep : music::api::error_envelope(r.error());
+    };
+    ok(host, "score_edit",
+       edit_ops(doc, {json_obj(
+                         {{"op", "set_mix"}, {"tracks", music::json_array({json_obj({{"part", 2}, {"soundfont", replacement_name}})})}})}));
+    const auto wav_rep = run_export("wav", scratch.child("violin_sine.wav"));
+    REQUIRE(json_at(wav_rep, "ok") == true, "{}", music::dump_json(wav_rep));
+    const auto &wav_warnings = json_at(wav_rep, "export_warnings").elements();
+    CHECK(loia::any_of(wav_warnings.begin(), wav_warnings.end(),
+                       [](const Json &w) { return json_at(w, "code") == "AUDIO_PRESET_SUBSTITUTED"; }),
+          "{}", music::dump_json(wav_rep));
+
+    // Removing the overridden SoundFont from runtime emits AUDIO_SOUNDFONT_FALLBACK on export.
+    ok(host, "runtime", json_obj({{"scope", "configure"}, {"soundfonts", music::json_array({path_text(paths.original_sf)})}}));
+    const auto wav_fallback = run_export("wav", scratch.child("violin_fallback.wav"));
+    REQUIRE(json_at(wav_fallback, "ok") == true, "{}", music::dump_json(wav_fallback));
+    const auto &fb_warnings = json_at(wav_fallback, "export_warnings").elements();
+    CHECK(loia::any_of(fb_warnings.begin(), fb_warnings.end(),
+                       [](const Json &w) { return json_at(w, "code") == "AUDIO_SOUNDFONT_FALLBACK"; }),
+          "{}", music::dump_json(wav_fallback));
+
+    // Clearing via empty string "" resets part 2 back to original GM SoundFont (no preset/soundfont warnings).
+    ok(host, "score_edit",
+       edit_ops(doc, {json_obj({{"op", "set_mix"}, {"tracks", music::json_array({json_obj({{"part", 2}, {"soundfont", ""}})})}})}));
+    const auto wav_clean = run_export("wav", scratch.child("violin_gm.wav"));
+    REQUIRE(json_at(wav_clean, "ok") == true, "{}", music::dump_json(wav_clean));
+    const auto &clean_warnings = json_at(wav_clean, "export_warnings").elements();
+    CHECK(!loia::any_of(clean_warnings.begin(), clean_warnings.end(),
+                        [](const Json &w) {
+                            const auto c = json_at(w, "code");
+                            return c == "AUDIO_PRESET_SUBSTITUTED" || c == "AUDIO_SOUNDFONT_FALLBACK";
+                        }),
+          "{}", music::dump_json(wav_clean));
+
+    // P2 #8: MIDI export warns only when set_mix has active solo/mute on musical tracks.
+    const auto midi_clean = run_export("midi", scratch.child("clean.mid"));
+    REQUIRE(json_at(midi_clean, "ok") == true, "{}", music::dump_json(midi_clean));
+    CHECK(json_at(midi_clean, "export_warnings").empty(), "{}", music::dump_json(midi_clean));
+
+    ok(host, "score_edit",
+       edit_ops(doc, {json_obj({{"op", "set_mix"}, {"tracks", music::json_array({json_obj({{"part", 2}, {"solo", true}})})}})}));
+    const auto midi_solo = run_export("midi", scratch.child("solo.mid"));
+    REQUIRE(json_at(midi_solo, "ok") == true, "{}", music::dump_json(midi_solo));
+    const auto &midi_warnings = json_at(midi_solo, "export_warnings").elements();
+    CHECK(loia::any_of(midi_warnings.begin(), midi_warnings.end(), [](const Json &w) { return json_at(w, "code") == "MIDI_MIX_IGNORED"; }),
+          "{}", music::dump_json(midi_solo));
+}

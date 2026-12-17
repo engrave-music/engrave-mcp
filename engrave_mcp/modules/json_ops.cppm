@@ -167,11 +167,15 @@ struct OpTraits<engrave::AddSpanner> {
 
 struct WritePhraseWire {
     loia::Vec<PhraseLaneWire> lanes;
+    loia::Optional<bool> replace_tuplets;
 };
 
 template <>
 struct OpTraits<WritePhraseWire> {
-    static constexpr auto bindings = loia::make_tuple(bind_field<&WritePhraseWire::lanes>("lanes", OpFieldKind::PHRASE_LANES));
+    static constexpr auto bindings =
+        loia::make_tuple(bind_field<&WritePhraseWire::lanes>("lanes", OpFieldKind::PHRASE_LANES),
+                         bind_field<&WritePhraseWire::replace_tuplets>("replace_tuplets", OpFieldKind::BOOL, false,
+                                                                       "Remove overlapping tuplets in the written span before writing."));
 };
 
 template <>

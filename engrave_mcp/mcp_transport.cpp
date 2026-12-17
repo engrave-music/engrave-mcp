@@ -102,14 +102,15 @@ loia::String server_instructions() {
            "score_close.\n"
            "- Indexing: physical measure/staff/voice/part/note/page are 1-based; printed bar is 0 (pickup) or 1..N; ops[i] and "
            "{from_op,item} are 0-based. Offsets are exact whole-note fractions from bar start (\"0\", \"1/4\", \"3/8\").\n"
-           "- Read: score_read supports music (default; pitch_mode concert/written/both; resume via measure=next_measure), outline, "
-           "elements, properties, audio_mix, styles. score_layout: pages, boxes, lint (layout:false = source-only), drift.\n"
+           "- Read: score_read supports music (default; pitch_mode concert/written/both; resume via bar=next_bar or measure=next_measure), "
+           "outline, elements, properties, audio_mix, styles. score_layout: pages, boxes (1/1200 in), lint (layout:false = source-only), "
+           "drift.\n"
            "- Edit: score_edit runs atomic batches (expected_revision guards writes; score_checkpoint snapshots). Use write_phrase (| "
-           "spans "
-           "bars), add_lyrics, add_mark (at=point, start+end=span; scope:\"staff\" for piano; upserts unless stack:true). Keys: fifths or "
-           "\"Eb\"/\"F#m\"; colors: \"#RRGGBB\". Selectors: {measure|bar, offset?, staff?, voice?, note?|pitch?, type?, index?}.\n"
-           "- Export & runtime: score_export writes format+path or outputs[] (mix via set_mix; .png/.svg take dir or 1-page file). "
-           "runtime: overview, instruments, templates, types, type, styles, ops, configure.";
+           "spans bars; replace_tuplets:true overwrites tuplets), add_lyrics, add_mark (at=point, start+end=span; scope:\"staff\" for "
+           "piano; upserts unless stack:true). Keys: fifths or \"Eb\"/\"F#m\"; colors: \"#RRGGBB\". Selectors: {measure|bar, offset?, "
+           "staff?, voice?, note?|pitch?, type?, index?}.\n"
+           "- Export & runtime: score_export writes format+path or outputs[] (audio mix via set_mix; MIDI export is mix-independent; "
+           ".png/.svg take dir or 1-page file). runtime: overview, instruments, templates, types, type, styles, ops, configure.";
 }
 
 void add_cache_fields(Json &result) {

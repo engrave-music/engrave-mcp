@@ -368,6 +368,11 @@ Json mix_tracks_schema() {
         {"balance", balance_schema},
         {"mute", boolean_schema},
         {"solo", boolean_schema},
+        {"soundfont",
+         [] {
+             return described(any_of({asset_id_schema, text_schema, null_type_schema}),
+                              "SoundFont ID, name, or path; \"\" or null resets to default.");
+         }},
     };
     return schema_array(object_from(fields, {"part"}));
 }
@@ -603,7 +608,8 @@ Json score_layout_schema() {
         {"mode",
          [] {
              return described(enum_choices<detail::args_wire::LayoutMode>(),
-                              "pages: page/system breaks; boxes: geometry query; lint: unified lint; drift: compare to checkpoint.");
+                              "pages: page/system breaks; boxes: geometry query (1/1200 in; ÷4 for 300 DPI PNG); lint: unified lint; "
+                              "drift: compare to checkpoint.");
          }},
         {"excerpt", [] { return described(text_schema(), "Excerpt ID (omit for master)."); }},
         {"query", [] { return described(query_schema(), "boxes: element filter."); }},
@@ -649,7 +655,8 @@ Json export_options_schema() {
             if (!props.contains(key)) loia::panic("missing export option schema");
         }
     }
-    return described(object_of(loia::move(props), make_array()), "Format-specific options. Configure audio mix via score_edit(set_mix).");
+    return described(object_of(loia::move(props), make_array()),
+                     "Format-specific options. Audio mix uses score_edit(set_mix); MIDI export is mix-independent (ignores solo/mute).");
 }
 
 Json export_output_item_schema() {
@@ -810,7 +817,9 @@ Json declared_tools() {
          "Use {from_op,item} (0-based) for earlier creations.",
          edit_schema, false, true},
         {"score_checkpoint", "Save, restore, drop or list named in-memory snapshots.", checkpoint_schema, false, true},
-        {"score_export", "Write one or batch outputs (score, PDF/PNG/SVG, audio, positions). PNG/SVG take a directory or single-page file.",
+        {"score_export",
+         "Write one or batch outputs (score, PDF/PNG/SVG, audio, positions). PNG/SVG take a directory or single-page file. MIDI export "
+         "is mix-independent (ignores set_mix solo/mute).",
          score_export_schema, false, true},
         {"score_close", "Release this document and its checkpoints.", score_close_schema, false, true},
         {"runtime",

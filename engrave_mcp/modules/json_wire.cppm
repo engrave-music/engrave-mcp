@@ -300,6 +300,7 @@ struct MixTrackWire {
     loia::Optional<f64> balance{};
     loia::Optional<bool> mute{};
     loia::Optional<bool> solo{};
+    loia::Optional<AssetSelectorWire> soundfont{};
 };
 
 struct PhraseLaneWire {
@@ -1089,7 +1090,7 @@ struct JsonEnum<engrave::DriftKind> {
 template <>
 struct JsonEnum<engrave::LintRule> {
     using K = engrave::LintRule;
-    static constexpr Array<Pair<StrView, K>, 7> table{{
+    static constexpr Array<Pair<StrView, K>, 11> table{{
         {"visible_rest_in_empty_voice", K::VISIBLE_REST_IN_EMPTY_VOICE},
         {"chord_symbol_unparsed", K::CHORD_SYMBOL_UNPARSED},
         {"chord_symbol_duplicate", K::CHORD_SYMBOL_DUPLICATE},
@@ -1097,6 +1098,10 @@ struct JsonEnum<engrave::LintRule> {
         {"one_bar_system", K::ONE_BAR_SYSTEM},
         {"dynamic_hairpin_collision", K::DYNAMIC_HAIRPIN_COLLISION},
         {"lyric_crowding", K::LYRIC_CROWDING},
+        {"lyric_on_tied_note", K::LYRIC_ON_TIED_NOTE},
+        {"lyric_hyphen_barline_collision", K::LYRIC_HYPHEN_BARLINE_COLLISION},
+        {"tuplet_articulation_collision", K::TUPLET_ARTICULATION_COLLISION},
+        {"inter_system_proximity", K::INTER_SYSTEM_PROXIMITY},
     }};
 };
 
@@ -1216,6 +1221,26 @@ struct JsonMeta<music::api::MixTrackWire> {
     static constexpr auto fields =
         json_fields(json_field(&T::instrument_id, json_max_chars(music::api::text_max_chars)),
                     json_field(&T::volume_db, json_range(-120.0, 24.0)), json_field(&T::balance, json_range(-1.0, 1.0)));
+
+    static inline bool validate(const T &v, JsonDecodeError &err) {
+        if (v.soundfont.has_value()) {
+            if (const auto *name = loia::get_if<loia::String>(&*v.soundfont)) {
+                if (music::utf8_exceeds_length(name->view(), music::api::text_max_chars)) {
+                    err.code = JsonErrorCode::ConstraintViolated;
+                    err.path.assign("soundfont");
+                    err.detail.assign("text too long; expected at most 4096 Unicode characters");
+                    return false;
+                }
+                if (name->contains('\0')) {
+                    err.code = JsonErrorCode::ConstraintViolated;
+                    err.path.assign("soundfont");
+                    err.detail.assign("invalid asset; expected a name or path without NUL");
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
 };
 
 template <>

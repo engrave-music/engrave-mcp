@@ -101,6 +101,7 @@ struct ElementInfoWire {
     loia::Vec<engrave::ElementId> links{};
     loia::Optional<LayoutBoxWire> box{};
     loia::Vec<engrave::PropertyRead> props{};
+    bool visible = true;
 };
 
 struct QueryResultWire {
@@ -404,7 +405,30 @@ Json encode(const engrave::Value &v) {
         v);
 }
 
-Json encode(const engrave::PropertyRead &p) { return loia::to_json_dom(p); }
+namespace {
+engrave::PropertyRead format_property_read(const engrave::PropertyRead &p) {
+    if (p.name == "syllabic") {
+        if (const auto *n = loia::get_if<i64>(&p.value)) {
+            loia::StrView token;
+            switch (*n) {
+                case 0: token = "single"; break;
+                case 1: token = "begin"; break;
+                case 2: token = "end"; break;
+                case 3: token = "middle"; break;
+                default: break;
+            }
+            if (!token.empty()) {
+                engrave::PropertyRead copy = p;
+                copy.value = engrave::Value{loia::String(token)};
+                return copy;
+            }
+        }
+    }
+    return p;
+}
+} // namespace
+
+Json encode(const engrave::PropertyRead &p) { return loia::to_json_dom(format_property_read(p)); }
 
 Json encode(const engrave::StyleRead &s) { return loia::to_json_dom(s); }
 
@@ -480,6 +504,9 @@ Json encode(const engrave::QueryResult &q) {
     for (const auto &e : q.elements) {
         loia::Optional<json_wire::LayoutBoxWire> box;
         if (const auto &b = e.box) box = json_wire::LayoutBoxWire{static_cast<i64>(b->page) + 1, b->x, b->y, b->width, b->height};
+        loia::Vec<engrave::PropertyRead> props;
+        props.reserve(e.props.size());
+        for (const auto &p : e.props) props.push_back(format_property_read(p));
         wire.elements.push_back({
             .id = e.id,
             .type = e.type,
@@ -495,7 +522,8 @@ Json encode(const engrave::QueryResult &q) {
             .parent = e.parent,
             .links = e.links,
             .box = box,
-            .props = e.props,
+            .props = loia::move(props),
+            .visible = e.visible,
         });
     }
     return loia::to_json_dom(wire);
@@ -518,6 +546,10 @@ Json encode(const engrave::LintFinding &f) {
                          {"elements", loia::to_json_dom(f.elements)},
                          {"message", f.message}});
     if (f.end) json_set(out, "end", encode(*f.end));
+    if (f.gap_sp) json_set(out, "gap_sp", *f.gap_sp);
+    if (f.threshold_sp) json_set(out, "threshold_sp", *f.threshold_sp);
+    if (f.page && *f.page >= 0) json_set(out, "page", static_cast<i64>(*f.page) + 1);
+    if (f.system && *f.system >= 0) json_set(out, "system", static_cast<i64>(*f.system) + 1);
     return out;
 }
 
@@ -592,6 +624,9 @@ Json encode(engrave::AudioTracks tracks) {
         json_set(j, "part_name", t.part_name);
         json_set(j, "instrument_name", t.instrument_name);
         json_set(j, "mix", mix_json(t.mix.volume_db, t.mix.balance, t.mix.mute, t.mix.solo));
+        if (t.soundfont) json_set(j, "soundfont", *t.soundfont);
+        if (t.bank) json_set(j, "bank", *t.bank);
+        if (t.program) json_set(j, "program", *t.program);
         json_push(list, loia::move(j));
     }
     const auto &m = tracks.master;
@@ -604,6 +639,12 @@ Json encode(const engrave::DocumentMix &mix, const engrave::AudioTracks &tracks)
         const auto info = loia::find_if(tracks.tracks.begin(), tracks.tracks.end(), [&](const auto &i) { return i.ref == t.track; });
         Json j = track_json(t.track, info == tracks.tracks.end() ? -1 : info->part);
         json_merge(j, mix_json(t.gain_db, t.pan, t.mute, t.solo));
+        const auto &resolved_sf = (info != tracks.tracks.end() && info->soundfont) ? info->soundfont : t.soundfont;
+        const auto &resolved_bank = t.bank ? t.bank : (info != tracks.tracks.end() ? info->bank : loia::Optional<i32>{});
+        const auto &resolved_program = t.program ? t.program : (info != tracks.tracks.end() ? info->program : loia::Optional<i32>{});
+        if (resolved_sf) json_set(j, "soundfont", *resolved_sf);
+        if (resolved_bank) json_set(j, "bank", *resolved_bank);
+        if (resolved_program) json_set(j, "program", *resolved_program);
         json_push(list, loia::move(j));
     }
     const auto &m = mix.master;
@@ -613,7 +654,35 @@ Json encode(const engrave::DocumentMix &mix, const engrave::AudioTracks &tracks)
                      {"reverb_send", mix.reverb_send}});
 }
 
-Json encode(const engrave::TypeInfo &t) { return loia::to_json_dom(t); }
+Json encode(const engrave::TypeInfo &t) {
+    bool needs_enrich = false;
+    for (const auto &p : t.props) {
+        if (p.name == "syllabic" || p.name == "no") {
+            needs_enrich = true;
+            break;
+        }
+    }
+    if (!needs_enrich) return loia::to_json_dom(t);
+    engrave::TypeInfo copy = t;
+    loia::Optional<engrave::PropInfo> verse_alias;
+    bool has_verse = false;
+    for (auto &p : copy.props) {
+        if (p.name == "syllabic" && p.enum_tokens.empty()) {
+            p.enum_tokens = loia::Vec<loia::String>::of("single", "begin", "end", "middle");
+        } else if (p.name == "no") {
+            verse_alias = p;
+            verse_alias->name = "verse";
+        } else if (p.name == "verse") {
+            has_verse = true;
+        }
+    }
+    if (verse_alias && !has_verse) {
+        copy.props.push_back(loia::move(*verse_alias));
+        loia::sort(copy.props.begin(), copy.props.end(),
+                   [](const engrave::PropInfo &a, const engrave::PropInfo &b) noexcept { return a.name < b.name; });
+    }
+    return loia::to_json_dom(copy);
+}
 
 Json encode(const engrave::StyleInfo &s) { return loia::to_json_dom(s); }
 
@@ -672,20 +741,26 @@ HostError api_error(const engrave::Error &e) {
         range = engrave::IndexRange{static_cast<Kind>(p.kind), p.index, p.count};
     }
     if (range) {
+        loia::StrView lane_prefix;
+        if (e.message.starts_with("lane ")) {
+            if (const auto colon = e.message.find(": ")) lane_prefix = e.message.view().substr(0, *colon + 2);
+        }
         const auto index = static_cast<i64>(range->index) + 1;
         switch (range->kind) {
             case Kind::MEASURE:
             case Kind::STAFF:
             case Kind::VOICE: {
                 const loia::StrView noun = range->kind == Kind::MEASURE ? "measure" : range->kind == Kind::STAFF ? "staff" : "voice";
-                message =
-                    loia::format("{}: the score has no {} {} ({} available)", field ? field->view() : noun, noun, index, range->count);
+                message = loia::format("{}{}: the score has no {} {} ({} available)", lane_prefix, field ? field->view() : noun, noun,
+                                       index, range->count);
                 break;
             }
-            case Kind::PAGE: message = loia::format("page {} is outside the score ({} available)", index, range->count); break;
-            case Kind::NOTE: message = loia::format("note (1-based) must be in 1..{}", range->count); break;
+            case Kind::PAGE:
+                message = loia::format("{}page {} is outside the score ({} available)", lane_prefix, index, range->count);
+                break;
+            case Kind::NOTE: message = loia::format("{}note (1-based) must be in 1..{}", lane_prefix, range->count); break;
             case Kind::ELEMENT:
-                message = loia::format("no matching element at index {} (1-based, {} available)", index, range->count);
+                message = loia::format("{}no matching element at index {} (1-based, {} available)", lane_prefix, index, range->count);
                 break;
         }
     } else if (e.reason == engrave::Reason::NOTE_SELECTOR_REQUIRED) {

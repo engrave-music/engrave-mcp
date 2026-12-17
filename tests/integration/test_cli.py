@@ -105,7 +105,7 @@ async def phrase_session(binary, resources, env):
             response = await session.call_tool(
                 "score_read", {"document": document, "count": 1, "include_ids": True, "format": "events"}
             )
-            assert response.content[0].text.startswith("bars 1-1")
+            assert response.content[0].text.startswith("bar 1 (")
             assert response.structured_content["measures"][0]["voices"][0]["events"][0]["notes"][0]["id"]
 
 

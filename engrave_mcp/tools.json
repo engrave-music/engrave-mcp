@@ -441,7 +441,7 @@
           "type": "boolean"
         },
         "mode": {
-          "description": "pages: page/system breaks; boxes: geometry query; lint: unified lint; drift: compare to checkpoint.",
+          "description": "pages: page/system breaks; boxes: geometry query (1/1200 in; ÷4 for 300 DPI PNG); lint: unified lint; drift: compare to checkpoint.",
           "enum": [
             "pages",
             "boxes",
@@ -915,6 +915,10 @@
                   },
                   "op": {
                     "const": "write_phrase"
+                  },
+                  "replace_tuplets": {
+                    "description": "Remove overlapping tuplets in the written span before writing.",
+                    "type": "boolean"
                   }
                 },
                 "required": [
@@ -1583,6 +1587,21 @@
                         "solo": {
                           "type": "boolean"
                         },
+                        "soundfont": {
+                          "anyOf": [
+                            {
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "SoundFont ID, name, or path; \"\" or null resets to default."
+                        },
                         "volume_db": {
                           "maximum": 24,
                           "minimum": -120,
@@ -1790,12 +1809,12 @@
       "openWorldHint": false,
       "readOnlyHint": false
     },
-    "description": "Write one or batch outputs (score, PDF/PNG/SVG, audio, positions). PNG/SVG take a directory or single-page file.",
+    "description": "Write one or batch outputs (score, PDF/PNG/SVG, audio, positions). PNG/SVG take a directory or single-page file. MIDI export is mix-independent (ignores set_mix solo/mute).",
     "inputSchema": {
       "$defs": {
         "export_options": {
           "additionalProperties": false,
-          "description": "Format-specific options. Configure audio mix via score_edit(set_mix).",
+          "description": "Format-specific options. Audio mix uses score_edit(set_mix); MIDI export is mix-independent (ignores solo/mute).",
           "properties": {
             "background": {
               "description": "pdf/svg/png: draw page background.",

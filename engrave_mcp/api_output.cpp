@@ -713,6 +713,20 @@ Result<void> stage_non_audio(ExportContext &context, engrave::Document &document
         }
         timing.add("engine_call", start);
         context.warnings = loia::move(output->warnings);
+        if (options.format == engrave::Format::MIDI) {
+            if (auto mix = document.audio_mix(options.score)) {
+                const bool has_solo_or_mute = mix->master.mute || mix->master.solo ||
+                                              loia::any_of(mix->tracks.begin(), mix->tracks.end(), [](const engrave::TrackMix &t) {
+                                                  return !t.track.chord_symbols && (t.mute || t.solo);
+                                              });
+                if (has_solo_or_mute) {
+                    engrave::ExportWarning w;
+                    w.code = "MIDI_MIX_IGNORED";
+                    w.message = "MIDI export includes all parts and ignores set_mix solo/mute settings.";
+                    context.warnings.push_back(loia::move(w));
+                }
+            }
+        }
         context.archive = loia::move(output->archive);
         const char *mime = "audio/midi";
         switch (options.format) {
@@ -927,6 +941,11 @@ const char *audio_mime(engrave::AudioFormat format) {
     LOIA_DEBUG_ASSERT(false);
     loia::unreachable();
 }
+
+void append_audio_warnings(loia::Vec<engrave::ExportWarning> &out, const engrave::AudioRenderResult &audio) {
+    if (auto warning = audio.clipping_warning()) out.push_back(loia::move(*warning));
+    for (const auto &w : audio.warnings) out.push_back(w);
+}
 } // namespace
 
 struct PreparedAudioExport::State {
@@ -1006,7 +1025,7 @@ Result<Json> finish_audio_export(PreparedAudioExport prepared, FnRef<bool()> can
     }
     timing.add("engine_call", start);
     if (auto ok = context.check_artifact_path(context.destination); !ok) return context.fail(loia::move(ok.error()), cancelled);
-    if (auto warning = audio->clipping_warning()) context.warnings.push_back(loia::move(*warning));
+    append_audio_warnings(context.warnings, *audio);
     context.staged.push_back({path, {state->mime, context.destination, audio->bytes}});
     return context.publish(state->source_revision, cancelled, timing, begin_publication, visible_paths);
 }
@@ -1104,7 +1123,7 @@ Result<PreparedBatchExport> prepare_batch_export(engrave::Document &document, co
                 }
                 timing.add("engine_call", run_start);
                 if (auto ok = ctx->check_artifact_path(ctx->destination); !ok) return ctx->fail(loia::move(ok.error()), cancelled);
-                if (auto warning = audio->clipping_warning()) ctx->warnings.push_back(loia::move(*warning));
+                append_audio_warnings(ctx->warnings, *audio);
                 ctx->staged.push_back({staged_path, {mime, ctx->destination, audio->bytes}});
             }
         }
@@ -1135,7 +1154,7 @@ Result<Json> finish_batch_export(PreparedBatchExport prepared, FnRef<bool()> can
         }
         timing.add("engine_call", start);
         if (auto ok = ctx.check_artifact_path(ctx.destination); !ok) return ctx.fail(loia::move(ok.error()), cancelled);
-        if (auto warning = audio->clipping_warning()) ctx.warnings.push_back(loia::move(*warning));
+        append_audio_warnings(ctx.warnings, *audio);
         ctx.staged.push_back({staged_path, {state->pending_audio_mime, ctx.destination, audio->bytes}});
     }
     return publish_batch_contexts(state->contexts, state->source_revision, state->publication_frame, state->limits, state->submitted,
