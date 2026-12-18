@@ -177,6 +177,13 @@ class ReleaseTest(unittest.TestCase):
         )
         self.assertIn("--profile dist --max-disk-cache-mb 2048 --shutdown prune-cache", package)
         self.assertIn("needs: [validate, package]", package)
+        self.assertIn("smoke-音符-test", package)
+        self.assertIn("test_mcp_smoke.py --zero-config", package)
+        self.assertIn("debug-symbols-${{ matrix.platform }}", package)
+        self.assertIn("SHA256SUMS.txt", package)
+        self.assertIn("actions/attest-build-provenance", package)
+        self.assertIn("engine_sha:", validate)
+        self.assertIn("Corresponding Source (GPLv3 §6)", package)
 
     def test_release_workflow_yaml(self):
         workflow = ROOT / ".github/workflows/release.yml"
@@ -192,7 +199,10 @@ class ReleaseTest(unittest.TestCase):
             self.assertEqual(spec["permissions"], {"contents": "read"})
             for name, job in spec["jobs"].items():
                 if name == "publish":
-                    self.assertEqual(job.get("permissions"), {"contents": "write"})
+                    self.assertEqual(
+                        job.get("permissions"),
+                        {"contents": "write", "id-token": "write", "attestations": "write"},
+                    )
                     self.assertIn("is_release == 'true'", str(job.get("if", "")))
                 elif name == "validate":
                     self.assertEqual(job["permissions"], {"contents": "read", "actions": "read"})

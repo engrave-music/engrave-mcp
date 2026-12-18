@@ -28,6 +28,7 @@ jobs:
       release_tag: ${{ steps.release.outputs.release_tag }}
       is_release: ${{ steps.release.outputs.is_release }}
       prerelease: ${{ steps.release.outputs.prerelease }}
+      engine_sha: ${{ steps.release.outputs.engine_sha }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -85,11 +86,13 @@ jobs:
             is_release=false
             prerelease=true
           fi
+          engine_sha=$(git -C vendor/engrave rev-parse HEAD)
           {
             printf 'version=%s\n' "$(jq -r '.version' <<< "$metadata")"
             printf 'release_tag=%s\n' "$release_tag"
             printf 'is_release=%s\n' "$is_release"
             printf 'prerelease=%s\n' "$prerelease"
+            printf 'engine_sha=%s\n' "$engine_sha"
           } >> "$GITHUB_OUTPUT"
 
   package:
@@ -205,9 +208,16 @@ jobs:
           $binary = Join-Path $bundle $env:EXECUTABLE
           pixi run --locked python "scripts/$env:PACKAGER" --binary "$env:BUILD_DIR/$env:EXECUTABLE" --soundfont $env:SOUNDFONT --output $bundle
 
+          $symbolsDir = Join-Path $env:STAGING_DIR 'debug-symbols'
+          New-Item -ItemType Directory -Path $symbolsDir -Force | Out-Null
+          Copy-Item -LiteralPath "$env:BUILD_DIR/$env:EXECUTABLE" -Destination (Join-Path $symbolsDir "$env:BUNDLE_NAME.unstripped")
+          if (Test-Path -LiteralPath "$env:BUILD_DIR/engrave-mcp.pdb" -PathType Leaf) {
+            Copy-Item -LiteralPath "$env:BUILD_DIR/engrave-mcp.pdb" -Destination (Join-Path $symbolsDir "$env:BUNDLE_NAME.pdb")
+          }
+
           & $py scripts/release_archive.py check-tag --binary $binary --clean-env
           & $py vendor/engrave/tools/install_assets.py "$bundle/assets" --verify
-          foreach ($notice in @('freetype/FTL.TXT', 'engine-THIRD_PARTY_NOTICES.md', 'deps/cairo/COPYING', 'deps/fluidsynth/LICENSE', 'deps/libpng/LICENSE', 'deps/loia/LICENSE', 'deps/pixman/COPYING', 'deps/stb_vorbis/LICENSE', 'deps/zlib/LICENSE')) {
+          foreach ($notice in @('LICENSE', 'NOTICE', 'LLVM_LICENSE.txt', 'MINGW_W64_COPYING.txt', 'freetype/FTL.TXT', 'engine-LICENSE.txt', 'engine-NOTICE', 'engine-THIRD_PARTY_NOTICES.md', 'deps/cairo/COPYING', 'deps/fluidsynth/LICENSE', 'deps/libpng/LICENSE', 'deps/loia/LICENSE', 'deps/pixman/COPYING', 'deps/stb_vorbis/LICENSE', 'deps/zlib/LICENSE')) {
             if (!(Test-Path -LiteralPath "$bundle/licenses/$notice" -PathType Leaf)) {
               throw "Missing packaged license notice: $notice"
             }
@@ -223,7 +233,7 @@ jobs:
           $archive = Join-Path $env:STAGING_DIR "$env:BUNDLE_NAME.$env:ARCHIVE_FORMAT"
           & $py scripts/release_archive.py pack --source $bundle --output $archive --format $env:ARCHIVE_FORMAT
 
-          $unpacked = Join-Path $env:STAGING_DIR 'unpacked'
+          $unpacked = Join-Path $env:STAGING_DIR 'smoke-音符-test'
           New-Item -ItemType Directory -Path $unpacked | Out-Null
           if ($env:ARCHIVE_FORMAT -eq 'zip') {
             Expand-Archive -LiteralPath $archive -DestinationPath $unpacked
@@ -235,10 +245,10 @@ jobs:
           & $py scripts/release_archive.py check-tag --binary $unpackedBinary --clean-env
           $env:ENGRAVE_MCP_CLEAN_ENV = '1'
           $env:ENGRAVE_MCP_BINARY = $unpackedBinary
-          $env:ENGRAVE_MCP_SOUNDFONT = Join-Path $unpackedBundle 'soundfonts/FluidR3Mono_GM.sf3'
-          $env:ENGRAVE_MCP_OUTPUT = Join-Path $env:STAGING_DIR 'smoke'
+          $env:ENGRAVE_MCP_OUTPUT = Join-Path $env:STAGING_DIR 'smoke-音符-out'
+          Remove-Item Env:ENGRAVE_MCP_SOUNDFONT -ErrorAction SilentlyContinue
           Remove-Item Env:ENGRAVE_MCP_RESOURCES -ErrorAction SilentlyContinue
-          & $py tests/integration/test_mcp_smoke.py
+          & $py tests/integration/test_mcp_smoke.py --zero-config
 
       - name: Upload release archive
         uses: actions/upload-artifact@v7
@@ -249,6 +259,14 @@ jobs:
           compression-level: 0
           retention-days: 14
 
+      - name: Upload debug symbols
+        uses: actions/upload-artifact@v7
+        with:
+          name: debug-symbols-${{ matrix.platform }}
+          path: ${{ runner.temp }}/release/debug-symbols/
+          if-no-files-found: error
+          retention-days: 14
+
   publish:
     needs: [validate, package]
     if: github.event_name == 'push' && github.ref_type == 'tag' && needs.validate.outputs.is_release == 'true'
@@ -256,10 +274,14 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     env:
       RELEASE_TAG: ${{ needs.validate.outputs.release_tag }}
+      ENGINE_SHA: ${{ needs.validate.outputs.engine_sha }}
       WINDOWS_ARCHIVE: dist/engrave-mcp-${{ needs.validate.outputs.release_tag }}-windows-x86_64.zip
       LINUX_ARCHIVE: dist/engrave-mcp-${{ needs.validate.outputs.release_tag }}-linux-x86_64.tar.gz
+      CHECKSUMS_FILE: dist/SHA256SUMS.txt
     steps:
       - name: Download Windows archive
         uses: actions/download-artifact@v8
@@ -272,6 +294,23 @@ jobs:
         with:
           name: release-linux-x86_64
           path: dist/
+
+      - name: Generate SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          (
+            cd dist
+            sha256sum "$(basename "$WINDOWS_ARCHIVE")" "$(basename "$LINUX_ARCHIVE")" > SHA256SUMS.txt
+            sha256sum -c SHA256SUMS.txt
+          )
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            ${{ env.WINDOWS_ARCHIVE }}
+            ${{ env.LINUX_ARCHIVE }}
 
       - name: Verify tag target commit
         shell: bash
@@ -298,12 +337,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PRERELEASE: ${{ needs.validate.outputs.prerelease }}
           RELEASE_NOTES: |
-            engrave-mcp is licensed under GPL-3.0-only and bundles FluidR3Mono_GM.sf3 (MIT).
+            `engrave-mcp` is licensed under `GPL-3.0-only` and bundles `FluidR3Mono_GM.sf3` (MIT).
 
-            Builds are available for Windows x86_64 and Linux x86_64 (Ubuntu 24.04 glibc baseline).
-            On Windows 10/11, all third-party C/C++ libraries and the C++ runtime are statically linked, so no Visual C++ Redistributable installation is required.
+            ### Corresponding Source (GPLv3 §6)
+            - `engrave-mcp`: tag `${{ needs.validate.outputs.release_tag }}` (commit `${{ github.sha }}`) — https://github.com/${{ github.repository }}/tree/${{ github.sha }}
+            - `vendor/engrave`: commit `${{ needs.validate.outputs.engine_sha }}` — https://github.com/engrave-music/engrave/tree/${{ needs.validate.outputs.engine_sha }}
+
+            ### Platform Notes & Integrity
+            - **Windows x86_64** (`.zip`): Windows 10/11; all third-party C/C++ libraries and toolchain runtimes are statically linked (no Visual C++ Redistributable required).
+            - **Linux x86_64** (`.tar.gz`): built with the hermetic `xclang` toolchain (glibc 2.17 sysroot) and packaged/validated on Ubuntu 24.04 (glibc 2.39 baseline); see `manifest.json` inside the archive for exact required `GLIBC_*` symbol versions.
+            - Verify downloads against `SHA256SUMS.txt` or with GitHub build provenance attestations (`gh attestation verify`).
         run: |
           set -euo pipefail
           args=(--verify-tag --title "engrave-mcp $RELEASE_TAG" --notes "$RELEASE_NOTES" --generate-notes)
           if [[ "$PRERELEASE" == 'true' ]]; then args+=(--prerelease); fi
-          gh release create "$RELEASE_TAG" "${args[@]}" "$WINDOWS_ARCHIVE" "$LINUX_ARCHIVE"
+          gh release create "$RELEASE_TAG" "${args[@]}" "$WINDOWS_ARCHIVE" "$LINUX_ARCHIVE" "$CHECKSUMS_FILE"

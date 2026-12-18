@@ -1,12 +1,3 @@
-engrave-mcp: an MCP host for the engrave music engraving library
-Copyright (C) 2026 Locietta
-
-This program is free software: you can redistribute it and/or modify it under
-the terms of the GNU General Public License version 3 only, as published by the
-Free Software Foundation (SPDX: GPL-3.0-only).
-
-Third-party notices are in licenses/.
-
                     GNU GENERAL PUBLIC LICENSE
                        Version 3, 29 June 2007
 

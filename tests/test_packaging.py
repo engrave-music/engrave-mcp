@@ -12,7 +12,12 @@ from _package_common import (  # noqa: E402
     collect_package_notices,
     validate_soundfont,
 )
-from package_linux import is_host_runtime, parse_ldd, validate_host_only_dependencies  # noqa: E402
+from package_linux import (  # noqa: E402
+    is_host_runtime,
+    parse_glibc_symbol_versions,
+    parse_ldd,
+    validate_host_only_dependencies,
+)
 from package_windows import is_msvc_runtime_dll  # noqa: E402
 
 
@@ -30,7 +35,11 @@ class StaticNoticeTests(unittest.TestCase):
         self.assertTrue(
             {
                 "LICENSE",
+                "NOTICE",
+                "LLVM_LICENSE.txt",
+                "MINGW_W64_COPYING.txt",
                 "engine-LICENSE.txt",
+                "engine-NOTICE",
                 "FluidR3Mono_License.md",
                 "freetype/FTL.TXT",
                 "deps/loia/LICENSE",
@@ -79,6 +88,13 @@ class StaticNoticeTests(unittest.TestCase):
             engine = Path(temporary) / "engrave"
             write_fixture(engine / "LICENSE-unrelated", "not the engine license")
             with self.assertRaisesRegex(RuntimeError, r"Missing required package notice: .*LICENSE\.txt"):
+                collect_package_notices(ROOT, engine)
+
+    def test_requires_engine_notice(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            engine = Path(temporary) / "engrave"
+            write_fixture(engine / "LICENSE.txt", "gplv3")
+            with self.assertRaisesRegex(RuntimeError, r"Missing required package notice: .*NOTICE"):
                 collect_package_notices(ROOT, engine)
 
     def test_soundfont_validation(self):
@@ -134,6 +150,42 @@ class NativeDependencyCheckTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(RuntimeError, r"Unexpected non-glibc dependency.*libcairo\.so\.2"):
             validate_host_only_dependencies(bad_entries, Path("engrave-mcp"))
+
+    def test_linux_glibc_symbol_version_parsing(self):
+        readelf_sample = "\n".join(
+            [
+                "Version needs section '.gnu.version_r' contains 2 entries:",
+                "  000000: Version: 1  File: libm.so.6  Cnt: 2",
+                "  0x0010:   Name: GLIBC_2.2.5  Flags: none  Version: 3",
+                "  0x0020:   Name: GLIBC_2.17  Flags: none  Version: 4",
+                "  0x0030: Version: 1  File: libc.so.6  Cnt: 3",
+                "  0x0040:   Name: GLIBC_2.14  Flags: none  Version: 5",
+                "  0x0050:   Name: GLIBC_2.3.2  Flags: none  Version: 6",
+                "  0x0060:   Name: GLIBC_2.2.5  Flags: none  Version: 2",
+            ]
+        )
+        parsed = parse_glibc_symbol_versions(readelf_sample, Path("engrave-mcp"))
+        self.assertEqual(parsed["max_required_glibc"], "2.17")
+        self.assertEqual(
+            parsed["required_glibc_symbols"],
+            ["GLIBC_2.2.5", "GLIBC_2.3.2", "GLIBC_2.14", "GLIBC_2.17"],
+        )
+
+        objdump_sample = "\n".join(
+            [
+                "Version References:",
+                "  required from libc.so.6:",
+                "    0x09691a75 0x00 02 GLIBC_2.2.5",
+                "    0x0d696917 0x00 04 GLIBC_2.17",
+            ]
+        )
+        self.assertEqual(
+            parse_glibc_symbol_versions(objdump_sample, Path("engrave-mcp")),
+            {"max_required_glibc": "2.17", "required_glibc_symbols": ["GLIBC_2.2.5", "GLIBC_2.17"]},
+        )
+
+        with self.assertRaisesRegex(RuntimeError, r"No GLIBC_\* symbol version requirements"):
+            parse_glibc_symbol_versions("Version needs section is empty", Path("engrave-mcp"))
 
 
 if __name__ == "__main__":

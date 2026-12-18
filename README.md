@@ -49,6 +49,139 @@ above 5.00 or prior to 4.60. MSCZ and MusicXML inputs with embedded images are r
 The default MSCZ writer emits 5.00 format; a bounded 4.70 writer targeting MuseScore 4.7.0–4.7.6
 is available for MuseScore 4.x interop where the score stays inside its documented subset.
 
+## Install (`v0.1.0` Preview)
+
+Prebuilt archives for **Windows x64** and **Linux x64** are published on
+[GitHub Releases](https://github.com/engrave-music/engrave-mcp/releases).
+
+Each archive is self-contained and runs with **zero CLI flags**: it bundles the
+native `engrave-mcp` binary, sibling `assets/` (notation fonts, templates, and
+instrument catalogs), `soundfonts/FluidR3Mono_GM.sf3` (MIT), and `licenses/`.
+When started without flags, the server automatically discovers its sibling
+`assets/` directory and loads `soundfonts/FluidR3Mono_GM.sf3`.
+
+### Windows x64
+
+1. Download `engrave-mcp-v0.1.0-windows-x86_64.zip` (and optionally `SHA256SUMS.txt`) from
+   [GitHub Releases](https://github.com/engrave-music/engrave-mcp/releases).
+2. Extract the archive to a permanent folder, for example `C:\Tools\engrave-mcp\`:
+   ```powershell
+   Expand-Archive -LiteralPath engrave-mcp-v0.1.0-windows-x86_64.zip -DestinationPath C:\Tools\
+   ```
+3. Verify the binary starts:
+   ```powershell
+   C:\Tools\engrave-mcp-v0.1.0-windows-x86_64\engrave-mcp.exe --version
+   ```
+
+On Windows 10/11, all third-party C/C++ libraries and toolchain runtimes are
+statically linked; the binary imports only built-in Windows system and Universal
+CRT DLLs (no Visual C++ Redistributable installation required).
+
+### Linux x64
+
+1. Download `engrave-mcp-v0.1.0-linux-x86_64.tar.gz` (and optionally `SHA256SUMS.txt`) from
+   [GitHub Releases](https://github.com/engrave-music/engrave-mcp/releases).
+2. Extract the archive to a permanent directory, for example `~/.local/share/engrave-mcp/`:
+   ```bash
+   mkdir -p ~/.local/share/engrave-mcp
+   tar -xzf engrave-mcp-v0.1.0-linux-x86_64.tar.gz -C ~/.local/share/engrave-mcp
+   ~/.local/share/engrave-mcp/engrave-mcp-v0.1.0-linux-x86_64/engrave-mcp --version
+   ```
+
+- **glibc compatibility**: Release builds are compiled with the hermetic `xclang`
+  toolchain against its glibc 2.17 sysroot and packaged/validated on **Ubuntu 24.04
+  (glibc 2.39+)**. Check `manifest.json` inside the archive for the exact maximum
+  required `GLIBC_*` symbol version and packaging host baseline.
+- **System & CJK fonts on Linux**: Music notation fonts are bundled in `assets/`.
+  For general text, lyrics, and CJK titles on minimal Linux environments, install
+  OS font packages (such as `fonts-dejavu-core` or `fonts-noto-cjk`) or register
+  additional `.ttf`/`.otf` files at runtime via
+  `runtime(scope: "configure", add_font: "/path/to/font.ttf")`.
+
+## MCP Client Setup
+
+Register the extracted executable with an absolute path and **no extra arguments**
+(pass `--soundfont /path/to/custom.sf2` only if you want to override the bundled
+`FluidR3Mono_GM.sf3`).
+
+### Claude Desktop
+
+Add `engrave` to `claude_desktop_config.json`
+(`%APPDATA%\Claude\claude_desktop_config.json` on Windows,
+`~/.config/Claude/claude_desktop_config.json` on Linux):
+
+- **Windows**:
+  ```json
+  {
+    "mcpServers": {
+      "engrave": {
+        "command": "C:/Tools/engrave-mcp-v0.1.0-windows-x86_64/engrave-mcp.exe"
+      }
+    }
+  }
+  ```
+- **Linux**:
+  ```json
+  {
+    "mcpServers": {
+      "engrave": {
+        "command": "/home/<user>/.local/share/engrave-mcp/engrave-mcp-v0.1.0-linux-x86_64/engrave-mcp"
+      }
+    }
+  }
+  ```
+
+### Claude Code
+
+- **Windows (PowerShell)**:
+  ```powershell
+  claude mcp add engrave -- C:\Tools\engrave-mcp-v0.1.0-windows-x86_64\engrave-mcp.exe
+  ```
+- **Linux**:
+  ```bash
+  claude mcp add engrave -- "$HOME/.local/share/engrave-mcp/engrave-mcp-v0.1.0-linux-x86_64/engrave-mcp"
+  ```
+
+### Cursor
+
+Add `engrave` to `<project>/.cursor/mcp.json` (or `~/.cursor/mcp.json` globally):
+
+- **Windows**:
+  ```json
+  {
+    "mcpServers": {
+      "engrave": {
+        "command": "C:/Tools/engrave-mcp-v0.1.0-windows-x86_64/engrave-mcp.exe"
+      }
+    }
+  }
+  ```
+- **Linux**:
+  ```json
+  {
+    "mcpServers": {
+      "engrave": {
+        "command": "/home/<user>/.local/share/engrave-mcp/engrave-mcp-v0.1.0-linux-x86_64/engrave-mcp"
+      }
+    }
+  }
+  ```
+
+### Codex
+
+Add an `[mcp_servers.engrave]` entry to `~/.codex/config.toml`:
+
+- **Windows**:
+  ```toml
+  [mcp_servers.engrave]
+  command = "C:/Tools/engrave-mcp-v0.1.0-windows-x86_64/engrave-mcp.exe"
+  ```
+- **Linux**:
+  ```toml
+  [mcp_servers.engrave]
+  command = "/home/<user>/.local/share/engrave-mcp/engrave-mcp-v0.1.0-linux-x86_64/engrave-mcp"
+  ```
+
 ## What it can do
 
 - Speak MCP over stdio JSON-RPC in both modern stateless mode (`2026-07-28`) and
@@ -69,41 +202,6 @@ is available for MuseScore 4.x interop where the score stays inside its document
   synthesized audio (WAV/FLAC/Opus/MP3) and layout position data directly from
   the **live** in-memory document, with durable publication.
 - Inspect runtime catalogs and hot-load fonts or replace SoundFonts at runtime (`runtime`).
-
-## Quick start (Windows)
-
-Prerequisites: Git and [Pixi](https://pixi.sh/) (Bazelisk and the hermetic `xclang` C++23 toolchain are provisioned automatically).
-
-Clone with `--recursive`, or initialize the submodule before installing:
-
-```powershell
-git submodule update --init
-pixi install --locked
-pixi run python scripts/bootstrap.py --soundfont
-pixi run python scripts/prepare.py
-pwsh -NoProfile -File scripts/build-native.ps1 -Jobs 12
-```
-
-Run the protocol smoke test against the build:
-
-```powershell
-$env:ENGRAVE_MCP_BINARY   = "$PWD/build/release/engrave-mcp.exe"
-$env:ENGRAVE_MCP_RESOURCES = "$PWD/.runtime/assets"
-$env:ENGRAVE_MCP_SOUNDFONT = "$PWD/.runtime/soundfonts/FluidR3Mono_GM.sf3"
-pixi run python tests/integration/test_mcp_smoke.py
-```
-
-To run the development binary manually, pass resources explicitly; `--soundfont` is optional:
-
-```powershell
-build/release/engrave-mcp.exe --resources .runtime/assets `
-  --soundfont .runtime/soundfonts/FluidR3Mono_GM.sf3
-```
-
-A packaged build finds its sibling `assets/` directory automatically:
-
-- **Development builds**: Use `scripts/bbuild.py --profile <release|dist|debug|releasedbg|asan|tsan> -j 12 build engrave_mcp` (stages to `build/<profile>` with shared Bazel caches in `build/.bazel_repo_cache` and `build/.bazel_disk_cache`; `tsan` is Linux/macOS only). Non-sanitizer profiles link with `-nostdlib++ --unwindlib=none` plus `@engrave//:cxxabi_shim` (zero `libc++`/`libunwind` runtime dependencies; `--config=asan` uses prebuilt `asan/libc++.a` + `libunwind` and `--config=tsan` uses `libclang_rt.tsan*` + `libunwind`). Reserve `scripts/build-native.ps1` / `scripts/build-native.sh` for clean builds at the pinned engine (they reset `vendor/engrave` via `git submodule update --init`).
-- **Acceptance lanes**: Use `tests/run_lanes.py` (builds needed targets automatically; `--no-build` skips building, `--profile` selects `build/<profile>`, `--list-lanes` prints the schedule) with `--output` under `notes/runs/<name>`.
 
 ## Tools
 
@@ -211,26 +309,30 @@ The following calls illustrate the arguments and returned `structuredContent`.
  "artifacts":[{"path":"C:/Scores/prelude.pdf","mime":"application/pdf","size":48213},{"path":"C:/Scores/prelude-p1.svg","mime":"image/svg+xml","size":19402}]}
 ```
 
-## Client configuration
+## Quotas, Limits & Trust Boundary
 
-After packaging (for example to `artifacts/windows-next`), register the server
-in your MCP client configuration using an absolute path. A packaged bundle
-automatically discovers its sibling `assets/` directory, and auto-loads
-`soundfonts/FluidR3Mono_GM.sf3` when that SoundFont was packaged alongside it
-(pass `--soundfont` or call `runtime` with `soundfonts` for packages without it or to
-select another SoundFont):
+### Effective Quotas & Limits
 
-```json
-{
-  "mcpServers": {
-    "engrave-mcp": {
-      "command": "C:/path/to/engrave-mcp/artifacts/windows-next/engrave-mcp.exe"
-    }
-  }
-}
-```
+| Resource                      | Limit                                                                                 |
+| ----------------------------- | ------------------------------------------------------------------------------------- |
+| Open documents                | 16 concurrent documents                                                               |
+| Checkpoints per document      | 64 MiB total snapshot memory per document                                             |
+| Document structure            | 64 parts, 128 staves, 4,096 measures                                                  |
+| Edit batch (`score_edit`)     | 1,024 operations and 1,024 measure/frame insertions per batch                         |
+| Request line & inline payload | 4 MiB JSON-RPC request line (~3 MiB decoded inline base64 `data` over stdio)          |
+| File inputs (`score_open`)    | 8 MiB decoded (64 MiB for uncompressed `.mscx` / `.musicxml` / `.xml` file paths)     |
+| Response line & concurrency   | 16 MiB JSON-RPC response line; 64 in-flight calls                                     |
+| Export staging & deadline     | 1 GiB single output, 2 GiB batch staging (`outputs[]`), 120 s default export deadline |
 
-On Windows 10/11, packaged binaries link all third-party C/C++ libraries and the C++ runtime statically, importing only built-in Windows system and Universal CRT DLLs (no Visual C++ Redistributable installation required).
+### Filesystem Trust Boundary
+
+`engrave-mcp` reads and writes local filesystem paths passed by the MCP client
+using the OS permissions of the user running the server. It does **not** enforce
+an in-server filesystem sandbox or deprecated MCP `roots`. When processing
+untrusted score files or untrusted prompts, isolate the server at the MCP client
+(tool approvals) or OS level (container, restricted account, or sandbox). See
+[SECURITY.md](SECURITY.md) for the full threat model and vulnerability reporting
+process.
 
 ## Architecture overview
 
@@ -250,9 +352,6 @@ On Windows 10/11, packaged binaries link all third-party C/C++ libraries and the
   late cancellation can still finish successfully or report already-published files. If a cancelled
   live export remains blocked, a watchdog timer (5 seconds) waits for the publication gate held through
   synchronous report delivery (deferred indefinitely if stdout is unread), then exits 70 rather than killing threads.
-- **Explicit quotas.** 4 MiB request line, 64 in-flight calls, 16 MiB response cap,
-  1 GiB export file budget, 8 MiB decoded input limit (64 MiB for uncompressed `.mscx`/`.musicxml`/`.xml` file paths),
-  and up to 16 open documents.
 
 ## Scope and non-goals
 
@@ -267,6 +366,57 @@ complex/protected DACLs and ACL merging, SMB network share authentication, devic
 and extended-length paths, cross-volume or multi-file transactional publication,
 and interactive/streaming playback.
 
+## Developer / Build from Source
+
+Prerequisites: Git and [Pixi](https://pixi.sh/) (Bazelisk and the hermetic `xclang` C++23 toolchain are provisioned automatically). Native Windows and Linux are supported (no WSL).
+
+Clone with `--recursive`, or initialize the submodule before installing:
+
+### Windows (PowerShell)
+
+```powershell
+git submodule update --init
+pixi install --locked
+pixi run --locked python scripts/bootstrap.py --soundfont
+pixi run --locked python scripts/prepare.py
+pwsh -NoProfile -File scripts/build-native.ps1 -Jobs 12
+```
+
+Run the protocol smoke test against the build:
+
+```powershell
+$env:ENGRAVE_MCP_BINARY    = "$PWD/build/release/engrave-mcp.exe"
+$env:ENGRAVE_MCP_RESOURCES = "$PWD/.runtime/assets"
+$env:ENGRAVE_MCP_SOUNDFONT = "$PWD/.runtime/soundfonts/FluidR3Mono_GM.sf3"
+pixi run --locked python tests/integration/test_mcp_smoke.py
+```
+
+### Linux (Bash)
+
+```bash
+git submodule update --init
+pixi install --locked
+pixi run --locked python scripts/bootstrap.py --soundfont
+pixi run --locked python scripts/prepare.py
+bash scripts/build-native.sh -j 12
+```
+
+Run the protocol smoke test against the build:
+
+```bash
+ENGRAVE_MCP_BINARY="$PWD/build/release/engrave-mcp" \
+ENGRAVE_MCP_RESOURCES="$PWD/.runtime/assets" \
+ENGRAVE_MCP_SOUNDFONT="$PWD/.runtime/soundfonts/FluidR3Mono_GM.sf3" \
+pixi run --locked python tests/integration/test_mcp_smoke.py
+```
+
+### Daily Development Workflow
+
+- **Development builds**: Use `scripts/bbuild.py --profile <release|dist|debug|releasedbg|asan|tsan> -j 12 build engrave_mcp` (stages to `build/<profile>` with shared Bazel caches in `build/.bazel_repo_cache` and `build/.bazel_disk_cache`; `tsan` is Linux/macOS only). Non-sanitizer profiles link with `-nostdlib++ --unwindlib=none` plus `@engrave//:cxxabi_shim` (zero `libc++`/`libunwind` runtime dependencies). Reserve `scripts/build-native.ps1` / `scripts/build-native.sh` for clean builds at the pinned engine (they reset `vendor/engrave` via `git submodule update --init`).
+- **Running a dev binary manually**: Pass `--resources .runtime/assets` explicitly (`--soundfont .runtime/soundfonts/FluidR3Mono_GM.sf3` is optional).
+- **Acceptance lanes**: Use `tests/run_lanes.py` (builds needed targets automatically; `--no-build` skips building, `--profile` selects `build/<profile>`, `--list-lanes` prints the schedule) with `--output` under `notes/runs/<name>`.
+- See [CONTRIBUTING.md](CONTRIBUTING.md) for formatting, linting, schema generation, and PR guidelines.
+
 ## Repository layout
 
 ```
@@ -280,6 +430,10 @@ scripts/         bootstrap, Bazel build wrapper, packaging dev tools
 tests/           acceptance lane runner, integration tests, support, benchmarks, test data
 ```
 
-## Documentation
+## Documentation & Legal
 
 - [中文说明](README.zh-CN.md)
+- [Changelog](CHANGELOG.md)
+- [Contributing](CONTRIBUTING.md)
+- [Security Policy](SECURITY.md)
+- [License (GPL-3.0-only)](LICENSE) · [Notice](NOTICE) · [Third-Party Notices](licenses/README.md)

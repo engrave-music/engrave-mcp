@@ -40,6 +40,7 @@ HOST_RUNTIME = (
     re.compile(r"^linux-vdso\.so(?:\.|$)"),
 )
 LDD_LINE = re.compile(r"^\s*(?P<name>\S+)(?:\s+=>\s+(?P<path>.*?))?(?:\s+\(0[xX][0-9a-fA-F]+\))?\s*$")
+GLIBC_SYMBOL_VERSION = re.compile(r"\bGLIBC_(\d+(?:\.\d+)+)\b")
 CLEAN_LDD_ENV = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
 
 
@@ -61,6 +62,61 @@ def find_strip():
     if tool is None:
         raise RuntimeError("strip or llvm-strip is required; install one or pass --no-strip")
     return tool
+
+
+def find_elf_version_inspector():
+    native_bin = NATIVE_ENV / "bin"
+    candidates = (
+        ("readelf", ["--version-info"]),
+        ("x86_64-conda-linux-gnu-readelf", ["--version-info"]),
+        ("llvm-readelf", ["--version-info"]),
+        ("objdump", ["-p"]),
+        ("x86_64-conda-linux-gnu-objdump", ["-p"]),
+        ("llvm-objdump", ["-p"]),
+    )
+    for name, flags in candidates:
+        candidate = native_bin / name
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return [str(candidate), *flags]
+    for name, flags in (
+        ("readelf", ["--version-info"]),
+        ("llvm-readelf", ["--version-info"]),
+        ("objdump", ["-p"]),
+        ("llvm-objdump", ["-p"]),
+    ):
+        tool = shutil.which(name)
+        if tool is not None:
+            return [tool, *flags]
+    raise RuntimeError("readelf, llvm-readelf, or objdump is required to inspect ELF GLIBC symbol versions")
+
+
+def parse_glibc_symbol_versions(text, source):
+    versions = sorted(
+        set(GLIBC_SYMBOL_VERSION.findall(text)),
+        key=lambda item: tuple(int(part) for part in item.split(".")),
+    )
+    if not versions:
+        raise RuntimeError(f"No GLIBC_* symbol version requirements found in {source}")
+    return {
+        "max_required_glibc": versions[-1],
+        "required_glibc_symbols": [f"GLIBC_{version}" for version in versions],
+    }
+
+
+def elf_glibc_symbol_versions(target):
+    command = [*find_elf_version_inspector(), str(target)]
+    result = subprocess.run(
+        command,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=CLEAN_LDD_ENV,
+    )
+    if result.returncode:
+        detail = (result.stderr or result.stdout).strip()
+        raise RuntimeError(f"{command[0]} failed for {target} (exit {result.returncode}): {detail}")
+    return parse_glibc_symbol_versions(result.stdout, target)
 
 
 def is_host_runtime(soname):
@@ -129,7 +185,7 @@ def validate_package(output, ldd):
     validate_host_only_dependencies(entries, executable)
 
 
-def glibc_metadata(ldd, entries):
+def glibc_metadata(ldd, entries, symbol_versions):
     name, version = os.confstr("CS_GNU_LIBC_VERSION").split()
     result = subprocess.run(
         [ldd, "--version"],
@@ -155,9 +211,11 @@ def glibc_metadata(ldd, entries):
         "version": version,
         "ldd_version": ldd_version,
         "libc_path": next((path for soname, path in entries if soname == "libc.so.6"), None),
+        "max_required_glibc": symbol_versions["max_required_glibc"],
+        "required_glibc_symbols": symbol_versions["required_glibc_symbols"],
         "architecture": platform.machine(),
         "platform": sys.platform,
-        "scope": "Host glibc at package time; not a minimum-version declaration or compatibility guarantee.",
+        "scope": "version is the host glibc at package time; max_required_glibc and required_glibc_symbols are extracted from the ELF dynamic symbol version table.",
     }
 
 
@@ -222,7 +280,6 @@ def main():
         raise RuntimeError(f"Unexpected executable interpreter: {interpreter}")
     entries = ldd_entries(ldd, binary, CLEAN_LDD_ENV)
     validate_host_only_dependencies(entries, binary)
-    glibc = glibc_metadata(ldd, entries)
 
     output.mkdir(parents=True, exist_ok=True)
     if any(output.iterdir()):
@@ -234,6 +291,8 @@ def main():
     if strip is not None:
         executable.chmod(executable.stat().st_mode | stat.S_IWUSR)
         subprocess.run([strip, "--strip-all", str(executable)], check=True)
+    symbol_versions = elf_glibc_symbol_versions(executable)
+    glibc = glibc_metadata(ldd, entries, symbol_versions)
 
     stage_engine_assets(engine_root, output / "assets")
     stage_soundfont(args.soundfont, output / "soundfonts")

@@ -1,5 +1,6 @@
 """Exercise the MCP wire with the independent official Python MCP client."""
 
+import argparse
 import asyncio
 import json
 import logging
@@ -19,7 +20,7 @@ OUT = Path(os.environ.get("ENGRAVE_MCP_OUTPUT", REPO_ROOT / "artifacts/mcp-smoke
 TOOLS = load_tools_by_name()
 
 
-async def main():
+async def main(zero_config: bool = False):
     protocol_errors = []
 
     class ProtocolLog(logging.Handler):
@@ -31,9 +32,13 @@ async def main():
     OUT.mkdir(parents=True, exist_ok=True)
     default_binary = REPO_ROOT / ("build/release/engrave-mcp.exe" if os.name == "nt" else "build/release/engrave-mcp")
     binary = Path(os.environ.get("ENGRAVE_MCP_BINARY", default_binary)).resolve()
-    soundfont = Path(
-        os.environ.get("ENGRAVE_MCP_SOUNDFONT", REPO_ROOT / ".runtime/soundfonts/FluidR3Mono_GM.sf3")
-    ).resolve()
+    soundfont = (
+        None
+        if zero_config
+        else Path(
+            os.environ.get("ENGRAVE_MCP_SOUNDFONT", REPO_ROOT / ".runtime/soundfonts/FluidR3Mono_GM.sf3")
+        ).resolve()
+    )
     child_env = dict(os.environ)
     if os.environ.get("ENGRAVE_MCP_CLEAN_ENV"):
         if os.name == "nt":
@@ -45,16 +50,22 @@ async def main():
             }
         else:
             child_env = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
-    child_args = ["--soundfont", str(soundfont)]
-    if os.environ.get("ENGRAVE_MCP_RESOURCES"):
-        child_args += ["--resources", os.environ["ENGRAVE_MCP_RESOURCES"]]
+    if zero_config:
+        child_env.pop("ENGRAVE_MCP_SOUNDFONT", None)
+        child_env.pop("ENGRAVE_MCP_RESOURCES", None)
+        child_args = []
+    else:
+        child_args = ["--soundfont", str(soundfont)]
+        if os.environ.get("ENGRAVE_MCP_RESOURCES"):
+            child_args += ["--resources", os.environ["ENGRAVE_MCP_RESOURCES"]]
     params = StdioServerParameters(command=str(binary), args=child_args, env=child_env, cwd=str(OUT))
     report = {
         "calls": [],
         "cycles": 0,
         "binary": str(binary),
-        "soundfont": str(soundfont),
-        "resources": os.environ.get("ENGRAVE_MCP_RESOURCES"),
+        "zero_config": zero_config,
+        "soundfont": str(soundfont) if soundfont is not None else None,
+        "resources": None if zero_config else os.environ.get("ENGRAVE_MCP_RESOURCES"),
         "output": str(OUT),
     }
     started = time.perf_counter()
@@ -83,6 +94,11 @@ async def main():
                 info = await call("runtime", {})
                 assert info["tool_revision"] == "5" and info["limits"]["transport_request_bytes"] == 4194304
                 assert info["documents"] == []
+                if zero_config:
+                    discovered = info["capabilities"]["soundfonts"]
+                    assert discovered and any(Path(sf_path).name == "FluidR3Mono_GM.sf3" for sf_path in discovered), (
+                        discovered
+                    )
                 opened = await call(
                     "score_open", {"path": str(REPO_ROOT / "vendor/engrave/tests/data/inputs/evening.musicxml")}
                 )
@@ -417,4 +433,11 @@ async def main():
 
 
 if __name__ == "__main__":
-    asyncio.run(asyncio.wait_for(main(), timeout=180))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--zero-config",
+        action="store_true",
+        help="Launch the packaged binary with zero CLI flags and no SoundFont/resources env overrides",
+    )
+    cli_args = parser.parse_args()
+    asyncio.run(asyncio.wait_for(main(zero_config=cli_args.zero_config), timeout=180))

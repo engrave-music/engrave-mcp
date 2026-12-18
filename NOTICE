@@ -1,0 +1,17 @@
+engrave-mcp: an MCP host for the engrave music engraving library
+Copyright (C) 2026 Locietta
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License version 3 only, as published by the
+Free Software Foundation (SPDX: GPL-3.0-only). See LICENSE for the full
+license text.
+
+GPLv3 §5(a) modification notice:
+This distribution embeds and links against `engrave` (`vendor/engrave`), a
+heavily modified standalone headless C++23 derivative of MuseScore (modified
+in 2026). See `vendor/engrave/NOTICE` (packaged as `licenses/engine-NOTICE`)
+for upstream MuseScore copyright attribution and engine modification details.
+
+Third-party library, codec, font, SoundFont, and toolchain runtime notices are
+collected in `licenses/README.md` (and `vendor/engrave/THIRD_PARTY_NOTICES.md`,
+packaged as `licenses/engine-THIRD_PARTY_NOTICES.md`).

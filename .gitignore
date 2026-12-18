@@ -1,6 +1,8 @@
 .upstream/
 .runtime/
 .pixi/
+.venv/
+.clice/
 /bazel-*
 /user.bazelrc
 build/

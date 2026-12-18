@@ -13,6 +13,8 @@ Notice = tuple[str, Path, str]
 
 REQUIRED_HOST_NOTICES = (
     "FluidR3Mono_License.md",
+    "LLVM_LICENSE.txt",
+    "MINGW_W64_COPYING.txt",
     "README.md",
     "codecs/flac/COPYING.FDL",
     "codecs/flac/COPYING.GPL",
@@ -80,10 +82,14 @@ def collect_package_notices(root: Path, engine_root: Path) -> list[Notice]:
     """Return (category, source, path relative to the package's license directory)."""
     host_notices = root / "licenses"
     _require_notice(root / "LICENSE")
+    _require_notice(root / "NOTICE")
     for relative in REQUIRED_HOST_NOTICES:
         _require_notice(host_notices / relative)
 
-    notices = [("host", root / "LICENSE", "LICENSE")]
+    notices = [
+        ("host", root / "LICENSE", "LICENSE"),
+        ("host", root / "NOTICE", "NOTICE"),
+    ]
     notices.extend(
         ("host", path, path.relative_to(host_notices).as_posix())
         for path in sorted(host_notices.rglob("*"))
@@ -95,6 +101,7 @@ def collect_package_notices(root: Path, engine_root: Path) -> list[Notice]:
     engine_licenses = [path for path in sorted(engine_root.glob("LICENSE*")) if path.is_file()]
     notices.extend(("engine", path, f"engine-{path.name}") for path in engine_licenses)
     for source, destination in (
+        ("NOTICE", "engine-NOTICE"),
         ("THIRD_PARTY_NOTICES.md", "engine-THIRD_PARTY_NOTICES.md"),
         *ENGINE_THIRDPARTY_NOTICES,
     ):

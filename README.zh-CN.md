@@ -46,6 +46,127 @@ MuseScore 的乐谱也要能被 Agent 打开并继续编辑。读取器接受 Mu
 高于 5.00 或低于 4.60 的版本均会被拒绝。包含内嵌图像的 MSCZ 与 MusicXML 输入会被拒绝。
 默认 MSCZ 写入 5.00 格式；需要与 MuseScore 4.x 互通时，可在文档规定的子集内使用面向 MuseScore 4.7.0–4.7.6 的有界 4.70 写入器。
 
+## 安装（`v0.1.0` 预览版）
+
+**Windows x64** 与 **Linux x64** 预编译压缩包发布在
+[GitHub Releases](https://github.com/engrave-music/engrave-mcp/releases)。
+
+每个压缩包开箱即用，**无需任何 CLI 参数**：内含独立原生可执行文件 `engrave-mcp`、同级
+`assets/`（谱面字体、模板与乐器目录）、`soundfonts/FluidR3Mono_GM.sf3`（MIT）以及
+`licenses/`。不传参数启动时，服务会自动发现同级 `assets/` 目录并加载
+`soundfonts/FluidR3Mono_GM.sf3`。
+
+### Windows x64
+
+1. 从 [GitHub Releases](https://github.com/engrave-music/engrave-mcp/releases) 下载
+   `engrave-mcp-v0.1.0-windows-x86_64.zip`（可选下载 `SHA256SUMS.txt` 校验哈希）。
+2. 解压到固定目录，例如 `C:\Tools\engrave-mcp\`：
+   ```powershell
+   Expand-Archive -LiteralPath engrave-mcp-v0.1.0-windows-x86_64.zip -DestinationPath C:\Tools\
+   ```
+3. 验证可执行文件：
+   ```powershell
+   C:\Tools\engrave-mcp-v0.1.0-windows-x86_64\engrave-mcp.exe --version
+   ```
+
+在 Windows 10/11 上，所有第三方 C/C++ 库和工具链运行时均已静态链接，仅依赖系统自带的
+Windows 系统 DLL 与 Universal CRT（无需安装 Visual C++ Redistributable）。
+
+### Linux x64
+
+1. 从 [GitHub Releases](https://github.com/engrave-music/engrave-mcp/releases) 下载
+   `engrave-mcp-v0.1.0-linux-x86_64.tar.gz`（可选下载 `SHA256SUMS.txt` 校验哈希）。
+2. 解压到固定目录，例如 `~/.local/share/engrave-mcp/`：
+   ```bash
+   mkdir -p ~/.local/share/engrave-mcp
+   tar -xzf engrave-mcp-v0.1.0-linux-x86_64.tar.gz -C ~/.local/share/engrave-mcp
+   ~/.local/share/engrave-mcp/engrave-mcp-v0.1.0-linux-x86_64/engrave-mcp --version
+   ```
+
+- **glibc 兼容性**：Linux 发行版产物使用隔离的 `xclang` 工具链基于 glibc 2.17 sysroot 编译，并在 **Ubuntu 24.04（glibc 2.39+）** 上完成打包与验证。压缩包内的 `manifest.json` 记录了二进制实际要求的最高 `GLIBC_*` 符号版本及打包宿主基线。
+- **Linux 系统字体与中文字体**：乐谱符号字体已随 `assets/` 打包；常规文本与中日韩（CJK）歌词/标题使用系统字体。精简 Linux 环境下请安装系统字体包（如 `fonts-dejavu-core`、`fonts-noto-cjk`），或在运行时调用 `runtime(scope: "configure", add_font: "/path/to/font.ttf")` 热加载 `.ttf`/`.otf` 字体文件。
+
+## MCP 客户端配置
+
+使用解压后可执行文件的绝对路径注册服务，**无需额外命令行参数**（仅在需要替换内置
+`FluidR3Mono_GM.sf3` 时传入 `--soundfont /path/to/custom.sf2`）。
+
+### Claude Desktop
+
+在 `claude_desktop_config.json`（Windows：`%APPDATA%\Claude\claude_desktop_config.json`；Linux：`~/.config/Claude/claude_desktop_config.json`）中添加 `engrave`：
+
+- **Windows**：
+  ```json
+  {
+    "mcpServers": {
+      "engrave": {
+        "command": "C:/Tools/engrave-mcp-v0.1.0-windows-x86_64/engrave-mcp.exe"
+      }
+    }
+  }
+  ```
+- **Linux**：
+  ```json
+  {
+    "mcpServers": {
+      "engrave": {
+        "command": "/home/<user>/.local/share/engrave-mcp/engrave-mcp-v0.1.0-linux-x86_64/engrave-mcp"
+      }
+    }
+  }
+  ```
+
+### Claude Code
+
+- **Windows（PowerShell）**：
+  ```powershell
+  claude mcp add engrave -- C:\Tools\engrave-mcp-v0.1.0-windows-x86_64\engrave-mcp.exe
+  ```
+- **Linux**：
+  ```bash
+  claude mcp add engrave -- "$HOME/.local/share/engrave-mcp/engrave-mcp-v0.1.0-linux-x86_64/engrave-mcp"
+  ```
+
+### Cursor
+
+在 `<project>/.cursor/mcp.json`（或全局 `~/.cursor/mcp.json`）中添加 `engrave`：
+
+- **Windows**：
+  ```json
+  {
+    "mcpServers": {
+      "engrave": {
+        "command": "C:/Tools/engrave-mcp-v0.1.0-windows-x86_64/engrave-mcp.exe"
+      }
+    }
+  }
+  ```
+- **Linux**：
+  ```json
+  {
+    "mcpServers": {
+      "engrave": {
+        "command": "/home/<user>/.local/share/engrave-mcp/engrave-mcp-v0.1.0-linux-x86_64/engrave-mcp"
+      }
+    }
+  }
+  ```
+
+### Codex
+
+在 `~/.codex/config.toml` 中添加 `[mcp_servers.engrave]`：
+
+- **Windows**：
+  ```toml
+  [mcp_servers.engrave]
+  command = "C:/Tools/engrave-mcp-v0.1.0-windows-x86_64/engrave-mcp.exe"
+  ```
+- **Linux**：
+  ```toml
+  [mcp_servers.engrave]
+  command = "/home/<user>/.local/share/engrave-mcp/engrave-mcp-v0.1.0-linux-x86_64/engrave-mcp"
+  ```
+
 ## 能力
 
 - 通过 stdio JSON-RPC 同时支持现代无状态 MCP（`2026-07-28`）与旧版会话 MCP（`2025-11-25` / `2025-06-18`）。
@@ -56,41 +177,6 @@ MuseScore 的乐谱也要能被 Agent 打开并继续编辑。读取器接受 Mu
 - 物理小节、谱表、声部、声部组、音符与页码从 1 开始；印刷小节号 `bar` 为 0（弱起）或 1..N；只有请求中的位置（`ops[i]`、`from_op`、`item`）从 0 开始。
 - 从**内存中的实时文档**直接导出单份或批量（`outputs[]`）乐谱文件、PDF/PNG/SVG 矢量与栅格页面（目录或单页 `.png`/`.svg`，并自动清理旧 `page-*` 残留文件）、合成音频（WAV/FLAC/Opus/MP3）与排版位置数据，并保证持久化发布。
 - 通过 `runtime` 查询能力、目录与操作 schema，或在运行时热加载字体、替换 SoundFont。
-
-## 快速开始（Windows）
-
-环境要求：Git 与 [Pixi](https://pixi.sh/)（Bazelisk 与隔离的 `xclang` C++23 工具链会自动配置）。
-
-克隆时使用 `--recursive`，或者在安装前初始化引擎子模块：
-
-```powershell
-git submodule update --init
-pixi install --locked
-pixi run python scripts/bootstrap.py --soundfont
-pixi run python scripts/prepare.py
-pwsh -NoProfile -File scripts/build-native.ps1 -Jobs 12
-```
-
-对构建产物运行协议冒烟测试：
-
-```powershell
-$env:ENGRAVE_MCP_BINARY   = "$PWD/build/release/engrave-mcp.exe"
-$env:ENGRAVE_MCP_RESOURCES = "$PWD/.runtime/assets"
-$env:ENGRAVE_MCP_SOUNDFONT = "$PWD/.runtime/soundfonts/FluidR3Mono_GM.sf3"
-pixi run python tests/integration/test_mcp_smoke.py
-```
-
-手动启动开发构建产物时需显式传入资源目录；`--soundfont` 可选：
-
-```powershell
-build/release/engrave-mcp.exe --resources .runtime/assets `
-  --soundfont .runtime/soundfonts/FluidR3Mono_GM.sf3
-```
-
-打包后的产物会自动查找同级的 `assets/` 目录：
-
-- **日常开发构建**：使用 `scripts/bbuild.py --profile <release|dist|debug|releasedbg|asan|tsan> -j 12 build engrave_mcp`（输出到 `build/<profile>`，共享缓存在 `build/.bazel_repo_cache` 与 `build/.bazel_disk_cache`；`tsan` 仅支持 Linux/macOS）。`scripts/build-native.ps1` 与 `scripts/build-native.sh` 会重置 `vendor/engrave`，仅在固定引擎提交上做干净构建时使用。
-- **验收测试道**：使用 `tests/run_lanes.py`（自动构建所需目标；`--no-build` 跳过构建，`--profile` 选择 `build/<profile>`，`--list-lanes` 打印调度列表），并将 `--output` 指向 `notes/runs/<name>`。
 
 ## 工具
 
@@ -161,24 +247,27 @@ build/release/engrave-mcp.exe --resources .runtime/assets `
  "artifacts":[{"path":"C:/Scores/prelude.pdf","mime":"application/pdf","size":48213},{"path":"C:/Scores/prelude-p1.svg","mime":"image/svg+xml","size":19402}]}
 ```
 
-## 客户端配置
+## 配额限制与信任边界
 
-打包后（例如输出到 `artifacts/windows-next`），在客户端配置中使用绝对路径注册服务。
-打包产物会自动发现同级 `assets/` 目录；如果打包时一并包含了 `soundfonts/FluidR3Mono_GM.sf3`，
-也会自动加载该文件（未打包该 SoundFont 或需使用其他 SoundFont 时，请传 `--soundfont`
-或调用 `runtime` 传入 `soundfonts`）：
+### 生效配额与上限
 
-```json
-{
-  "mcpServers": {
-    "engrave-mcp": {
-      "command": "C:/path/to/engrave-mcp/artifacts/windows-next/engrave-mcp.exe"
-    }
-  }
-}
-```
+| 资源项                       | 上限                                                                        |
+| ---------------------------- | --------------------------------------------------------------------------- |
+| 同时打开文档                 | 16 个文档                                                                   |
+| 单文档检查点                 | 每个文档 64 MiB 快照内存                                                    |
+| 文档结构规模                 | 64 个声部（parts）、128 条谱表（staves）、4,096 个小节                      |
+| 编辑批次（`score_edit`）     | 每批最多 1,024 条操作与 1,024 次小节/框体插入                               |
+| 请求行与内联载荷             | 4 MiB JSON-RPC 请求行（stdio 下内联 base64 `data` 实际约 3 MiB 解码上限）   |
+| 本地文件输入（`score_open`） | 8 MiB 解码上限（未压缩 `.mscx`/`.musicxml`/`.xml` 本地文件路径上限 64 MiB） |
+| 响应行与并发                 | 16 MiB JSON-RPC 响应行；64 个在途调用                                       |
+| 导出暂存与超时               | 单文件导出 1 GiB、批量导出暂存 2 GiB（`outputs[]`），默认导出超时 120 秒    |
 
-在 Windows 10/11 上，打包后的二进制文件已静态链接所有第三方 C/C++ 库和 C++ 运行时，仅依赖系统自带的 Windows 系统库与 Universal CRT（无需额外安装 Visual C++ Redistributable）。
+### 文件系统信任边界
+
+`engrave-mcp` 使用运行该服务的操作系统用户权限直接读写 MCP 客户端传入的本地路径，
+**不提供**服务内置文件系统沙箱，也不强制已废弃的 MCP `roots` 边界。处理不可信乐谱文件
+或不可信提示词时，请在客户端审批层或操作系统层（容器、受限账户、沙箱）进行隔离。
+完整威胁模型与漏洞披露流程见 [SECURITY.md](SECURITY.md)。
 
 ## 架构概览
 
@@ -190,8 +279,6 @@ build/release/engrave-mcp.exe --resources .runtime/assets `
 - **协作式取消与看门狗。** 长操作轮询取消标志。在发布开始前取消不会发布任何文件；发布一旦开始，
   迟到的取消仍可能成功完成或报告已发布的文件。若被取消的实时导出持续阻塞，5 秒看门狗定时器到期后
   会等待同步报告交付全程持有的发布锁（未读 stdout 会无限期推迟退出），之后以退出码 70 退出进程，而不是异步强杀线程。
-- **明确的配额限制。** 请求行 4 MiB、64 个在途调用、响应 16 MiB 上限、导出预算 1 GiB、
-  解码输入上限 8 MiB（未压缩 `.mscx`/`.musicxml`/`.xml` 本地文件路径上限 64 MiB）、最多 16 个打开文档。
 
 ## 范围与非目标
 
@@ -202,6 +289,57 @@ build/release/engrave-mcp.exe --resources .runtime/assets `
 MCP `roots` 边界强制（工作区隔离由宿主侧 OS 沙箱与客户端工具审批负责）、复杂/受保护的
 DACL 与 ACL 合并、SMB 网络共享认证、设备命名空间与超长路径、跨卷或多文件事务发布、
 交互式/流式播放。
+
+## 开发者 / 从源码构建
+
+环境要求：Git 与 [Pixi](https://pixi.sh/)（Bazelisk 与隔离的 `xclang` C++23 工具链会自动配置）。支持原生 Windows 与 Linux（不支持 WSL）。
+
+克隆时使用 `--recursive`，或者在安装前初始化引擎子模块：
+
+### Windows（PowerShell）
+
+```powershell
+git submodule update --init
+pixi install --locked
+pixi run --locked python scripts/bootstrap.py --soundfont
+pixi run --locked python scripts/prepare.py
+pwsh -NoProfile -File scripts/build-native.ps1 -Jobs 12
+```
+
+对构建产物运行协议冒烟测试：
+
+```powershell
+$env:ENGRAVE_MCP_BINARY    = "$PWD/build/release/engrave-mcp.exe"
+$env:ENGRAVE_MCP_RESOURCES = "$PWD/.runtime/assets"
+$env:ENGRAVE_MCP_SOUNDFONT = "$PWD/.runtime/soundfonts/FluidR3Mono_GM.sf3"
+pixi run --locked python tests/integration/test_mcp_smoke.py
+```
+
+### Linux（Bash）
+
+```bash
+git submodule update --init
+pixi install --locked
+pixi run --locked python scripts/bootstrap.py --soundfont
+pixi run --locked python scripts/prepare.py
+bash scripts/build-native.sh -j 12
+```
+
+对构建产物运行协议冒烟测试：
+
+```bash
+ENGRAVE_MCP_BINARY="$PWD/build/release/engrave-mcp" \
+ENGRAVE_MCP_RESOURCES="$PWD/.runtime/assets" \
+ENGRAVE_MCP_SOUNDFONT="$PWD/.runtime/soundfonts/FluidR3Mono_GM.sf3" \
+pixi run --locked python tests/integration/test_mcp_smoke.py
+```
+
+### 日常开发工作流
+
+- **日常开发构建**：使用 `scripts/bbuild.py --profile <release|dist|debug|releasedbg|asan|tsan> -j 12 build engrave_mcp`（输出到 `build/<profile>`，共享缓存在 `build/.bazel_repo_cache` 与 `build/.bazel_disk_cache`；`tsan` 仅支持 Linux/macOS）。`scripts/build-native.ps1` 与 `scripts/build-native.sh` 会重置 `vendor/engrave`，仅在固定引擎提交上做干净构建时使用。
+- **手动启动开发构建**：需显式传入 `--resources .runtime/assets`（`--soundfont .runtime/soundfonts/FluidR3Mono_GM.sf3` 可选）。
+- **验收测试道**：使用 `tests/run_lanes.py`（自动构建所需目标；`--no-build` 跳过构建，`--profile` 选择 `build/<profile>`，`--list-lanes` 打印调度列表），并将 `--output` 指向 `notes/runs/<name>`。
+- 格式化、静态检查、schema 重新生成与 PR 规范请参见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 ## 仓库结构
 
@@ -216,6 +354,10 @@ scripts/         引导、Bazel 构建封装、打包等开发工具
 tests/           验收测试道、集成测试、支持库、性能基准、测试数据
 ```
 
-## 文档索引
+## 文档与法律信息
 
 - [English README](README.md)
+- [更新日志](CHANGELOG.md)
+- [贡献指南](CONTRIBUTING.md)
+- [安全政策](SECURITY.md)
+- [许可证（GPL-3.0-only）](LICENSE) · [声明（NOTICE）](NOTICE) · [第三方许可证](licenses/README.md)
