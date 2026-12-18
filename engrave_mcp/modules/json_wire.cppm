@@ -217,7 +217,7 @@ struct WireRevision {
 };
 
 struct WireBitDepth {
-    i32 value = 0; // 0 = 32-bit float ("float32"), 16/24/32 = PCM integer
+    i32 value = 0; // 16/24 = PCM integer, 32 = IEEE float (WAV only)
 };
 
 // Musical key signature: fifths (-7..7) or key name ("C", "Eb", "F#m", "Dm", "Bb", "G", ...).
@@ -737,10 +737,6 @@ struct JsonCodec<music::api::detail::WireBitDepth> {
 
     static inline bool read_dom(JsonRef ref, music::api::detail::WireBitDepth &out, JsonDecodeError &err) {
         if (const auto s = ref.try_str()) {
-            if (*s == "float32") {
-                out.value = 0;
-                return true;
-            }
             if (*s == "16") {
                 out.value = 16;
                 return true;
@@ -749,7 +745,7 @@ struct JsonCodec<music::api::detail::WireBitDepth> {
                 out.value = 24;
                 return true;
             }
-            if (*s == "32") {
+            if (*s == "32" || *s == "float32") {
                 out.value = 32;
                 return true;
             }
@@ -1274,7 +1270,7 @@ struct JsonMeta<music::api::detail::ExportOptionsWire> {
         json_fields(json_field(&T::native_version, json_max_chars(music::api::text_max_chars)),
                     json_field(&T::first_page, json_range(1, music::max_i32)), json_field(&T::last_page, json_range(1, music::max_i32)),
                     json_field(&T::dpi, json_range(36, 1200)), json_field(&T::bitrate_kbps, json_range(0, 512)),
-                    json_field(&T::reverb_send, json_range(0.0, 1.0)), json_field(&T::sample_rate, json_range(1, 384000)));
+                    json_field(&T::reverb_send, json_range(0.0, 1.0)), json_field(&T::sample_rate, json_range(8000, 192000)));
 };
 
 template <>

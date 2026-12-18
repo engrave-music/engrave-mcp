@@ -352,6 +352,22 @@ async def main():
                 stale_file.write_text("<svg/>", encoding="utf-8")
                 single_svg = OUT / "v5-page1.svg"
                 batch_pdf = OUT / "v5-batch.pdf"
+                batch_pdf.write_bytes(b"original")
+                collision = await call(
+                    "score_export",
+                    {
+                        "document": v5_doc,
+                        "outputs": [
+                            {"format": "pdf", "path": str(batch_pdf)},
+                            {"format": "pdf", "path": batch_pdf.name},
+                        ],
+                    },
+                    error=True,
+                )
+                assert collision["error"]["code"] == "InvalidArgument", collision
+                assert batch_pdf.read_bytes() == b"original"
+                cover = stale_dir / "page-cover.svg"
+                cover.write_bytes(b"cover")
                 batch_out = await call(
                     "score_export",
                     {
@@ -369,6 +385,7 @@ async def main():
                 )
                 assert len(batch_out["outputs"]) == 3
                 assert batch_pdf.is_file() and single_svg.is_file()
+                assert cover.read_bytes() == b"cover"
                 assert not stale_file.exists() and (stale_dir / "page-0001.svg").is_file()
 
                 # Compact runtime scopes omit overview keys and drum maps on multi-match.

@@ -29,6 +29,8 @@ OutputPathResult<loia::fs::FileStatus> output_path_status(loia::StrView path);
 // Creation errors are io=true; any parents already created may remain.
 OutputPathResult<void> require_output_directory(loia::StrView path);
 
+bool same_output_path(loia::StrView a, loia::StrView b);
+
 // Canonical form used for export destinations. Rejects a
 // missing, "." or ".." filename. Does not create directories.
 // Returns canonical(path) when the file already exists, otherwise

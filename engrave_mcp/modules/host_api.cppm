@@ -400,6 +400,7 @@ struct Destination {
     loia::String path;
     bool directory = false;
     bool single_page_file = false;
+    bool explicit_page_range = false;
     loia::String requested_path;
 };
 

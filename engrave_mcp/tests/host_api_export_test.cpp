@@ -103,7 +103,10 @@ TEST("HostApi/ExportOptionEligibilityFollowsTheFormatEvenForFalseAndZero") {
     const auto midi_req = decode("midi", midi);
     REQUIRE(midi_req);
     CHECK(midi_req->score_options.midi_expand_repeats == false);
-    CHECK(decode("pdf", pages));
+    CHECK(!decode("pdf", pages));
+    CHECK(decode("pdf", json_obj({{"background", true}})));
+    CHECK(!decode("mp3", json_obj({{"bit_depth", 16}})));
+    CHECK(!decode("wav", json_obj({{"bitrate_kbps", 128}})));
     CHECK(decode("svg", pages));
     CHECK(decode("png", png));
     const auto flac_req = decode("flac", audio);
@@ -817,6 +820,108 @@ TEST("HostApi/ExportPagesCountFromOneAndMsczReportsItsArchive") {
     }
 }
 
+TEST("HostApi/ExportPreflightRejectsCollisionsAndInvalidOptionsBeforeStaging") {
+    HostApiTest fx;
+    auto &host = fx.session();
+    ScratchDir scratch("host-api-preflight");
+    const auto doc = short_score(host, 1);
+    const auto runtime = host.runtime_options();
+    REQUIRE(runtime);
+    const auto dir = scratch.child("uncreated");
+    const auto existing = scratch.child("keep.pdf");
+    require_fs(loia::fs::write_file_string(existing, "keep"), "write original");
+    const auto item = [](loia::StrView format, loia::StrView path, Json options = music::make_object()) {
+        return json_obj({{"format", format}, {"path", path_text(path)}, {"options", loia::move(options)}});
+    };
+    const auto reject = [&](const Json &a, const Json &b) {
+        const auto batch = music::api::decode_export_batch(
+            json_obj({{"document", doc}, {"outputs", music::json_array({item("pdf", loia::path::join(dir, "first.pdf")), a, b})}}));
+        REQUIRE(batch, "{}", batch.error().message);
+        const auto result = host.with_document(music::json_sv(doc), {}, [&](engrave::Document &document) -> music::api::Result<void> {
+            music::api::ExportTiming timing("batch", dir);
+            auto output = music::api::live_export_batch(
+                document, *batch, {}, [] { return false; }, music::api::ExportTiming::Clock::now(), timing, *runtime);
+            if (!output) return loia::Unexpected(loia::move(output.error()));
+            return {};
+        });
+        REQUIRE(!result);
+        CHECK(result.error().code == HostErrorCode::INVALID_ARGUMENT);
+        CHECK(!loia::fs::exists(dir));
+        CHECK(read(existing) == "keep");
+    };
+    reject(item("pdf", existing), item("midi", existing));
+    reject(item("pdf", existing), item("pdf", scratch.child("uncreated/../keep.pdf")));
+    reject(item("svg", dir, json_obj({{"last_page", 1}})), item("svg", dir, json_obj({{"first_page", 2}})));
+    reject(item("svg", dir), item("svg", loia::path::join(dir, "page-0001.svg")));
+    reject(item("png", loia::path::join(dir, "page-3.png")), item("png", dir));
+    reject(item("pdf", dir), item("midi", loia::path::join(dir, "child.mid")));
+#ifdef _WIN32
+    reject(item("pdf", scratch.child("Case.pdf")), item("pdf", scratch.child("CASE.PDF")));
+    reject(item("svg", dir), item("svg", scratch.child("UNCREATED/PAGE-0001.SVG")));
+#endif
+    const auto mismatch = json_obj({{"sample_rate", runtime->audio_sample_rate == 48000 ? 44100 : 48000}});
+    reject(item("pdf", existing), item("wav", scratch.child("sound.wav"), mismatch));
+    const auto check_invalid = [&](loia::StrView format, const Json &options) {
+        const auto response = export_score(host, doc, format, loia::path::join(dir, "bad"), options);
+        CHECK(json_at(response["error"], "code") == "InvalidArgument");
+        CHECK(!loia::fs::exists(dir));
+    };
+    check_invalid("wav", mismatch);
+    check_invalid("pdf", json_obj({{"background", false}}));
+    for (const auto &depth : loia::Array{Json("float32"), Json("32"), Json(32)}) check_invalid("flac", json_obj({{"bit_depth", depth}}));
+}
+
+TEST("HostApi/AudioHeadersMatchRequestedBitDepth") {
+    HostApiTest fx;
+    auto &host = fx.session();
+    ScratchDir scratch("host-api-headers");
+    const auto doc = short_score(host, 1);
+    ok(host, "runtime", json_obj({{"soundfonts", music::json_array({path_text(contract_paths().original_sf)})}}));
+    ok(host, "score_edit", phrase_ops(doc, music::json_array({json_obj({{"measure", 1}, {"content", "C4:w"}})})));
+    const auto runtime = host.runtime_options();
+    REQUIRE(runtime);
+
+    struct Encoding {
+        loia::StrView format;
+        loia::StrView depth;
+        int bits;
+    };
+
+    constexpr Encoding cases[] = {{"wav", "16", 16},      {"wav", "24", 24},  {"wav", "32", 32},
+                                  {"wav", "float32", 32}, {"flac", "16", 16}, {"flac", "24", 24}};
+    for (const auto &[format, depth, bits] : cases) {
+        const auto path = scratch.child(loia::format("audio-{}.{}", depth, format));
+        const auto request = music::api::decode_export(
+            json_obj({{"document", doc},
+                      {"format", format},
+                      {"path", path_text(path)},
+                      {"options", json_obj({{"bit_depth", depth}, {"sample_rate", runtime->audio_sample_rate}})}}));
+        REQUIRE(request);
+        const auto result = host.with_document(music::json_sv(doc), {}, [&](engrave::Document &document) -> music::api::Result<void> {
+            music::api::ExportTiming timing("test", path);
+            auto output = music::api::live_export(
+                document, *request, {}, [] { return false; }, music::api::ExportTiming::Clock::now(), timing, *runtime);
+            if (!output) return loia::Unexpected(loia::move(output.error()));
+            return {};
+        });
+        REQUIRE(result, "{}", result.error().message);
+        const auto bytes = read(path);
+        REQUIRE(bytes.size() >= 42u);
+        const auto byte = [&](loia::usize offset) { return static_cast<unsigned char>(bytes[offset]); };
+        if (format == "wav") {
+            REQUIRE(bytes.starts_with("RIFF"));
+            REQUIRE(bytes.view().substr(8, 8) == "WAVEfmt ");
+            CHECK((byte(20) | (byte(21) << 8)) == (bits == 32 ? 3 : 1));
+            CHECK((byte(34) | (byte(35) << 8)) == bits);
+        } else {
+            REQUIRE(bytes.starts_with("fLaC"));
+            REQUIRE((byte(4) & 127) == 0);
+            // STREAMINFO stores bits per sample minus one across bytes 12 and 13 of its payload.
+            CHECK((((byte(20) & 1) << 4) | (byte(21) >> 4)) + 1 == bits);
+        }
+    }
+}
+
 TEST("HostApi/V5ExportBatchSinglePageAndStalePurge") {
     HostApiTest fx;
     auto &host = fx.session();
@@ -908,8 +1013,15 @@ TEST("HostApi/V5ExportBatchSinglePageAndStalePurge") {
     const auto dir = scratch.child("pages_dir");
     require_fs(loia::fs::create_directories(dir), "create pages_dir");
     const auto stale_svg = loia::path::join(dir, "page-0099.svg");
-    const auto stale_png = loia::path::join(dir, "page-0099.png");
+    const auto stale_png = loia::path::join(dir, "page-3.png");
     const auto keep_txt = loia::path::join(dir, "keep.txt");
+    const auto cover = loia::path::join(dir, "page-cover.svg");
+    const auto notes = loia::path::join(dir, "page-notes.png");
+    const auto empty = loia::path::join(dir, "page-.svg");
+    const auto second = loia::path::join(dir, "page-0002.svg");
+    for (const auto &path : loia::Array{cover, notes, empty, second}) {
+        require_fs(loia::fs::write_file_string(path, "original"), "write page");
+    }
     require_fs(loia::fs::write_file_string(stale_svg, "stale svg"), "write stale_svg");
     require_fs(loia::fs::write_file_string(stale_png, "stale png"), "write stale_png");
     require_fs(loia::fs::write_file_string(keep_txt, "keep"), "write keep_txt");
@@ -917,14 +1029,23 @@ TEST("HostApi/V5ExportBatchSinglePageAndStalePurge") {
     const auto dir_svg = run_single("svg", dir, json_obj({{"first_page", 1}, {"last_page", 1}}));
     REQUIRE(json_at(dir_svg, "ok") == true, "{}", music::dump_json(dir_svg));
     CHECK(loia::fs::exists(loia::path::join(dir, "page-0001.svg")));
+    CHECK(read(stale_svg) == "stale svg");
+    CHECK(read(second) == "original");
+    REQUIRE(json_at(run_single("svg", dir, json_obj({{"first_page", 1}})), "ok") == true);
+    CHECK(read(stale_svg) == "stale svg");
+    REQUIRE(json_at(run_single("svg", dir, music::make_object()), "ok") == true);
     CHECK(!loia::fs::exists(stale_svg));
+    CHECK(read(second).contains("<svg"));
     CHECK(loia::fs::exists(stale_png));
     CHECK(loia::fs::exists(keep_txt));
 
     const auto dir_png = run_single("png", dir, json_obj({{"first_page", 1}, {"last_page", 1}, {"dpi", 72}}));
     REQUIRE(json_at(dir_png, "ok") == true, "{}", music::dump_json(dir_png));
     CHECK(loia::fs::exists(loia::path::join(dir, "page-0001.png")));
+    CHECK(read(stale_png) == "stale png");
+    REQUIRE(json_at(run_single("png", dir, json_obj({{"dpi", 72}})), "ok") == true);
     CHECK(!loia::fs::exists(stale_png));
+    for (const auto &path : loia::Array{cover, notes, empty}) CHECK(read(path) == "original");
     CHECK(loia::fs::exists(loia::path::join(dir, "page-0001.svg")));
     CHECK(loia::fs::exists(keep_txt));
 }

@@ -144,7 +144,10 @@ constexpr SECURITY_INFORMATION DACL_SECURITY_INFORMATION = 0x00000004;
 constexpr SECURITY_INFORMATION UNPROTECTED_DACL_SECURITY_INFORMATION = 0x20000000;
 constexpr SECURITY_INFORMATION PROTECTED_DACL_SECURITY_INFORMATION = 0x80000000;
 
+constexpr int CSTR_EQUAL = 2;
+
 extern "C" {
+__declspec(dllimport) int __stdcall CompareStringOrdinal(const wchar_t *, int, const wchar_t *, int, BOOL);
 __declspec(dllimport) DWORD __stdcall GetLastError();
 __declspec(dllimport) HANDLE __stdcall GetCurrentProcess();
 __declspec(dllimport) HANDLE __stdcall GetCurrentThread();

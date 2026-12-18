@@ -227,6 +227,23 @@ TEST("HostApiTest/PropertyTargetsAcceptStructuralOrdinalsWithoutEids") {
           "InvalidArgument");
 }
 
+TEST("HostApiTest/ScoreGrowthLimitsRejectBeforeMutation") {
+    HostApiTest fx;
+    auto &host = fx.session();
+    auto parts = music::make_array();
+    for (int i = 0; i < 65; ++i) music::json_push(parts, "piano");
+    error(host, "score_create", json_obj({{"parts", loia::move(parts)}}), "InvalidArgument");
+    const auto doc = short_score(host, 1);
+    auto batch =
+        edit_ops(doc, {json_obj({{"op", "insert_measures"}, {"count", 1024}}), json_obj({{"op", "insert_measures"}, {"count", 1}})});
+    music::json_set(batch, "atomic", false);
+    const auto rejected = error(host, "score_edit", batch, "InvalidArgument");
+    CHECK(json_at(rejected["error"], "op_index") == 1);
+    CHECK(json_at(rejected["error"], "applied") == 0);
+    const auto read = ok(host, "score_read", json_obj({{"document", doc}, {"mode", "outline"}}));
+    CHECK(read["outline"]["measures"].size() == 1u);
+}
+
 TEST("HostApiTest/ScoreEditRollsBackMidBatchByDefaultAndWhenExplicit") {
     HostApiTest fx;
     auto &api = fx.session();

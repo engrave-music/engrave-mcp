@@ -431,6 +431,10 @@ Json build_runtime_overview(engrave::Engine &engine, ExportLimits limits,
                                           {"uncompressed_file_bytes", engrave::max_uncompressed_file_bytes},
                                           {"base64_chars", base64_max_chars},
                                           {"batch_ops", batch_max_ops},
+                                          {"batch_insertions", engrave::max_batch_insertions},
+                                          {"document_parts", engrave::max_document_parts},
+                                          {"document_staves", engrave::max_document_staves},
+                                          {"document_measures", engrave::max_document_measures},
                                           {"query_results", engrave::max_query_results},
                                           {"output_bytes", limits.output_bytes},
                                           {"deadline_ms", limits.deadline.as_ms()},
@@ -906,6 +910,10 @@ Json HostApi::create_document(const Json &j) {
         if (args.composer) o.composer = loia::move(*args.composer);
         if (args.lyricist) o.lyricist = loia::move(*args.lyricist);
         if (args.parts) {
+            if (args.parts->size() > engrave::max_document_parts) {
+                return loia::Unexpected(
+                    invalid_error(loia::format("parts may contain at most {} instruments", engrave::max_document_parts)));
+            }
             for (auto &part : *args.parts) o.parts.push_back(loia::move(part.value));
         }
         if (args.key) o.key = args.key->fifths;

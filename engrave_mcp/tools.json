@@ -98,6 +98,7 @@
           "items": {
             "type": "string"
           },
+          "maxItems": 64,
           "type": "array"
         },
         "pickup": {
@@ -997,6 +998,7 @@
                     "description": "Omit to append."
                   },
                   "count": {
+                    "description": "At most 1024 measures or frames per batch.",
                     "maximum": 1024,
                     "minimum": 1,
                     "type": "integer"
@@ -1809,7 +1811,7 @@
       "openWorldHint": false,
       "readOnlyHint": false
     },
-    "description": "Write one or batch outputs (score, PDF/PNG/SVG, audio, positions). PNG/SVG take a directory or single-page file. MIDI export is mix-independent (ignores set_mix solo/mute).",
+    "description": "Write one or batch outputs (score, PDF/PNG/SVG, audio, positions). PNG/SVG take a directory or single-page file. Only full renders purge stale numeric page files. MIDI export is mix-independent (ignores set_mix solo/mute).",
     "inputSchema": {
       "$defs": {
         "export_options": {
@@ -1817,21 +1819,33 @@
           "description": "Format-specific options. Audio mix uses score_edit(set_mix); MIDI export is mix-independent (ignores solo/mute).",
           "properties": {
             "background": {
-              "description": "pdf/svg/png: draw page background.",
+              "description": "SVG/PNG: draw page background. PDF always draws it and rejects false.",
               "type": "boolean"
             },
             "bit_depth": {
-              "description": "wav/flac: sample format (WAV default float32; FLAC default 16).",
-              "enum": [
-                "float32",
-                "16",
-                "24",
-                "32"
+              "anyOf": [
+                {
+                  "enum": [
+                    "float32",
+                    "16",
+                    "24",
+                    "32"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "enum": [
+                    16,
+                    24,
+                    32
+                  ],
+                  "type": "integer"
+                }
               ],
-              "type": "string"
+              "description": "WAV/FLAC: 16 or 24 PCM (FLAC default 16). WAV also accepts 32 or float32 for IEEE float (default)."
             },
             "bitrate_kbps": {
-              "description": "opus/mp3: target bitrate in kbps.",
+              "description": "Opus/MP3: 32..512 kbps or 0 for default.",
               "maximum": 512,
               "minimum": 0,
               "type": "integer"
@@ -1879,9 +1893,9 @@
               "type": "number"
             },
             "sample_rate": {
-              "description": "audio: sample rate in Hz.",
-              "maximum": 384000,
-              "minimum": 1,
+              "description": "Audio: omit or match runtime overview capabilities.audio_sample_rate (Hz).",
+              "maximum": 192000,
+              "minimum": 8000,
               "type": "integer"
             },
             "transparent": {
@@ -1928,7 +1942,7 @@
           "$ref": "#/$defs/export_options"
         },
         "outputs": {
-          "description": "Batch outputs (mutually exclusive with top-level format/path/options).",
+          "description": "Batch outputs require distinct destinations. Omit top-level format/path/options.",
           "items": {
             "additionalProperties": false,
             "properties": {

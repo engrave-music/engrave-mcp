@@ -140,7 +140,7 @@ def check_export_and_query(by_name):
         ("mscx", {"native_version": "4.70", "fail_on_loss": False}),
         ("mscz", {"native_version": "4.70", "fail_on_loss": True}),
         ("midi", {"expand_repeats": False, "midi_rpns": False}),
-        ("pdf", {"background": False, "first_page": 1, "last_page": 2}),
+        ("pdf", {"background": True, "first_page": 1, "last_page": 2}),
         ("svg", {"background": False, "first_page": 1, "last_page": 2}),
         ("png", {"transparent": False, "dpi": 72}),
         ("wav", {"reverb": False, "expand_repeats": True}),
@@ -190,9 +190,11 @@ def check_export_and_query(by_name):
     check_values(
         export,
         lambda v: {**wav, "options": {"bit_depth": v}},
-        ["float32", "16", "24", "32"],
-        [0, 8, 16, 24, 32, "8", False, None],
+        ["float32", "16", "24", "32", 16, 24, 32],
+        [0, 8, "8", False, None],
     )
+    check_values(export, lambda v: {**wav, "options": {"sample_rate": v}}, [8000, 44100, 192000], [0, 7999, 192001])
+    check_values(by_name["score_create"], lambda v: {"parts": ["piano"] * v}, [1, 64], [65])
     runtime = by_name["runtime"]
     for scope in ("overview", "templates", "instruments", "types", "type", "styles", "ops", "configure"):
         runtime.validate({"scope": scope})

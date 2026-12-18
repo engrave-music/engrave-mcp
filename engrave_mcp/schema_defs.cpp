@@ -538,7 +538,9 @@ Json score_create_schema() {
         {"lyricist", text_schema},
         {"parts",
          [] {
-             return described(schema_array(text_schema()),
+             auto parts = schema_array(text_schema());
+             json_set(parts, "maxItems", static_cast<int>(engrave::max_document_parts));
+             return described(loia::move(parts),
                               "Instrument IDs replacing template parts (e.g. voice, piano, acoustic-guitar, electric-bass, contrabass, "
                               "violin, cello, flute, bb-clarinet, trumpet, alto-sax, drumset).");
          }},
@@ -636,17 +638,20 @@ Json export_options_schema() {
         {"midi_rpns", [] { return described(boolean_schema(), "midi: emit RPN controllers."); }},
         {"first_page", [] { return described(ordinal_schema(), "pdf/svg/png: 1-based first page."); }},
         {"last_page", [] { return described(ordinal_schema(), "pdf/svg/png: 1-based last page."); }},
-        {"background", [] { return described(boolean_schema(), "pdf/svg/png: draw page background."); }},
+        {"background", [] { return described(boolean_schema(), "SVG/PNG: draw page background. PDF always draws it and rejects false."); }},
         {"dpi", [] { return described(integer(36, 1200), "png: pixels per inch (36..1200)."); }},
         {"transparent", [] { return described(boolean_schema(), "png: transparent background."); }},
-        {"bitrate_kbps", [] { return described(integer(0, 512), "opus/mp3: target bitrate in kbps."); }},
+        {"bitrate_kbps", [] { return described(integer(0, 512), "Opus/MP3: 32..512 kbps or 0 for default."); }},
         {"bit_depth",
          [] {
-             return described(choices({"float32", "16", "24", "32"}), "wav/flac: sample format (WAV default float32; FLAC default 16).");
+             return alternatives({[] { return choices({"float32", "16", "24", "32"}); },
+                                  [] { return json_obj({{"type", "integer"}, {"enum", json_array({16, 24, 32})}}); }},
+                                 "WAV/FLAC: 16 or 24 PCM (FLAC default 16). WAV also accepts 32 or float32 for IEEE float (default).");
          }},
         {"reverb", [] { return described(boolean_schema(), "audio: enable reverb."); }},
         {"reverb_send", [] { return described(number_range(0, 1), "audio: reverb send level (0..1)."); }},
-        {"sample_rate", [] { return described(integer(1, 384000), "audio: sample rate in Hz."); }},
+        {"sample_rate",
+         [] { return described(integer(8000, 192000), "Audio: omit or match runtime overview capabilities.audio_sample_rate (Hz)."); }},
     };
     auto props = loia::JsonObject::sorted();
     for (const auto &field : fields) props.set(field.key, field.build());
@@ -682,7 +687,7 @@ Json score_export_schema() {
              Json out = schema_array(export_output_item_schema());
              json_set(out, "minItems", 1);
              json_set(out, "maxItems", 16);
-             json_set(out, "description", "Batch outputs (mutually exclusive with top-level format/path/options).");
+             json_set(out, "description", "Batch outputs require distinct destinations. Omit top-level format/path/options.");
              return out;
          }},
     };
@@ -818,7 +823,8 @@ Json declared_tools() {
          edit_schema, false, true},
         {"score_checkpoint", "Save, restore, drop or list named in-memory snapshots.", checkpoint_schema, false, true},
         {"score_export",
-         "Write one or batch outputs (score, PDF/PNG/SVG, audio, positions). PNG/SVG take a directory or single-page file. MIDI export "
+         "Write one or batch outputs (score, PDF/PNG/SVG, audio, positions). PNG/SVG take a directory or single-page file. Only full "
+         "renders purge stale numeric page files. MIDI export "
          "is mix-independent (ignores set_mix solo/mute).",
          score_export_schema, false, true},
         {"score_close", "Release this document and its checkpoints.", score_close_schema, false, true},

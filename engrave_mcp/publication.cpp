@@ -285,6 +285,17 @@ OutputPathResult<void> require_output_directory(loia::StrView path) {
     return {};
 }
 
+bool same_output_path(loia::StrView a, loia::StrView b) {
+    if (a == b) return true;
+#ifdef _WIN32
+    const auto left = loia::fs::to_wide(a);
+    const auto right = loia::fs::to_wide(b);
+    return left && right && CompareStringOrdinal(left->c_str(), -1, right->c_str(), -1, TRUE) == CSTR_EQUAL;
+#else
+    return false;
+#endif
+}
+
 OutputPathResult<loia::String> normalize_output_path(loia::StrView path) {
     if (path.empty()) return loia::Unexpected(OutputPathError{.io = false, .message = "Export path is required"});
     const auto filename = loia::path::filename(path);

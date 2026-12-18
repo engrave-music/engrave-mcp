@@ -598,9 +598,9 @@ TEST("Vocabulary/HostWireStructsAndEnumCodec") {
                          {"outputs", music::json_array({music::json_obj({{"format", "midi"}, {"path", "b.mid"}})})}})));
     CHECK(!loia::from_json_dom<ScoreExportWire>(music::json_obj({{"document", "d1"}, {"outputs", music::make_array()}})));
 
-    // WireBitDepth accepts "float32" (0) and string/integer 16, 24, 32, and rejects 0, 12, and other tokens.
+    // WireBitDepth accepts "float32" (32) and string/integer 16, 24, 32, and rejects 0, 12, and other tokens.
     const loia::Pair<Json, music::i32> good_depths[] = {
-        {Json("float32"), 0}, {Json("16"), 16}, {Json(16), 16}, {Json("24"), 24}, {Json(24), 24}, {Json("32"), 32}, {Json(32), 32},
+        {Json("float32"), 32}, {Json("16"), 16}, {Json(16), 16}, {Json("24"), 24}, {Json(24), 24}, {Json("32"), 32}, {Json(32), 32},
     };
     for (const auto &[input, expected] : good_depths) {
         const auto decoded = loia::from_json_dom<ExportOptionsWire>(music::json_obj({{"bit_depth", input}}));

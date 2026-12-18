@@ -225,10 +225,10 @@ struct OpTraits<engrave::Remove> {
 template <>
 struct OpTraits<engrave::InsertMeasures> {
     static constexpr loia::StrView name = "insert_measures";
-    static constexpr auto bindings =
-        loia::make_tuple(bind_field<&engrave::InsertMeasures::before>("before", OpFieldKind::MEASURE_REF, false, "Omit to append."),
-                         bind_field<&engrave::InsertMeasures::count>("count", OpFieldKind::INT_1_1024),
-                         bind_field<&engrave::InsertMeasures::kind>("kind", OpFieldKind::MEASURE_KIND, false));
+    static constexpr auto bindings = loia::make_tuple(
+        bind_field<&engrave::InsertMeasures::before>("before", OpFieldKind::MEASURE_REF, false, "Omit to append."),
+        bind_field<&engrave::InsertMeasures::count>("count", OpFieldKind::INT_1_1024, true, "At most 1024 measures or frames per batch."),
+        bind_field<&engrave::InsertMeasures::kind>("kind", OpFieldKind::MEASURE_KIND, false));
 
     static inline Json example() { return json_obj({{"before", 2}, {"count", 2}}); }
 };
