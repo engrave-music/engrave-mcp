@@ -1,5 +1,6 @@
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -573,7 +574,65 @@ def _check_modern_protocol(exe: str, output: Path, initialize_params: dict) -> d
         client.close()
 
 
+def _check_interrupt(exe: Path, output: Path, signum: int) -> None:
+    temp = output / "temp"
+    temp.mkdir(parents=True, exist_ok=True)
+    path = output / "interrupt.test-audio-hold.wav"
+    client = Client(
+        exe,
+        Path(os.environ["ENGRAVE_MCP_RESOURCES"]),
+        output,
+        soundfont=Path(os.environ["ENGRAVE_MCP_SOUNDFONT"]),
+        extra_env=dict.fromkeys(("TEMP", "TMP", "TMPDIR"), str(temp)),
+        creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
+    )
+    try:
+        source = REPO_ROOT / "vendor/engrave/tests/data/inputs/golden/repeat70.mscx"
+        doc = client.tool("score_open", {"path": str(source)})["document"]
+        args = {"document": doc, "format": "wav", "path": str(path)}
+        client.send("tools/call", {"name": "score_export", "arguments": args})
+        deadline = time.monotonic() + 20
+        while "AUDIO_LANE_HOLD" not in client.log_path.read_text(encoding="utf-8"):
+            assert client.p.poll() is None and time.monotonic() < deadline, client.log_path.read_text()
+            time.sleep(0.01)
+        assert list(output.glob(".engrave-stage-*")) and list(temp.iterdir())
+        # Keep stdin open so EOF cannot masquerade as handling the signal.
+        client.p.send_signal(signum)
+        assert client.p.wait(timeout=10) == 0
+        assert not path.exists() and not list(output.glob(".engrave-stage-*"))
+        assert not list(temp.iterdir()), list(temp.rglob("*"))
+    finally:
+        if client.p.poll() is None:
+            client.p.kill()
+            client.p.wait()
+        client.p.stdin.close()
+        client.log.close()
+
+
+def _check_interrupt_shutdown(output: Path) -> None:
+    exe = Path(os.environ["ENGRAVE_MCP_TEST_BINARY"])
+    if os.name == "nt":
+        # A CI runner may have no console. Use a hidden, isolated one so only
+        # this test's process group can receive the real console event.
+        startup = subprocess.STARTUPINFO()
+        startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        startup.wShowWindow = subprocess.SW_HIDE
+        subprocess.run(
+            [sys.executable, __file__, "--console-interrupt", str(output)],
+            creationflags=subprocess.CREATE_NEW_CONSOLE,
+            startupinfo=startup,
+            check=True,
+            timeout=45,
+        )
+    else:
+        for signum in (signal.SIGINT, signal.SIGTERM):
+            _check_interrupt(exe, output / signum.name, signum)
+
+
 def main() -> int:
+    if sys.argv[1:2] == ["--console-interrupt"]:
+        _check_interrupt(Path(os.environ["ENGRAVE_MCP_TEST_BINARY"]), Path(sys.argv[2]), signal.CTRL_BREAK_EVENT)
+        return 0
     if len(sys.argv) not in (2, 3):
         print(
             "usage: python tests/integration/test_transport.py <native-exe> [validation-json]",
@@ -584,6 +643,9 @@ def main() -> int:
     exe = str(Path(sys.argv[1]).resolve())
     output_path = Path(sys.argv[2]) if len(sys.argv) == 3 else DEFAULT_VALIDATION_PATH
     output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    if os.environ.get("ENGRAVE_MCP_TEST_BINARY"):
+        _check_interrupt_shutdown(output_path.resolve().parent / "interrupt")
 
     main_stderr_path = output_path.parent / f"{output_path.stem}.main.stderr.txt"
     oversized_stderr_path = output_path.parent / f"{output_path.stem}.oversized.stderr.txt"

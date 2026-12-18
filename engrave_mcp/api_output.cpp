@@ -708,7 +708,7 @@ struct ExportContext {
             if (admitted == PublicationAdmission::CANCELLED) {
                 // Gate rejection is cancellation/closing/watchdog, never deadline expiry;
                 // bypass fail()'s !cancelled() -> DeadlineExceeded rewrite in case
-                // cancel_before_publication arrived ahead of cancel->emit().
+                // cancel_requested arrived ahead of cancel->emit().
                 return with_artifacts(host_error(HostErrorCode::CANCELLED, "export cancelled before publication"));
             }
             if (admitted == PublicationAdmission::DEADLINE_EXCEEDED) {
@@ -1102,9 +1102,7 @@ struct PreparedBatchExport::State {
     loia::TimePoint submitted;
     u64 source_revision = 0;
     loia::Vec<loia::Box<ExportContext>> contexts;
-    usize pending_audio_index = 0;
-    u64 pending_audio_limit = 0;
-    const char *pending_audio_mime = "";
+    u64 remaining_bytes = 0;
     // Destroyed before staging cleanup runs.
     loia::Optional<engrave::PreparedAudio> pending_audio;
 };
@@ -1125,7 +1123,7 @@ Result<PreparedBatchExport> prepare_batch_export(engrave::Document &document, co
     state->source_revision = document.revision();
     state->contexts.reserve(batch.items.size());
 
-    usize last_audio = batch.items.size();
+    state->remaining_bytes = limits.batch_output_bytes;
     for (usize i = 0; i < batch.items.size(); ++i) {
         auto ctx = loia::make_box<ExportContext>(batch.items[i], limits, submitted);
         if (auto ok = ctx->preflight(cancelled, runtime); !ok) return loia::Unexpected(loia::move(ok.error()));
@@ -1136,56 +1134,40 @@ Result<PreparedBatchExport> prepare_batch_export(engrave::Document &document, co
             }
         }
         state->contexts.push_back(loia::move(ctx));
-        if (batch.items[i].kind == ExportKind::AUDIO) last_audio = i;
     }
 
-    for (usize i = 0; i < batch.items.size(); ++i) {
-        auto &ctx = state->contexts[i];
-        if (batch.items[i].kind != ExportKind::AUDIO) {
-            if (auto ok = stage_non_audio(*ctx, document, cancelled, timing); !ok) return loia::Unexpected(loia::move(ok.error()));
-        } else {
-            if (auto ok = ctx->stage(cancelled); !ok) return loia::Unexpected(loia::move(ok.error()));
-            const auto start = ExportTiming::Clock::now();
-            auto options = ctx->request.audio_options;
-            if (auto ok = ctx->check(cancelled); !ok) return ctx->fail(loia::move(ok.error()), cancelled);
-            const u64 limit = audio_file_budget(limits.output_bytes);
-            options.max_bytes = limit;
-            options.max_write_bytes = audio_write_budget(limit);
-            const auto poll = [&] { return ctx->poll(cancelled); };
-            options.cancelled = engrave::FnRef<bool()>(poll);
-            auto prepared = document.prepare_audio(options);
-            if (!prepared) {
-                auto error = api_error(prepared.error());
-                if (prepared.error().reason == engrave::Reason::ASSET_UNKNOWN) error.message += "; call runtime(scope:\"configure\")";
-                return ctx->fail(loia::move(error), cancelled);
-            }
-            timing.add("engine_call", start);
-            const char *mime = audio_mime(options.format);
-            if (i == last_audio) {
-                state->pending_audio_index = i;
-                state->pending_audio_limit = limit;
-                state->pending_audio_mime = mime;
-                state->pending_audio.emplace(loia::move(*prepared));
-            } else {
-                const auto run_start = ExportTiming::Clock::now();
-                const auto staged_path = loia::path::join(ctx->cleanup.stage, "output");
-                ctx->audio_running = true;
-                auto audio = [&] {
-                    auto pa = loia::move(*prepared);
-                    return pa.run(staged_path, engrave::FnRef<bool()>(poll));
-                }();
-                ctx->audio_running = false;
-                if (!audio) return ctx->fail(api_error(audio.error()), cancelled);
-                const auto size = loia::fs::file_size(staged_path);
-                if (!size || !audio->bytes || audio->bytes > limit || *size != audio->bytes) {
-                    return ctx->fail(host_error(HostErrorCode::ENGINE_FAILURE, "invalid audio byte count"), cancelled);
-                }
-                timing.add("engine_call", run_start);
-                if (auto ok = ctx->check_artifact_path(ctx->destination); !ok) return ctx->fail(loia::move(ok.error()), cancelled);
-                append_audio_warnings(ctx->warnings, *audio);
-                ctx->staged.push_back({staged_path, {mime, ctx->destination, audio->bytes}});
-            }
+    // Stage the non-audio outputs first. All snapshots share one engine lane
+    // and the worker consumes them in the same order as the audio contexts.
+    loia::Vec<engrave::AudioOptions> plans;
+    const auto poll = [&] { return cancelled() || ExportTiming::Clock::now() - submitted >= limits.deadline; };
+    for (auto &ctx : state->contexts) {
+        if (auto ok = ctx->check(cancelled); !ok) return ctx->fail(loia::move(ok.error()), cancelled);
+        if (!state->remaining_bytes) {
+            return ctx->fail(host_error(HostErrorCode::RESOURCE_LIMIT, "batch staging byte limit exceeded"), cancelled);
         }
+        if (ctx->request.kind != ExportKind::AUDIO) {
+            ctx->limits.output_bytes = loia::min(limits.output_bytes, state->remaining_bytes);
+            if (auto ok = stage_non_audio(*ctx, document, cancelled, timing); !ok) return loia::Unexpected(loia::move(ok.error()));
+            state->remaining_bytes -= ctx->total;
+            continue;
+        }
+        if (auto ok = ctx->stage(cancelled); !ok) return loia::Unexpected(loia::move(ok.error()));
+        auto &options = ctx->request.audio_options;
+        options.max_bytes = audio_file_budget(limits.output_bytes);
+        options.max_write_bytes = audio_write_budget(*options.max_bytes);
+        plans.push_back(options);
+        plans.back().cancelled = engrave::FnRef<bool()>(poll);
+    }
+    if (!plans.empty()) {
+        const auto start = ExportTiming::Clock::now();
+        auto prepared = document.prepare_audio_batch(plans.as_span());
+        if (!prepared) {
+            auto error = api_error(prepared.error());
+            if (prepared.error().reason == engrave::Reason::ASSET_UNKNOWN) error.message += "; call runtime(scope:\"configure\")";
+            return state->contexts.front()->fail(loia::move(error), cancelled);
+        }
+        timing.add("engine_call", start);
+        state->pending_audio.emplace(loia::move(*prepared));
     }
     return PreparedBatchExport(loia::move(state));
 }
@@ -1195,26 +1177,30 @@ Result<Json> finish_batch_export(PreparedBatchExport prepared, FnRef<bool()> can
     auto state_opt = loia::move(prepared.state);
     if (!state_opt) return loia::Unexpected(host_error(HostErrorCode::ENGINE_FAILURE, "batch export is not prepared"));
     auto &state = *state_opt;
-    if (state->pending_audio) {
-        auto &ctx = *state->contexts[state->pending_audio_index];
+    for (auto &context : state->contexts) {
+        auto &ctx = *context;
+        if (ctx.request.kind != ExportKind::AUDIO) continue;
         if (auto ok = ctx.check(cancelled); !ok) return ctx.fail(loia::move(ok.error()), cancelled);
         const auto start = ExportTiming::Clock::now();
+        const auto limit = loia::min(state->remaining_bytes, audio_file_budget(state->limits.output_bytes));
+        if (!limit) return ctx.fail(host_error(HostErrorCode::RESOURCE_LIMIT, "batch staging byte limit exceeded"), cancelled);
         const auto staged_path = loia::path::join(ctx.cleanup.stage, "output");
         ctx.audio_running = true;
         const auto poll = [&] { return ctx.poll(cancelled); };
-        auto audio = state->pending_audio->run(staged_path, engrave::FnRef<bool()>(poll));
+        auto audio = state->pending_audio->run(staged_path, engrave::FnRef<bool()>(poll), limit);
         ctx.audio_running = false;
-        state->pending_audio.reset();
         if (!audio) return ctx.fail(api_error(audio.error()), cancelled);
         const auto size = loia::fs::file_size(staged_path);
-        if (!size || !audio->bytes || audio->bytes > state->pending_audio_limit || *size != audio->bytes) {
+        if (!size || !audio->bytes || audio->bytes > limit || *size != audio->bytes) {
             return ctx.fail(host_error(HostErrorCode::ENGINE_FAILURE, "invalid audio byte count"), cancelled);
         }
         timing.add("engine_call", start);
         if (auto ok = ctx.check_artifact_path(ctx.destination); !ok) return ctx.fail(loia::move(ok.error()), cancelled);
         append_audio_warnings(ctx.warnings, *audio);
-        ctx.staged.push_back({staged_path, {state->pending_audio_mime, ctx.destination, audio->bytes}});
+        ctx.staged.push_back({staged_path, {audio_mime(ctx.request.audio_options.format), ctx.destination, audio->bytes}});
+        state->remaining_bytes -= audio->bytes;
     }
+    state->pending_audio.reset();
     return publish_batch_contexts(state->contexts, state->source_revision, state->publication_frame, state->limits, state->submitted,
                                   cancelled, timing, begin_publication, visible_paths);
 }

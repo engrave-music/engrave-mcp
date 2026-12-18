@@ -84,6 +84,63 @@ class Lane:
         self.client.pending.pop(identity)
 
 
+async def multi_audio_batch(lane, other, reference_bytes):
+    client = lane.client
+    for cancel in (True, False):
+        doc = await lane.open()
+        paths = [lane.out / f"batch-{cancel}.test-audio-hold.{fmt}" for fmt in ("wav", "flac")]
+        for path in paths:
+            path.unlink(missing_ok=True)
+            Path(str(path) + ".release").unlink(missing_ok=True)
+        outputs = [{"format": path.suffix[1:], "path": str(path)} for path in paths]
+        identity, future = client.begin(
+            "tools/call", {"name": "score_export", "arguments": {"document": doc, "outputs": outputs}}
+        )
+        await client.proc.stdin.drain()
+        for i, path in enumerate(paths):
+            await lane.marker(f"AUDIO_LANE_HOLD {path.name}")
+            await asyncio.wait_for(lane.revision(other), 5)
+            if i == 0:
+                # Even the second plan must already be independent of this document.
+                await asyncio.wait_for(client.tool("score_close", {"document": doc}), 5)
+            assert not future.done() and not any(p.exists() for p in paths)
+            if cancel and i == 1:
+                await lane.cancel_silently(identity, future)
+            else:
+                lane.release(path)
+        if cancel:
+            # A subsequent audio request fences cancellation and staging cleanup.
+            await client.tool("score_export", wav(await lane.open(), lane.out / "retry.wav"))
+            assert not any(p.exists() for p in paths)
+        else:
+            result = lane.result(await asyncio.wait_for(future, 60))
+            assert result["ok"] and [item["format"] for item in result["outputs"]] == ["wav", "flac"], result
+            assert paths[0].read_bytes() == reference_bytes
+            assert paths[1].read_bytes().startswith(b"fLaC")
+        assert not staging_left(lane.out)
+
+
+async def batch_staging_limit(args, out, wav_bytes):
+    out.mkdir(parents=True, exist_ok=True)
+    with patch.dict(os.environ, ENGRAVE_MCP_TEST_BATCH_OUTPUT_BYTES=str(wav_bytes + 1)):
+        async with Client(args, out) as client:
+            lane = Lane(client, out)
+            doc = await lane.open()
+            paths = [out / "first.wav", out / "second.wav"]
+            for path in paths:
+                path.write_bytes(b"original")
+            outputs = [{"format": "wav", "path": str(path)} for path in paths]
+            midi = out / "score.mid"
+            for items in (outputs, [outputs[0], {"format": "midi", "path": str(midi)}]):
+                error = await client.tool("score_export", {"document": doc, "outputs": items}, error=True)
+                assert error["error"]["code"] == "ResourceLimit", error
+                assert all(p.read_bytes() == b"original" for p in paths)
+                assert not midi.exists() and not staging_left(out)
+            await client.tool("score_export", {"document": doc, "outputs": outputs[:1]})
+            assert paths[0].stat().st_size == wav_bytes
+    return True
+
+
 async def scenarios(args, out):
     evidence = {}
     # Both host and engine stage under the child process's temporary directory.
@@ -144,6 +201,8 @@ async def scenarios(args, out):
         assert lane.result(await asyncio.wait_for(future, 60))["ok"]
         assert path.read_bytes() == reference_bytes
         evidence["other_document_edit"] = True
+        await multi_audio_batch(lane, other, reference_bytes)
+        evidence["multi_audio_batch"] = True
 
         # 3. Closing the exporting document succeeds at once; the render does not need it.
         closing = await lane.open()
@@ -616,6 +675,9 @@ def main():
     session = out / "session"
     session.mkdir(parents=True, exist_ok=True)
     evidence = asyncio.run(scenarios(args, session))
+    evidence["batch_staging_limit"] = asyncio.run(
+        batch_staging_limit(args, out / "batch-limit", (session / "reference.wav").stat().st_size)
+    )
     evidence["write_failure_during_render"] = write_failure(args, out / "exit74")
     evidence["legacy_gate_wait_cancel"] = asyncio.run(legacy_gate_wait_cancel(args, out / "gate_cancel"))
     evidence["deadline_at_gate"] = asyncio.run(deadline_at_gate(args, out / "gate_deadline"))

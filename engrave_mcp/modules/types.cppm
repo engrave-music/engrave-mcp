@@ -166,6 +166,7 @@ inline constexpr usize max_open_documents = 16;
 
 struct ExportLimits {
     u64 output_bytes = 1024ull * 1024 * 1024;
+    u64 batch_output_bytes = 2ull * 1024 * 1024 * 1024;
     loia::Duration deadline = loia::Duration::ms(120000);
 };
 

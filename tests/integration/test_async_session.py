@@ -181,6 +181,7 @@ async def run(args):
             "document_measures": 4096,
             "query_results": 4096,
             "output_bytes": 1073741824,
+            "batch_output_bytes": 2147483648,
             "deadline_ms": 120000,
             "cancellation": "cooperative",
             "transport_request_bytes": 4194304,

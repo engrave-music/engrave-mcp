@@ -261,8 +261,8 @@ enum struct ExecutionState : i32 {
 };
 
 struct RequestResponseState {
-    bool report_sent = false;
-    bool cancel_before_publication = false;
+    bool report_handled = false;
+    bool cancel_requested = false;
 };
 
 struct PublishedReport {
@@ -284,14 +284,14 @@ struct RequestExecution {
     UniqueFn<void(const char *)> abort_transport;
     loia::Mutex<ResponseState> response;
 
-    inline void mark_report_sent() {
+    inline void mark_report_handled() {
         auto guard = response.lock();
-        guard->report_sent = true;
+        guard->report_handled = true;
     }
 
-    inline bool was_reported() {
+    inline bool report_handled() {
         auto guard = response.lock();
-        return guard->report_sent;
+        return guard->report_handled;
     }
 };
 

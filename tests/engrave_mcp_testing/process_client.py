@@ -21,6 +21,7 @@ class Client:
         *,
         protocol_version="2025-11-25",
         extra_env: dict[str, str] | None = None,
+        creationflags: int = 0,
     ):
         output.mkdir(parents=True, exist_ok=True)
         self.log_path = output / "stderr.log"
@@ -50,7 +51,7 @@ class Client:
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=self.log,
-            creationflags=subprocess.HIGH_PRIORITY_CLASS if high else 0,
+            creationflags=creationflags | (subprocess.HIGH_PRIORITY_CLASS if high else 0),
             env=env,
         )
         if high:

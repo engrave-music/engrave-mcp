@@ -437,6 +437,7 @@ Json build_runtime_overview(engrave::Engine &engine, ExportLimits limits,
                                           {"document_measures", engrave::max_document_measures},
                                           {"query_results", engrave::max_query_results},
                                           {"output_bytes", limits.output_bytes},
+                                          {"batch_output_bytes", limits.batch_output_bytes},
                                           {"deadline_ms", limits.deadline.as_ms()},
                                           {"cancellation", "cooperative"},
                                           {"transport_request_bytes", transport_request_limit}})}});

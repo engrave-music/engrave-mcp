@@ -36,6 +36,24 @@ namespace {
 using namespace win32;
 #endif
 
+// Signals can arrive on any thread, including before transport startup. Keep
+// the handler independent of session lifetime and never lock or allocate in it.
+int interrupt_requested = 0;
+static_assert(__atomic_always_lock_free(sizeof(interrupt_requested), nullptr));
+
+void request_interrupt(int) noexcept { __atomic_store_n(&interrupt_requested, 1, __ATOMIC_RELAXED); }
+
+#if defined(_WIN32)
+BOOL __stdcall console_interrupt(DWORD event) noexcept {
+    if (event != CTRL_C_EVENT && event != CTRL_BREAK_EVENT && event != CTRL_CLOSE_EVENT) return FALSE;
+    request_interrupt(0);
+    // Returning from a close handler terminates the process. Let main unwind
+    // the engine and its caches first, within the OS console-close timeout.
+    if (event == CTRL_CLOSE_EVENT) WaitForSingleObject(GetCurrentProcess(), 5000);
+    return TRUE;
+}
+#endif
+
 constexpr usize max_line_bytes = api::transport_request_limit;
 constexpr usize max_pending_lines = 64u;
 constexpr usize max_pending_bytes = 32u * 1024u * 1024u;
@@ -306,6 +324,10 @@ struct Session {
         if (::pipe2(reader_wake_, O_CLOEXEC | O_NONBLOCK) != 0) {
             return loia::err(loia::io_error_from_os(errno, "stdin wake pipe failed").message);
         }
+        original_stdout_flags_ = ::fcntl(STDOUT_FILENO, F_GETFL, 0);
+        if (original_stdout_flags_ >= 0) {
+            loia::ignore = ::fcntl(STDOUT_FILENO, F_SETFL, original_stdout_flags_ | O_NONBLOCK);
+        }
 #endif
         return {};
     }
@@ -320,6 +342,7 @@ struct Session {
         auto reader = loia::Thread::try_spawn([self](loia::StopToken stop) { self->reader_main(stop); });
         if (!reader) return false;
         reader_thread_ = loia::move(*reader);
+        check_interrupt();
         return true;
     }
 
@@ -343,6 +366,12 @@ struct Session {
         if (writer_thread_.joinable()) {
             writer_thread_.join();
         }
+#if !defined(_WIN32)
+        if (original_stdout_flags_ >= 0) {
+            loia::ignore = ::fcntl(STDOUT_FILENO, F_SETFL, original_stdout_flags_);
+            original_stdout_flags_ = -1;
+        }
+#endif
     }
 
     void finalize() noexcept {
@@ -365,6 +394,29 @@ private:
         return reinterpret_cast<HANDLE>(static_cast<loia::uptr>(thread.native_handle()));
     }
 #endif
+
+    // Observe the flag even when stdin, the reader admission queue or stdout
+    // is blocked. Only the session thread cancels tasks and tears down I/O.
+    void check_interrupt() noexcept {
+        if (writer_exited_.load(loia::MemoryOrder::Acquire) || fatal_.load(loia::MemoryOrder::Acquire)) return;
+        if (!__atomic_load_n(&interrupt_requested, __ATOMIC_RELAXED)) {
+            interrupt_timer_ = loop_.try_schedule_after(loia::Duration::ms(50), [this] { check_interrupt(); });
+            if (!interrupt_timer_) fatal_shutdown("cannot schedule shutdown check");
+            return;
+        }
+        // Stop dispatch without setting failed_. Work guards keep draining
+        // completions, including any publication already committed to disk.
+        fatal_.store(true, loia::MemoryOrder::Release);
+        shutdown_once();
+        // A queued cancellation may synchronously remove its call.
+        for (usize i = inflight_.size(); i > 0; --i) {
+            auto call = inflight_[i - 1];
+            if (call->watchdog) loop_.cancel_timer(call->watchdog);
+            call->cancel->emit();
+        }
+        request_reader_stop();
+        request_writer_abort();
+    }
 
     void reader_main(loia::StopToken stop) noexcept { reader_loop(stop); }
 
@@ -648,18 +700,7 @@ private:
     }
 
     void writer_main() noexcept {
-#if !defined(_WIN32)
-        original_stdout_flags_ = ::fcntl(STDOUT_FILENO, F_GETFL, 0);
-        if (original_stdout_flags_ >= 0) {
-            loia::ignore = ::fcntl(STDOUT_FILENO, F_SETFL, original_stdout_flags_ | O_NONBLOCK);
-        }
-#endif
         writer_loop();
-#if !defined(_WIN32)
-        if (original_stdout_flags_ >= 0) {
-            loia::ignore = ::fcntl(STDOUT_FILENO, F_SETFL, original_stdout_flags_);
-        }
-#endif
         writer_exited_.store(true, loia::MemoryOrder::SeqCst);
         post_writer_exited();
     }
@@ -784,7 +825,7 @@ private:
         }
     }
 
-    bool write_report_bytes(loia::StrView message) {
+    bool write_report_bytes(loia::StrView message, RequestExecution *modern_export = nullptr) {
         if (test_hooks_enabled()) {
             if (const auto barrier = loia::env::get("ENGRAVE_MCP_TEST_WRITE_BARRIER")) {
                 const loia::String arm = *barrier + ".arm";
@@ -795,7 +836,7 @@ private:
                 }
             }
         }
-        return write_all(message.data(), message.size());
+        return write_all(message.data(), message.size(), modern_export);
     }
 
     // Pre-builds the expected success wire line and pre-reserves bounded error/fallback
@@ -828,7 +869,8 @@ private:
     // pre-built success wire line or serializes into the pre-reserved bounded buffer.
     // On terminal failure, fences closing and returns the reason so the caller can
     // release its publication token and task count before calling post_writer_failure.
-    const char *publish_report(PreparedPublicationReport &prep, const PublishedReport &report, bool modern) noexcept {
+    const char *publish_report(PreparedPublicationReport &prep, const PublishedReport &report, bool modern,
+                               RequestExecution &execution) noexcept {
         auto fence_failure = [this](const char *reason) noexcept {
             publication_gate.mark_closing();
             {
@@ -891,7 +933,8 @@ private:
             auto stdout_lock = publication_gate.stdout_mutex.lock();
             StdoutWriteScope write_scope;
             if (write_scope.enter()) {
-                written = write_report_bytes(wire);
+                written = write_report_bytes(wire, modern ? &execution : nullptr);
+                if (!written && writer_abort_.load(loia::MemoryOrder::Acquire)) return nullptr;
                 if (!written) write_scope.failed = true;
             }
         }
@@ -899,8 +942,12 @@ private:
         return nullptr;
     }
 
-    bool write_all(const char *data, usize size) noexcept {
+    bool write_all(const char *data, usize size, RequestExecution *modern_export) noexcept {
         usize offset = 0;
+        // Decide under stdout_mutex immediately before the first write (and
+        // again after EAGAIN). Never truncate a line or hold the response
+        // lock across blocking I/O.
+        const auto suppress = [&] { return offset == 0 && modern_export && modern_export->response.lock()->cancel_requested; };
 #if defined(_WIN32)
         HANDLE handle = GetStdHandle(STD_OUTPUT_HANDLE);
         if (handle == nullptr || handle == invalid_handle_value()) {
@@ -946,6 +993,7 @@ private:
             const usize remaining = size - offset;
             const DWORD chunk = static_cast<DWORD>(remaining < 0x7fffffffu ? remaining : 0x7fffffffu);
             DWORD written = 0;
+            if (suppress()) return true;
             if (!WriteFile(handle, data + offset, chunk, &written, nullptr)) {
                 // Broken pipe, closed reader and cancellation are all fatal;
                 // the owner decides how to unwind pending work.
@@ -963,6 +1011,7 @@ private:
                 return false;
             }
             const usize remaining = size - offset;
+            if (suppress()) return true;
             const ssize_t n = ::write(STDOUT_FILENO, data + offset, remaining);
             if (n > 0) {
                 offset += static_cast<usize>(n);
@@ -1082,7 +1131,10 @@ private:
 
     void post_writer_exited() noexcept {
         auto self = arc_from_this();
-        auto finish = [self]() { self->release_work_guard(); };
+        auto finish = [self]() {
+            self->loop_.cancel_timer(self->interrupt_timer_);
+            self->release_work_guard();
+        };
         static_assert(sizeof(finish) <= EventLoop::Task::k_inline_bytes, "writer exit wakeup must fit inline in EventLoop::Task SBO");
         if (!loop_.try_post(loia::move(finish))) {
             // Queue growth failed while the writer is exiting; release the work guard
@@ -1489,6 +1541,7 @@ private:
             }
 
             if (inflight_.size() >= max_inflight_calls) {
+                // MCP SEP-2575 leaves -32000..-32019 implementation-defined.
                 send_error(id, -32000, "Server overload: 64 outstanding tool calls already in flight");
                 return;
             }
@@ -1554,10 +1607,8 @@ private:
             return;
         }
 
-        // Terminal cancellation is cooperative: it only takes effect
-        // before the tool callback yields its result. Once on_tool_outcome
-        // runs it clears the cancel slot, so a late notifications/cancelled
-        // can neither discard the payload nor replace it with an error.
+        // Cancellation stops pre-commit work and suppresses unsent modern
+        // reports. A committed publication always runs to completion.
         const Json &request_id = *request_id_ref.ptr();
         loia::Optional<CallStatePtr> target;
         for (const auto &call : inflight_) {
@@ -1573,7 +1624,7 @@ private:
             call->cancel_requested = true;
             {
                 auto response = call->execution->response.lock();
-                response->cancel_before_publication = true;
+                response->cancel_requested = true;
             }
             publication_gate.notify_state_change();
             call->cancel->emit();
@@ -1687,9 +1738,10 @@ private:
                                                                                  PublicationReportBounds bounds) noexcept -> bool {
                             return prepare_publication_report(*prep_arc, id, success_payload, bounds, modern);
                         };
-                        call->execution->report = [self = arc_from_this(), prep_arc,
+                        // The callback belongs to execution and never outlives it.
+                        call->execution->report = [self = arc_from_this(), prep_arc, execution = call->execution.get(),
                                                    modern](const PublishedReport &report) noexcept -> const char * {
-                            return self->publish_report(*prep_arc, report, modern);
+                            return self->publish_report(*prep_arc, report, modern, *execution);
                         };
                     }
                 }
@@ -1727,7 +1779,7 @@ private:
             call->watchdog = {};
         }
         call->cancel->clear();
-        const bool suppressed = call->response_started || call->execution->was_reported() || fatal_.load(loia::MemoryOrder::Acquire) ||
+        const bool suppressed = call->response_started || call->execution->report_handled() || fatal_.load(loia::MemoryOrder::Acquire) ||
                                 (call->cancel_requested && (call->modern || outcome.kind == ToolCallOutcome::Kind::ABORTED));
 
         if (!suppressed) {
@@ -1876,6 +1928,7 @@ private:
     loia::Atomic<bool> fatal_{false};
     loia::Atomic<bool> failed_{false};
     bool eof_ = false;
+    EventLoop::TimerId interrupt_timer_;
     bool shutdown_called_ = false;
 
     loia::Thread reader_thread_;
@@ -1889,6 +1942,17 @@ private:
 };
 
 } // namespace
+
+bool install_interrupt_handlers() noexcept {
+#if defined(_WIN32)
+    return SetConsoleCtrlHandler(console_interrupt, TRUE) != FALSE;
+#else
+    struct sigaction action{};
+    action.sa_handler = request_interrupt;
+    action.sa_flags = SA_RESTART;
+    return sigemptyset(&action.sa_mask) == 0 && sigaction(SIGINT, &action, nullptr) == 0 && sigaction(SIGTERM, &action, nullptr) == 0;
+#endif
+}
 
 int serve_stdio_async(UniqueFn<Json()> list_tools, UniqueFn<bool(loia::StrView)> tool_exists, AsyncToolCall call_tool,
                       UniqueFn<void() noexcept> shutdown) {

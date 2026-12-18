@@ -112,6 +112,10 @@ int run_server(int argc, char **argv) {
             options.soundfonts.push_back(default_soundfont);
         }
     }
+    if (!install_interrupt_handlers()) {
+        loia::eprintln("Cannot install shutdown handlers");
+        return 1;
+    }
     auto session_res = AsyncSession::create(loia::move(options));
     if (!session_res) {
         loia::eprintln("{}", session_res.error());

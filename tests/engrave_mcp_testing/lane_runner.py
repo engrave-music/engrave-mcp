@@ -296,7 +296,16 @@ LANES = (
         _script("tool_schema", "--dump", _binary("registry_dump"), "--registry-test", _binary("registry_test")),
         binaries=("registry_dump", "registry_test"),
     ),
-    Lane("transport", _script("transport", _binary("engrave-mcp"), _path("output", "transport.json"))),
+    Lane(
+        "transport",
+        _script(
+            "transport",
+            _binary("engrave-mcp"),
+            _path("output", "transport.json"),
+            env={"ENGRAVE_MCP_TEST_BINARY": _binary("engrave-mcp-test")},
+        ),
+        binaries=("engrave-mcp", "engrave-mcp-test"),
+    ),
     Lane("cli", _host("cli", "cli")),
     Lane("mcp_smoke", _script("mcp_smoke", env={"ENGRAVE_MCP_OUTPUT": _path("output", "smoke")})),
     Lane("version_info", _host("version_info", "version-info", upstream=True)),

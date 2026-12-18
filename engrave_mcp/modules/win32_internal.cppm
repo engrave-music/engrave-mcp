@@ -113,6 +113,9 @@ constexpr DWORD FILE_TYPE_PIPE = 3;
 constexpr DWORD PIPE_NOWAIT = 1;
 constexpr DWORD DUPLICATE_SAME_ACCESS = 2;
 constexpr DWORD WAIT_TIMEOUT = 258;
+constexpr DWORD CTRL_C_EVENT = 0;
+constexpr DWORD CTRL_BREAK_EVENT = 1;
+constexpr DWORD CTRL_CLOSE_EVENT = 2;
 
 constexpr DWORD GENERIC_WRITE = 0x40000000;
 constexpr DWORD GENERIC_ALL = 0x10000000;
@@ -147,6 +150,7 @@ constexpr SECURITY_INFORMATION PROTECTED_DACL_SECURITY_INFORMATION = 0x80000000;
 constexpr int CSTR_EQUAL = 2;
 
 extern "C" {
+__declspec(dllimport) BOOL __stdcall SetConsoleCtrlHandler(BOOL(__stdcall *)(DWORD), BOOL);
 __declspec(dllimport) int __stdcall CompareStringOrdinal(const wchar_t *, int, const wchar_t *, int, BOOL);
 __declspec(dllimport) DWORD __stdcall GetLastError();
 __declspec(dllimport) HANDLE __stdcall GetCurrentProcess();

@@ -73,6 +73,8 @@ private:
     loia::Optional<loia::Arc<Impl>> impl_;
 };
 
+// Install process-lifetime handlers before the engine creates threads or temporary files.
+bool install_interrupt_handlers() noexcept;
 int run_server(int argc, char **argv);
 
 } // namespace music

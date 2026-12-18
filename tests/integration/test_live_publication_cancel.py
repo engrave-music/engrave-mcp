@@ -69,8 +69,8 @@ def main():
     a = p.parse_args()
     a.output = a.output.resolve()
     results = []
-    for fail in (False, True):
-        out = a.output / ("partial" if fail else "complete")
+    for modern, fail in ((False, False), (False, True), (True, False)):
+        out = a.output / ("modern" if modern else "partial" if fail else "complete")
         out.mkdir(parents=True, exist_ok=True)
         release = out / "release-second-flush"
         release.unlink(missing_ok=True)
@@ -110,13 +110,13 @@ def main():
             pages.mkdir(exist_ok=True)
             if fail:
                 (pages / "page-0002.svg").mkdir(exist_ok=True)
-            ident = c.send(
-                "tools/call",
-                {
-                    "name": "score_export",
-                    "arguments": export_args(doc, "svg", pages, True),
-                },
-            )
+            params = {"name": "score_export", "arguments": export_args(doc, "svg", pages, True)}
+            if modern:
+                params["_meta"] = {
+                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                    "io.modelcontextprotocol/clientCapabilities": {},
+                }
+            ident = c.send("tools/call", params)
             deadline = time.monotonic() + 30
             while "PUBLICATION_SECOND_FLUSH" not in c.log_path.read_text():
                 assert time.monotonic() < deadline, "flush seam not reached"
@@ -135,15 +135,21 @@ def main():
             # armed, it would claim within WATCHDOG_MS while the barrier still holds.
             assert_no_response(c, ident, 2 * (WATCHDOG_MS + SETTLE_MS) / 1000)
             release.touch()
-            response = c.receive(ident)
+            if modern:
+                # The probe must run on the owner after publication and the synchronous report decision.
+                c.cancelled(ident, doc)
+                response = None
+                reported = [first.as_posix(), (pages / "page-0002.svg").as_posix()]
+            else:
+                response = c.receive(ident)
+                result = response["result"]["structuredContent"]
             assert "WATCHDOG_CLAIMED" not in c.log_path.read_text()
-            result = response["result"]["structuredContent"]
             if fail:
                 assert result["error"]["code"] == "Io", result
                 reported = result["error"]["published_artifacts"]
                 assert reported == [first.as_posix()], result
                 assert (pages / "page-0002.svg").is_dir()
-            else:
+            elif not modern:
                 assert result["ok"], result
                 reported = [v["path"] for v in result["artifacts"]]
                 assert len(reported) >= 2, result
@@ -155,7 +161,8 @@ def main():
                 assert b"<svg" in data and data.rstrip().endswith(b"</svg>"), path
             assert not list(pages.glob(".engrave-stage-*"))
             assert c.tool("score_read", {"document": doc, "mode": "outline"})["ok"]
-            results.append(dict(partial=fail, response=response))
+            assert ident not in c.pending
+            results.append(dict(modern=modern, partial=fail, response=response))
         finally:
             release.touch()
             c.close()

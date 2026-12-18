@@ -58,7 +58,7 @@ PublicationAdmission begin_publication(RequestExecution *execution, PublicationS
     auto check_rejected = [&]() -> loia::Optional<PublicationAdmission> {
         if (publication_gate.closing.load(loia::MemoryOrder::Acquire)) return PublicationAdmission::CANCELLED;
         auto response = execution->response.lock();
-        if (response->cancel_before_publication || cancelled()) return PublicationAdmission::CANCELLED;
+        if (response->cancel_requested || cancelled()) return PublicationAdmission::CANCELLED;
         if (deadline_expired()) return PublicationAdmission::DEADLINE_EXCEEDED;
         if (execution->state.load(loia::MemoryOrder::Acquire) != ExecutionState::EXECUTING) return PublicationAdmission::CANCELLED;
         return loia::nullopt;
@@ -93,7 +93,7 @@ PublicationAdmission begin_publication(RequestExecution *execution, PublicationS
     if (publication_gate.closing.load(loia::MemoryOrder::Acquire)) return PublicationAdmission::CANCELLED;
     {
         auto response = execution->response.lock();
-        if (response->cancel_before_publication || cancelled()) return PublicationAdmission::CANCELLED;
+        if (response->cancel_requested || cancelled()) return PublicationAdmission::CANCELLED;
         if (deadline_expired()) return PublicationAdmission::DEADLINE_EXCEEDED;
         auto running = ExecutionState::EXECUTING;
         if (!execution->state.compare_exchange_strong(running, ExecutionState::PUBLISHING, loia::MemoryOrder::AcqRel)) {
@@ -125,7 +125,7 @@ DispatchResult complete_publication(const PublicationScope &publication, Request
         }
         if (const char *failure = execution->report(report)) return loia::Unexpected(FatalReportFailure{failure});
         if (cancelled) return ToolCallOutcome::aborted();
-        execution->mark_report_sent();
+        execution->mark_report_handled();
         return ToolCallOutcome::ok(Json{});
     }
     if (cancelled) return ToolCallOutcome::aborted();
@@ -178,6 +178,9 @@ struct AsyncSession::Impl {
     loia::Expected<void, loia::String> init(engrave::EngineOptions options) {
         if (const auto bytes = test_env("ENGRAVE_MCP_TEST_OUTPUT_BYTES")) {
             if (const auto parsed = loia::from_chars<u64>(*bytes)) limits.output_bytes = *parsed;
+        }
+        if (const auto bytes = test_env("ENGRAVE_MCP_TEST_BATCH_OUTPUT_BYTES")) {
+            if (const auto parsed = loia::from_chars<u64>(*bytes)) limits.batch_output_bytes = *parsed;
         }
         if (const auto deadline_ms = test_env("ENGRAVE_MCP_TEST_DEADLINE_MS")) {
             if (const auto parsed = loia::from_chars<i64>(*deadline_ms)) limits.deadline = loia::Duration::ms(*parsed);
@@ -865,7 +868,7 @@ void AsyncSession::call(EventLoop &loop, loia::String name, Json arguments, loia
         auto req_cancel = *request_cancel;
         auto finish_cb = loia::make_arc<ToolCallCallback>(loia::move(callback));
         ToolCallCallback wrapped = [execution, timing, finish_cb](ToolCallOutcome outcome) mutable {
-            if (outcome.kind == ToolCallOutcome::Kind::VALUE && execution && (*execution)->was_reported() &&
+            if (outcome.kind == ToolCallOutcome::Kind::VALUE && execution && (*execution)->report_handled() &&
                 has_test_env("ENGRAVE_MCP_TEST_THROW_AFTER_REPORT")) {
                 outcome = ToolCallOutcome::error("Injected post-report completion failure");
             }
