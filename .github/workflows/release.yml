@@ -337,6 +337,6 @@ jobs:
             - Verify downloads using GitHub's release asset SHA-256 digests or with GitHub build provenance attestations (`gh attestation verify`).
         run: |
           set -euo pipefail
-          args=(--verify-tag --title "engrave-mcp $RELEASE_TAG" --notes "$RELEASE_NOTES" --generate-notes)
+          args=(--repo "$GITHUB_REPOSITORY" --verify-tag --title "engrave-mcp $RELEASE_TAG" --notes "$RELEASE_NOTES" --generate-notes)
           if [[ "$PRERELEASE" == 'true' ]]; then args+=(--prerelease); fi
           gh release create "$RELEASE_TAG" "${args[@]}" "$WINDOWS_ARCHIVE" "$LINUX_ARCHIVE"

@@ -184,6 +184,7 @@ class ReleaseTest(unittest.TestCase):
         self.assertIn("actions/attest-build-provenance", package)
         self.assertIn("engine_sha:", validate)
         self.assertIn("Corresponding Source (GPLv3 §6)", package)
+        self.assertIn('--repo "$GITHUB_REPOSITORY"', package)
 
     def test_release_workflow_yaml(self):
         workflow = ROOT / ".github/workflows/release.yml"
