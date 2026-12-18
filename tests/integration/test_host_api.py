@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import argparse
+import base64
+import io
 import json
 import os
 import subprocess
+import zipfile
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from xml.etree import ElementTree
 
 from engrave_mcp_testing.paths import REPO_ROOT, load_tools_by_name
 from jsonschema import Draft202012Validator
@@ -41,6 +45,27 @@ def _run_shard(
 
 def _join_logs(parts: list[str]) -> str:
     return "".join(p if (not p or p.endswith("\n")) else f"{p}\n" for p in parts)
+
+
+def _check_mix_archive(data: str, version: str, soundfont: Path) -> None:
+    with zipfile.ZipFile(io.BytesIO(base64.b64decode(data, validate=True))) as archive:
+        assert ElementTree.fromstring(archive.read("score.mscx")).attrib["version"] == version
+        settings = json.loads(archive.read("audiosettings.json"))
+    assert settings["activeSoundProfile"] == "MuseScore Basic"
+    reverb = settings["aux"][0]["out"]["fxChain"]["0"]
+    assert reverb["active"] is True and reverb["chainOrder"] == 0
+    assert reverb["resourceMeta"]["id"] == "Muse Reverb"
+    assert reverb["resourceMeta"]["type"] == "muse_plugin"
+    tracks = settings["tracks"]
+    assert len(tracks) == 2
+    piano = next(track for track in tracks if track["instrumentId"] == "piano")
+    meta = piano["in"]["resourceMeta"]
+    assert meta["type"] == "fluid_soundfont" and meta["vendor"] == "Fluid"
+    assert meta["id"] == meta["attributes"]["soundFontName"] == soundfont.stem
+    assert meta["attributes"]["playbackSetupData"] == "keyboards.piano"
+    for track in tracks:
+        send = track["out"]["auxSends"][0]
+        assert send["active"] is True and send["signalAmount"] == 0.17
 
 
 def main() -> int:
@@ -103,9 +128,15 @@ def main() -> int:
     inputs = {name: Draft202012Validator(t["inputSchema"]) for name, t in tools.items()}
 
     counts: Counter[str] = Counter()
+    mix_versions: set[str] = set()
     ops_examples_checked = 0
     for _, result in shard_results:
         for line in result.stdout.splitlines():
+            if line.startswith("HOST_MIX_ARCHIVE "):
+                archive = json.loads(line.removeprefix("HOST_MIX_ARCHIVE "))
+                _check_mix_archive(archive["data"], archive["version"], args.replacement_soundfont)
+                mix_versions.add(archive["version"])
+                continue
             if not line.startswith("HOST_CASE "):
                 continue
             case = json.loads(line[len("HOST_CASE ") :])
@@ -167,6 +198,7 @@ def main() -> int:
     ]
     if not (required <= set(counts) <= set(tools)) or missing_pass_shards:
         raise AssertionError(f"incomplete host test output: counts={counts}, missing_pass_shards={missing_pass_shards}")
+    assert mix_versions == {"5.00", "4.70"}, mix_versions
     assert ops_examples_checked > 0, "missing runtime operation examples"
     print(
         json.dumps(

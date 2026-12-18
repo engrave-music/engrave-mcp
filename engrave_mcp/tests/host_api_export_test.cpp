@@ -27,6 +27,20 @@ namespace {
 
 loia::String read(loia::StrView p) { return require_fs(loia::fs::read_file_string(p), loia::format("cannot read {}", p)); }
 
+Json export_score(HostApi &host, const Json &doc, loia::StrView format, loia::StrView path, Json options) {
+    const auto request = music::api::decode_export(
+        json_obj({{"document", doc}, {"format", format}, {"path", path_text(path)}, {"options", loia::move(options)}}));
+    if (!request) return music::api::error_envelope(request.error());
+    Json report;
+    const auto result = host.with_document(music::json_sv(doc), {}, [&](engrave::Document &document) -> music::api::Result<void> {
+        music::api::ExportTiming timing("test", loia::String(path));
+        auto output = music::api::live_export(document, *request, {}, [] { return false; }, music::api::ExportTiming::Clock::now(), timing);
+        if (!output) return loia::Unexpected(loia::move(output.error()));
+        report = loia::move(*output);
+        return {};
+    });
+    return result ? report : music::api::error_envelope(result.error());
+}
 } // namespace
 
 TEST("HostApiTest/OnlyUncompressedScoreFilesMayExceedTheByteInputLimit") {
@@ -774,20 +788,8 @@ TEST("HostApi/ExportPagesCountFromOneAndMsczReportsItsArchive") {
     ScratchDir scratch("host-api-pages");
     const auto doc = short_score(host, 2);
     ok(host, "score_edit", edit_ops(doc, {json_obj({{"op", "set_break"}, {"measure", 1}, {"kind", "page"}, {"on", true}})}));
-    const auto run = [&](loia::StrView format, loia::StrView path, Json options) -> Json {
-        const auto request = music::api::decode_export(
-            json_obj({{"document", doc}, {"format", format}, {"path", path_text(path)}, {"options", loia::move(options)}}));
-        if (!request) return music::api::error_envelope(request.error());
-        Json report;
-        const auto result = host.with_document(music::json_sv(doc), {}, [&](engrave::Document &document) -> music::api::Result<void> {
-            music::api::ExportTiming timing("test", loia::String(path));
-            auto output =
-                music::api::live_export(document, *request, {}, [] { return false; }, music::api::ExportTiming::Clock::now(), timing);
-            if (!output) return loia::Unexpected(loia::move(output.error()));
-            report = loia::move(*output);
-            return {};
-        });
-        return result ? report : music::api::error_envelope(result.error());
+    const auto run = [&](loia::StrView format, loia::StrView path, Json options) {
+        return export_score(host, doc, format, path, loia::move(options));
     };
     const auto query = json_obj({{"types", music::json_array({"Measure"})}, {"measure", 2}, {"count", 1}});
     const auto bars = ok(host, "score_layout", json_obj({{"document", doc}, {"mode", "boxes"}, {"query", query}}));
@@ -925,6 +927,54 @@ TEST("HostApi/V5ExportBatchSinglePageAndStalePurge") {
     CHECK(!loia::fs::exists(stale_png));
     CHECK(loia::fs::exists(loia::path::join(dir, "page-0001.svg")));
     CHECK(loia::fs::exists(keep_txt));
+}
+
+TEST("HostApi/MsczMixRoutingRoundTripsBothNativeVersions") {
+    HostApiTest fx;
+    auto &host = fx.session();
+    ScratchDir scratch("host-api-mscz-mix");
+    const auto paths = contract_paths();
+    // The lane can supply the same sine fixture for both fonts. Give the default a distinct routing name.
+    const auto default_sf = scratch.child(loia::format("mix-default{}", loia::path::extension(paths.original_sf)));
+    require_fs(loia::fs::copy_file(paths.original_sf, default_sf), "copy default SoundFont");
+    ok(host, "runtime", json_obj({{"soundfonts", music::json_array({path_text(default_sf), path_text(paths.replacement_sf)})}}));
+    const auto doc =
+        json_at(ok(host, "score_create", json_obj({{"parts", music::json_array({"piano", "violin"})}, {"measures", 1}})), "document");
+    const auto replacement = loia::String(loia::path::filename(paths.replacement_sf));
+    const auto original = loia::String(loia::path::filename(default_sf));
+    ok(host, "score_edit",
+       edit_ops(doc, {json_obj({{"op", "set_mix"},
+                                {"reverb", true},
+                                {"reverb_send", 0.17},
+                                {"tracks", music::json_array({json_obj({{"part", 1}, {"soundfont", replacement}})})}})}));
+    // A subsequent edit must retain the pending routing writes.
+    ok(host, "score_edit",
+       edit_ops(doc, {json_obj({{"op", "set_mix"}, {"tracks", music::json_array({json_obj({{"part", 2}, {"volume_db", -6}})})}})}));
+    const auto before = ok(host, "score_read", json_obj({{"document", doc}, {"mode", "audio_mix"}}));
+    constexpr loia::StrView versions[] = {"5.00", "4.70"};
+    constexpr loia::StrView routing_fields[] = {"soundfont", "bank", "program"};
+    for (const auto version : versions) {
+        const auto path = scratch.child(loia::format("mix-{}.mscz", version));
+        const auto report = export_score(host, doc, "mscz", path, json_obj({{"native_version", version}}));
+        REQUIRE(json_at(report, "ok") == true, "{}", music::dump_json(report));
+        // The host API lane inspects the ZIP independently of the engine reader.
+        loia::println("HOST_MIX_ARCHIVE {}", music::dump_json(json_obj({{"version", version}, {"data", b64(read(path))}})));
+        const auto reopened = json_at(ok(host, "score_open", json_obj({{"path", path_text(path)}})), "document");
+        const auto after = ok(host, "score_read", json_obj({{"document", reopened}, {"mode", "audio_mix"}}));
+        const auto mix = after["audio_mix"];
+        REQUIRE(mix["tracks"].size() == 2u, "{}", music::dump_json(after));
+        CHECK(mix["reverb"].bool_or());
+        CHECK(mix["reverb_send"].f64_or() == 0.17);
+        CHECK(mix["tracks"][0]["soundfont"].str_or() == replacement);
+        CHECK(mix["tracks"][1]["soundfont"].str_or() == original);
+        CHECK(mix["tracks"][1]["volume_db"].f64_or() == -6);
+        for (loia::usize i = 0; i < 2; ++i) {
+            for (const auto field : routing_fields) {
+                CHECK(json_at(mix["tracks"][i], field) == json_at(before["audio_mix"]["tracks"][i], field));
+            }
+        }
+        ok(host, "score_close", json_obj({{"document", reopened}}));
+    }
 }
 
 TEST("HostApi/DogfoodPerTrackSoundFontAudioMixAndMidiMixWarning") {
