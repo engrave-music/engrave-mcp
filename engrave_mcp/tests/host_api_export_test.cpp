@@ -136,10 +136,29 @@ TEST("HostApi/FailOnLossRequiresNative470") {
         CHECK(request.error().code == HostErrorCode::INVALID_ARGUMENT);
         CHECK(request.error().message.contains(reason), "{}", request.error().message);
     };
+    constexpr loia::StrView native_formats[] = {"mscx", "mscz"};
+    for (const auto fmt : native_formats) {
+        const auto implicit = music::api::decode_export(json_obj({{"document", "doc"}, {"format", fmt}, {"path", "out"}}));
+        REQUIRE(implicit, "{}", implicit.error().message);
+        CHECK(implicit->score_options.native_version == "4.70");
+        CHECK(!implicit->score_options.fail_on_loss);
+        const auto explicit_500 = music::api::decode_export(
+            json_obj({{"document", "doc"}, {"format", fmt}, {"path", "out"}, {"options", json_obj({{"native_version", "5.00"}})}}));
+        REQUIRE(explicit_500, "{}", explicit_500.error().message);
+        CHECK(explicit_500->score_options.native_version == "5.00");
+        CHECK(!explicit_500->score_options.fail_on_loss);
+    }
     constexpr bool flags[] = {false, true};
     for (bool flag : flags) {
-        reject("mscx", json_obj({{"fail_on_loss", flag}}), "options.fail_on_loss: expected options.native_version to be 4.70");
-        reject("mscz", json_obj({{"native_version", "5.00"}, {"fail_on_loss", flag}}), "options.fail_on_loss");
+        for (const auto fmt : native_formats) {
+            const auto accepted = music::api::decode_export(
+                json_obj({{"document", "doc"}, {"format", fmt}, {"path", "out"}, {"options", json_obj({{"fail_on_loss", flag}})}}));
+            REQUIRE(accepted, "{}", accepted.error().message);
+            CHECK(accepted->score_options.native_version == "4.70");
+            CHECK(accepted->score_options.fail_on_loss == flag);
+        }
+        reject("mscz", json_obj({{"native_version", "5.00"}, {"fail_on_loss", flag}}),
+               "options.fail_on_loss: expected options.native_version to be 4.70");
         reject("musicxml", json_obj({{"fail_on_loss", flag}}), "options.fail_on_loss: unsupported for musicxml");
         reject("pdf", json_obj({{"fail_on_loss", flag}}), "options.fail_on_loss: unsupported for pdf");
         reject("wav", json_obj({{"fail_on_loss", flag}}), "options.fail_on_loss: unsupported for wav");
@@ -172,9 +191,9 @@ TEST("HostApi/Native470FailOnLoss") {
         return result ? loia::move(report) : music::api::error_envelope(result.error());
     };
 
-    const auto defaults = json_obj({{"native_version", "4.70"}});
-    const auto lenient = json_obj({{"native_version", "4.70"}, {"fail_on_loss", false}});
-    const auto strict = json_obj({{"native_version", "4.70"}, {"fail_on_loss", true}});
+    const auto defaults = music::make_object();
+    const auto lenient = json_obj({{"fail_on_loss", false}});
+    const auto strict = json_obj({{"fail_on_loss", true}});
     const auto lossy = open("four_flutes.mscx");
     const auto first = scratch.child("default.mscx"), second = scratch.child("lenient.mscx");
     const auto baseline = run(lossy, first, defaults);
@@ -185,8 +204,15 @@ TEST("HostApi/Native470FailOnLoss") {
     const auto allowed = run(lossy, second, lenient);
     REQUIRE(json_at(allowed, "ok") == true);
     CHECK(json_at(allowed, "export_warnings") == warnings);
-    CHECK(!read(first).empty());
-    CHECK(read(second) == read(first));
+    const auto first_bytes = read(first);
+    CHECK(first_bytes.contains("version=\"4.70\""));
+    CHECK(read(second) == first_bytes);
+
+    const auto v500_path = scratch.child("v500.mscx");
+    const auto v500 = run(lossy, v500_path, json_obj({{"native_version", "5.00"}}));
+    REQUIRE(json_at(v500, "ok") == true);
+    CHECK(json_at(v500, "export_warnings") == music::make_array());
+    CHECK(read(v500_path).contains("version=\"5.00\""));
 
     const auto target = scratch.child("strict.mscx");
     const auto check_refusal = [&] {

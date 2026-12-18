@@ -1879,7 +1879,7 @@
               "type": "boolean"
             },
             "native_version": {
-              "description": "mscz/mscx: target format version (e.g. \"4.70\").",
+              "description": "mscz/mscx: target format version (\"4.70\" default for MuseScore 4.7.x; pass \"5.00\" for lossless 5.00 round-trip).",
               "type": "string"
             },
             "reverb": {

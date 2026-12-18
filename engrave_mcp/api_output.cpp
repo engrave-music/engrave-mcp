@@ -170,6 +170,8 @@ loia::Optional<engrave::AudioFormat> audio_format(ExportFormatWire fmt) noexcept
     }
 }
 
+constexpr loia::StrView default_msc_native_version = "4.70";
+
 Result<void> check_export_options_for_format(loia::JsonRef options, const ExportOptionsWire &opts, ExportFormatWire fmt,
                                              loia::StrView prefix = "options") {
     const auto &capabilities = detail::export_capabilities(fmt);
@@ -192,7 +194,8 @@ Result<void> check_export_options_for_format(loia::JsonRef options, const Export
     if (opts.bitrate_kbps && (!lossy || (*opts.bitrate_kbps != 0 && *opts.bitrate_kbps < 32))) {
         return loia::Unexpected(invalid_error(loia::format("{}.bitrate_kbps: MP3/Opus only, use 0 or 32..512", prefix)));
     }
-    if (opts.fail_on_loss.has_value() && (!opts.native_version || *opts.native_version != "4.70")) {
+    const loia::StrView effective_native_version = opts.native_version ? loia::StrView(*opts.native_version) : default_msc_native_version;
+    if (opts.fail_on_loss.has_value() && effective_native_version != "4.70") {
         return loia::Unexpected(invalid_error(loia::format("{}.fail_on_loss: expected {}.native_version to be 4.70", prefix, prefix)));
     }
     return {};
@@ -248,6 +251,9 @@ Result<ExportRequest> build_export_item(loia::StrView document, loia::Optional<u
         auto &o = result.score_options;
         o.score = selection;
         o.format = *score_fmt;
+        if (*score_fmt == engrave::Format::MSCZ || *score_fmt == engrave::Format::MSCX) {
+            o.native_version.assign(default_msc_native_version);
+        }
         if (opts) {
             if (opts->expand_repeats.has_value()) o.midi_expand_repeats = opts->expand_repeats.value();
             if (opts->midi_rpns.has_value()) o.midi_rpns = opts->midi_rpns.value();

@@ -20,10 +20,10 @@ pixi run --locked python scripts/prepare.py
 
 - **Build (host binaries)**:
   ```bash
-  pixi run --locked python scripts/bbuild.py --profile release -j 12 build //:host_binaries
+  pixi run --locked python scripts/bbuild.py --profile release -j 12 build host_binaries
   ```
   Supported profiles: `release`, `dist`, `debug`, `releasedbg`, `asan`, `tsan`
-  (`tsan` is Linux/macOS only). Shared Bazel caches live under
+  (`tsan` is Linux only). Shared Bazel caches live under
   `build/.bazel_repo_cache` and `build/.bazel_disk_cache`.
 - **Format & Format Check**:
   ```bash

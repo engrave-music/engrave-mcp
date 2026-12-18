@@ -138,6 +138,8 @@ def main():
             r = c.tool("score_export", args)
             artifact = Path(r["artifacts"][0]["path"])
             content = artifact.read_bytes()
+            if fmt == "mscx":
+                assert b'<museScore version="4.70">' in content
             if fmt in ("mscz", "mxl"):
                 with zipfile.ZipFile(artifact) as archive:
                     content = b"".join(name.encode() + archive.read(name) for name in sorted(archive.namelist()))

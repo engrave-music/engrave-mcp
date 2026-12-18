@@ -33,9 +33,9 @@ Initial public preview release of `engrave-mcp`.
   - `score_checkpoint`: in-memory named snapshots (`save`, `restore`, `drop`,
     `list`) with poison recovery.
   - `score_export`: direct in-memory single or batch (`outputs[]`) export to
-    MSCZ (5.00 default and bounded 4.70 interop writer), MusicXML/MXL, MIDI,
-    PDF, PNG, SVG, synthesized audio (WAV, FLAC, Opus, MP3), and layout
-    position JSON with durable atomic publication.
+    MSCZ/MSCX (4.70 default via bounded interop writer, or explicit 5.00),
+    MusicXML/MXL, MIDI, PDF, PNG, SVG, synthesized audio (WAV, FLAC, Opus, MP3),
+    and layout position JSON with durable atomic publication.
   - `score_close`: release open documents and their checkpoints.
   - `runtime`: inspect runtime catalogs, limits, and operation schemas, or
     hot-load text fonts (`add_font`) and replace ordered `soundfonts`.
@@ -43,5 +43,7 @@ Initial public preview release of `engrave-mcp`.
   x86_64 (`.tar.gz`) bundling the stripped binary, `assets/`,
   `soundfonts/FluidR3Mono_GM.sf3` (MIT), and complete third-party license
   notices (`licenses/`), ready to run with zero CLI arguments.
-- **Release integrity & provenance**: published `SHA256SUMS.txt` checksums and
-  GitHub build provenance attestations.
+- **Release provenance**: GitHub build provenance attestations for release
+  archives.
+
+[0.1.0]: https://github.com/engrave-music/engrave-mcp/releases/tag/v0.1.0

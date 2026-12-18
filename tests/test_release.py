@@ -180,7 +180,7 @@ class ReleaseTest(unittest.TestCase):
         self.assertIn("smoke-音符-test", package)
         self.assertIn("test_mcp_smoke.py --zero-config", package)
         self.assertIn("debug-symbols-${{ matrix.platform }}", package)
-        self.assertIn("SHA256SUMS.txt", package)
+        self.assertNotIn("SHA256SUMS.txt", workflow)
         self.assertIn("actions/attest-build-provenance", package)
         self.assertIn("engine_sha:", validate)
         self.assertIn("Corresponding Source (GPLv3 §6)", package)

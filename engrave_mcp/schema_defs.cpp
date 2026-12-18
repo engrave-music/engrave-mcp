@@ -632,7 +632,12 @@ Json edit_schema() {
 
 Json export_options_schema() {
     static constexpr FieldSpec fields[] = {
-        {"native_version", [] { return described(text_schema(), "mscz/mscx: target format version (e.g. \"4.70\")."); }},
+        {"native_version",
+         [] {
+             return described(
+                 text_schema(),
+                 "mscz/mscx: target format version (\"4.70\" default for MuseScore 4.7.x; pass \"5.00\" for lossless 5.00 round-trip).");
+         }},
         {"fail_on_loss", [] { return described(boolean_schema(), "mscz/mscx (4.70): refuse export on degradation warnings."); }},
         {"expand_repeats", [] { return described(boolean_schema(), "midi/audio: expand repeats."); }},
         {"midi_rpns", [] { return described(boolean_schema(), "midi: emit RPN controllers."); }},
